@@ -29,22 +29,104 @@ macro_rules! vec_lists {
 #[macro_export]
 macro_rules! lazy_values {
   ($f:ty) => {
-    type Lazy<RB: Chunk> = $crate::shapes::LazyValue<RB, $f, Self>;
-    type LazyPartial<RB: Chunk> = $crate::shapes::LazyPartialValue<RB, $f, Self>;
-    fn lazy<RB: Chunk>(
+    type Lazy<RB: $crate::grost::Chunk> = $crate::shapes::LazyValue<RB, $f, Self>;
+    type LazyPartial<RB: $crate::grost::Chunk> = $crate::shapes::LazyPartialValue<RB, $f, Self>;
+    fn lazy<RB: $crate::grost::Chunk>(
       bytes: RB,
-      place: Place,
-      _: &DecodeCx<'_, $f>,
-    ) -> Result<Self::Lazy<RB>, DecodeError> {
+      place: $crate::grost::Place,
+      _: &$crate::grost::DecodeCx<'_, $f>,
+    ) -> Result<Self::Lazy<RB>, $crate::grost::DecodeError> {
       Ok($crate::shapes::LazyValue::new(bytes, place))
     }
-    fn lazy_partial<RB: Chunk>(
+    fn lazy_partial<RB: $crate::grost::Chunk>(
       bytes: RB,
-      place: Place,
-      sel: <Self as Selectable>::Selector,
-      _: &DecodeCx<'_, $f>,
-    ) -> Result<Self::LazyPartial<RB>, DecodeError> {
+      place: $crate::grost::Place,
+      sel: <Self as $crate::grost::Selectable>::Selector,
+      _: &$crate::grost::DecodeCx<'_, $f>,
+    ) -> Result<Self::LazyPartial<RB>, $crate::grost::DecodeError> {
       Ok($crate::shapes::LazyPartialValue::new(bytes, place, sel))
+    }
+  };
+}
+/// `Shape<$f>` for a number: it is itself wherever it stands, and its lists are the flavor's own.
+/// The three markers are those of a value, of one behind an identifier, and of one in a packed
+/// list.
+#[macro_export]
+macro_rules! number_shape {
+  ($f:ty, $ty:ty, $value:ty, $single:ty, $element:ty) => {
+    impl $crate::grost::Shape<$f> for $ty {
+      type Value = $value;
+      type Single = $single;
+      type Element = $element;
+      const STREAM_ELEMENT: Option<<$f as $crate::grost::Flavor>::WireType> = None;
+      type Ref<'a> = $ty;
+      type PartialRef<'a> = $ty;
+      type PartialRefValue<'a> = $ty;
+      type ListRef<'a> = <$f as $crate::grost::Flavor>::NumberList<'a, $ty>;
+      type NullListRef<'a> = <$f as $crate::grost::Flavor>::NumberList<'a, Option<$ty>>;
+      type PartialListRef<'a> = <$f as $crate::grost::Flavor>::NumberList<'a, $ty>;
+      type NullPartialListRef<'a> = <$f as $crate::grost::Flavor>::NumberList<'a, Option<$ty>>;
+      $crate::lazy_values!($f);
+      fn absent_ref<'a>() -> Option<$ty>
+      where
+        Self: 'a,
+      {
+        None
+      }
+      fn absent_partial_ref<'a>() -> Option<$ty>
+      where
+        Self: 'a,
+      {
+        None
+      }
+      fn decode_ref<'a>(
+        r: &mut <$f as $crate::grost::Flavor>::Reader<'a>,
+        cx: &mut $crate::grost::DecodeCx<'_, $f>,
+      ) -> Result<$ty, $crate::grost::DecodeError>
+      where
+        Self: 'a,
+      {
+        <$ty as $crate::grost::Decode<'a, $f, $single>>::decode(r, cx)
+      }
+      fn decode_ref_element<'a>(
+        r: &mut <$f as $crate::grost::Flavor>::Reader<'a>,
+        cx: &mut $crate::grost::DecodeCx<'_, $f>,
+      ) -> Result<$ty, $crate::grost::DecodeError>
+      where
+        Self: 'a,
+      {
+        <$ty as $crate::grost::Decode<'a, $f, $element>>::decode(r, cx)
+      }
+      fn decode_partial_ref<'a>(
+        r: &mut <$f as $crate::grost::Flavor>::Reader<'a>,
+        _: &bool,
+        cx: &mut $crate::grost::DecodeCx<'_, $f>,
+      ) -> Result<$ty, $crate::grost::DecodeError>
+      where
+        Self: 'a,
+      {
+        <$ty as $crate::grost::Decode<'a, $f, $value>>::decode(r, cx)
+      }
+      fn decode_partial_ref_single<'a>(
+        r: &mut <$f as $crate::grost::Flavor>::Reader<'a>,
+        _: &bool,
+        cx: &mut $crate::grost::DecodeCx<'_, $f>,
+      ) -> Result<$ty, $crate::grost::DecodeError>
+      where
+        Self: 'a,
+      {
+        <$ty as $crate::grost::Decode<'a, $f, $single>>::decode(r, cx)
+      }
+      fn decode_partial_ref_element<'a>(
+        r: &mut <$f as $crate::grost::Flavor>::Reader<'a>,
+        _: &bool,
+        cx: &mut $crate::grost::DecodeCx<'_, $f>,
+      ) -> Result<$ty, $crate::grost::DecodeError>
+      where
+        Self: 'a,
+      {
+        <$ty as $crate::grost::Decode<'a, $f, $element>>::decode(r, cx)
+      }
     }
   };
 }

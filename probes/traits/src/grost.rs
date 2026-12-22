@@ -1,6 +1,7 @@
 //! The codec traits: what a flavor brings, and what a Rust type is under it. No flavor is named in
 //! this file.
 use core::{fmt::Debug, hash::Hash, marker::PhantomData};
+use numbers::NumberItem;
 use std::collections::BTreeMap;
 use vitrina::{Nullness, Sequence};
 
@@ -18,6 +19,9 @@ pub trait Flavor: 'static + Copy + Default + Debug {
   /// Where records stand in the body of their message. A flavor without streams never makes one
   /// (`Infallible`).
   type Record<'de>;
+  /// How a list of numbers borrows: a view that keeps the input's bytes, or a `Vec` where the
+  /// flavor has none.
+  type NumberList<'a, E: NumberItem + 'a>;
   const NAME: &'static str;
   const LIST: Self::WireType;
   const MAP: Self::WireType;
@@ -141,6 +145,8 @@ pub trait Wire<F: Flavor>: Marker {
   const WIRE_TYPE: Option<F::WireType>;
   const FIXED: Option<usize> = None;
   const MIN_LEN: usize = 1;
+  /// A varint of a signed number is zigzag-coded, and a view that keeps the bytes has to know.
+  const ZIGZAG: bool = false;
 }
 
 pub struct ScalarMarker<S, W>(PhantomData<(S, W)>);
@@ -187,6 +193,7 @@ impl<F: Flavor, M: Wire<F>> Wire<F> for NullMarker<M> {
   const WIRE_TYPE: Option<F::WireType> = M::WIRE_TYPE;
   const FIXED: Option<usize> = M::FIXED;
   const MIN_LEN: usize = M::MIN_LEN;
+  const ZIGZAG: bool = M::ZIGZAG;
 }
 impl<F: Flavor, M: Wire<F>> Wire<F> for ListMarker<M> {
   const WIRE_TYPE: Option<F::WireType> = Some(F::LIST);
@@ -438,7 +445,8 @@ impl<F: Flavor, T, R: IntoOwnedShape<F, T>> IntoOwnedList<F, T> for Vec<R> {
     Ok(())
   }
 }
-/// How a borrowed list is read: `Vec<R>` collects, a view of numbers keeps the bytes.
+/// How a borrowed list is read: `Vec<R>` collects, and a view of numbers keeps the bytes of a
+/// packed list.
 pub trait ReadList<'a, F: Flavor, M: Wire<F>, R>: Sized {
   /// The whole list, as one value.
   fn read<N, D>(
@@ -459,7 +467,12 @@ pub trait ReadList<'a, F: Flavor, M: Wire<F>, R>: Sized {
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<(), DecodeError>;
   /// One more packed record, where the policy adds it to what came before.
-  fn merge(list: Self, more: Self, all: F::Record<'a>) -> Self;
+  fn merge(
+    list: Self,
+    more: Self,
+    all: F::Record<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError>;
 }
 impl<'a, F: Flavor, M: Wire<F>, R> ReadList<'a, F, M, R> for Vec<R> {
   fn read<N, D>(
@@ -495,9 +508,14 @@ impl<'a, F: Flavor, M: Wire<F>, R> ReadList<'a, F, M, R> for Vec<R> {
     list.get_or_insert_with(Vec::new).push(item);
     Ok(())
   }
-  fn merge(mut list: Self, more: Self, _: F::Record<'a>) -> Self {
+  fn merge(
+    mut list: Self,
+    more: Self,
+    _: F::Record<'a>,
+    _: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
     list.extend(more);
-    list
+    Ok(list)
   }
 }
 /// Shows each element by reference, as often as it is asked: the source of a stream. A view of

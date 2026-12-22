@@ -11,4 +11,5 @@ publish = false
 name = "traits"
 
 [dependencies]
+numbers = { package = "numbers-probe", path = "../numbers" }
 vitrina = { workspace = true, features = ["std"] }

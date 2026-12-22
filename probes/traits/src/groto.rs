@@ -1,5 +1,6 @@
 //! The binary flavor: identifiers, minimal varints, the nullable packed list and the columnar map.
 use crate::grost::*;
+use numbers::{NumberItem, Numbers};
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Groto;
@@ -308,7 +309,7 @@ impl<L> Fill<L> {
       self.list = Some(match self.list.take() {
         None => more,
         Some(list) if cx.ctx.merge => {
-          <L as ReadList<'de, Groto, M, R>>::merge(list, more, r.record(self.start, tag))
+          <L as ReadList<'de, Groto, M, R>>::merge(list, more, r.record(self.start, tag), cx)?
         }
         Some(_) => {
           return Err(if self.packed {
@@ -391,6 +392,7 @@ impl Flavor for Groto {
   type Reader<'de> = Reader<'de>;
   type Writer<'b> = Out<'b>;
   type Record<'de> = Record<'de>;
+  type NumberList<'a, E: NumberItem + 'a> = Numbers<'a, E>;
   const NAME: &'static str = "groto";
   const LIST: WireType = WireType::Packed;
   const MAP: WireType = WireType::Packed;

@@ -5,7 +5,10 @@ mod compose;
 pub mod grost;
 pub mod groto;
 pub mod groto_lazy;
-pub mod groto_leaves;
+mod groto_leaves;
+mod groto_numbers;
 pub mod labelled;
 mod leaves;
 pub mod shapes;
+
+pub use numbers;

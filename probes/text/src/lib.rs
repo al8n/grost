@@ -2,7 +2,10 @@
 //! neither the traits nor the containers.
 //!
 //! A probe: nothing in it ships.
-use traits::{grost::*, lazy_values, leaf_partial_decode, leaf_partial_encode, vec_lists};
+use traits::{
+  grost::*, lazy_values, leaf_partial_decode, leaf_partial_encode, number_shape,
+  numbers::NumberItem, vec_lists,
+};
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Json;
@@ -106,6 +109,7 @@ impl Flavor for Json {
   type Writer<'b> = String;
   /// JSON has no streams: a list is one array.
   type Record<'de> = core::convert::Infallible;
+  type NumberList<'a, E: NumberItem + 'a> = Vec<E>;
   const NAME: &'static str = "json";
   const LIST: () = ();
   const MAP: () = ();
@@ -386,5 +390,5 @@ macro_rules! json_leaf {
     }
   };
 }
-json_leaf!('a, u32, U32, u32, |r| r.number());
+number_shape!(Json, u32, U32, U32, U32);
 json_leaf!('a, String, StringMarker, JsonStr<'a>, |r| r.raw_str().map(JsonStr));
