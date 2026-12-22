@@ -2,6 +2,7 @@
 //! neither the traits nor the containers.
 //!
 //! A probe: nothing in it ships.
+use core::str::FromStr;
 use traits::{
   grost::*, lazy_values, leaf_partial_decode, leaf_partial_encode, number_shape,
   numbers::NumberItem, vec_lists,
@@ -64,7 +65,7 @@ impl<'de> Reader<'de> {
     }
     Err("end of input")
   }
-  pub fn number(&mut self) -> Result<u32, DecodeError> {
+  pub fn number<N: FromStr>(&mut self) -> Result<N, DecodeError> {
     self.ws();
     let start = self.pos;
     while self.buf.get(self.pos).is_some_and(|b| b.is_ascii_digit()) {
@@ -248,33 +249,42 @@ impl Flavor for Json {
 }
 
 // --- leaves: other encodings, another borrowed string
-impl Wire<Json> for ScalarMarker<u32, Number> {
-  const WIRE_TYPE: Option<()> = Some(());
-}
 impl Wire<Json> for StringMarker {
   const WIRE_TYPE: Option<()> = Some(());
 }
 impl<T: Message> Wire<Json> for ObjectMarker<T> {
   const WIRE_TYPE: Option<()> = Some(());
 }
-type U32 = ScalarMarker<u32, Number>;
-impl Encode<Json, U32> for u32 {
-  fn encoded_len(&self, _: &mut SizeCx<'_, Json>) -> usize {
-    self.to_string().len()
+macro_rules! json_number { ($($ty:ty),*) => {$(
+  impl Wire<Json> for ScalarMarker<$ty, Number> {
+    const WIRE_TYPE: Option<()> = Some(());
   }
-  fn encode(&self, out: &mut String, _: &mut WriteCx<'_, Json>) -> Result<(), EncodeError> {
-    out.push_str(&self.to_string());
-    Ok(())
+  impl Encode<Json, ScalarMarker<$ty, Number>> for $ty {
+    fn encoded_len(&self, _: &mut SizeCx<'_, Json>) -> usize {
+      self.to_string().len()
+    }
+    fn encode(&self, out: &mut String, _: &mut WriteCx<'_, Json>) -> Result<(), EncodeError> {
+      out.push_str(&self.to_string());
+      Ok(())
+    }
   }
-}
-impl<'de> Decode<'de, Json, U32> for u32 {
-  fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Json>) -> Result<Self, DecodeError> {
-    r.number()
+  impl<'de> Decode<'de, Json, ScalarMarker<$ty, Number>> for $ty {
+    fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Json>) -> Result<Self, DecodeError> {
+      r.number()
+    }
   }
-}
-leaf_partial_encode!(Json, U32, u32);
-leaf_partial_decode!(Json, U32, u32);
-impl Forward<Json, U32> for u32 {}
+  leaf_partial_encode!(Json, ScalarMarker<$ty, Number>, $ty);
+  leaf_partial_decode!(Json, ScalarMarker<$ty, Number>, $ty);
+  impl Forward<Json, ScalarMarker<$ty, Number>> for $ty {}
+  number_shape!(
+    Json,
+    $ty,
+    ScalarMarker<$ty, Number>,
+    ScalarMarker<$ty, Number>,
+    ScalarMarker<$ty, Number>
+  );
+)*} }
+json_number!(u32, u64);
 impl Encode<Json, StringMarker> for JsonStr<'_> {
   fn encoded_len(&self, _: &mut SizeCx<'_, Json>) -> usize {
     self.0.len() + 2
@@ -390,5 +400,4 @@ macro_rules! json_leaf {
     }
   };
 }
-number_shape!(Json, u32, U32, U32, U32);
 json_leaf!('a, String, StringMarker, JsonStr<'a>, |r| r.raw_str().map(JsonStr));

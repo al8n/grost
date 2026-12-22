@@ -45,9 +45,10 @@ macro_rules! leaf_partial_decode {
 // --- numbers
 /// A number as a varint.
 macro_rules! varint_codec {
-  ($ty:ty, |$v:ident| $to:expr, |$n:ident| $from:expr) => {
+  ($ty:ty, zigzag: $zigzag:literal, |$v:ident| $to:expr, |$n:ident| $from:expr) => {
     impl Wire<Groto> for ScalarMarker<$ty, Varint> {
       const WIRE_TYPE: Option<WireType> = Some(WireType::Varint);
+      const ZIGZAG: bool = $zigzag;
     }
     impl Encode<Groto, ScalarMarker<$ty, Varint>> for $ty {
       fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
@@ -100,20 +101,50 @@ macro_rules! fixed_codec {
     impl Forward<Groto, ScalarMarker<$ty, $w>> for $ty {}
   };
 }
-varint_codec!(u32, |v| u64::from(v), |n| u32::try_from(n)
-  .map_err(|_| "varint overflow"));
+varint_codec!(u32, zigzag: false, |v| u64::from(v), |n| {
+  u32::try_from(n).map_err(|_| "varint overflow")
+});
+varint_codec!(u64, zigzag: false, |v| v, |n| Ok(n));
+varint_codec!(i64, zigzag: true, |v| zigzag(v), |n| Ok(unzigzag(n)));
 fixed_codec!(u32, Fixed32, 4);
+fixed_codec!(u64, Fixed64, 8);
+fixed_codec!(i64, Fixed64, 8);
 fixed_codec!(f32, Fixed32, 4);
+/// An encoding that lives only inside a packed container, so no field can have it.
+impl Wire<Groto> for ScalarMarker<u8, Fixed8> {
+  const WIRE_TYPE: Option<WireType> = None;
+  const FIXED: Option<usize> = Some(1);
+}
 
-// An integer is written differently by place: a varint behind an identifier, and its own width in a
-// packed list. A float has one form.
-number_shape!(
-  Groto,
-  u32,
-  ScalarMarker<u32, Varint>,
-  ScalarMarker<u32, Varint>,
-  ScalarMarker<u32, Fixed32>
-);
+/// An integer is written differently by place: a varint behind an identifier, and its own width in
+/// a packed list. An option can ask for the other one in either place.
+macro_rules! integer {
+  ($ty:ty, $fixed:ident) => {
+    number_shape!(
+      Groto,
+      $ty,
+      ScalarMarker<$ty, Varint>,
+      ScalarMarker<$ty, Varint>,
+      ScalarMarker<$ty, $fixed>
+    );
+    impl WithWire<Varint> for ScalarMarker<$ty, Varint> {
+      type Out = Self;
+    }
+    impl WithWire<$fixed> for ScalarMarker<$ty, Varint> {
+      type Out = ScalarMarker<$ty, $fixed>;
+    }
+    impl WithPacked<Varint> for ScalarMarker<$ty, $fixed> {
+      type Out = ScalarMarker<$ty, Varint>;
+    }
+    impl WithPacked<$fixed> for ScalarMarker<$ty, $fixed> {
+      type Out = Self;
+    }
+  };
+}
+integer!(u32, Fixed32);
+integer!(u64, Fixed64);
+integer!(i64, Fixed64);
+// A float has one form.
 number_shape!(
   Groto,
   f32,

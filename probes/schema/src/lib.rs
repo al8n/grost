@@ -2,6 +2,7 @@
 //! generator would write for it.
 //!
 //! A probe: nothing in it ships.
+pub mod options;
 pub mod page;
 pub mod page_groto;
 pub mod page_json;
@@ -24,6 +25,13 @@ impl Nullness<Scope> for Box<u32> {
   type NonNull = Self;
 }
 impl Nullness<Scope> for Box<Vec<String>> {
+  type NonNull = Self;
+}
+// A leaf of another crate. That crate knows no schema, so it cannot write these.
+impl Nullness<Scope> for ids::UserId {
+  type NonNull = Self;
+}
+impl Nullness<Scope> for Box<ids::UserId> {
   type NonNull = Self;
 }
 impl<A> Nullness<Scope> for Vec<A> {

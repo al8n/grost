@@ -17,7 +17,9 @@ pub enum WireType {
   Extended = 7,
 }
 pub struct Varint;
+pub struct Fixed8;
 pub struct Fixed32;
+pub struct Fixed64;
 #[derive(Clone, Debug, Default)]
 pub struct Context {
   pub pass_unvalidated: bool,
@@ -214,6 +216,14 @@ pub fn put_varint(out: &mut Vec<u8>, mut v: u64) {
 }
 pub fn varint_len(v: u64) -> usize {
   (64 - (v | 1).leading_zeros() as usize).div_ceil(7)
+}
+
+/// Small numbers of either sign stay short.
+pub fn zigzag(v: i64) -> u64 {
+  ((v << 1) ^ (v >> 63)) as u64
+}
+pub fn unzigzag(n: u64) -> i64 {
+  (n >> 1) as i64 ^ -((n & 1) as i64)
 }
 
 /// The writer here: a buffer that grows.

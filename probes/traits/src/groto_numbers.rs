@@ -118,6 +118,17 @@ where
 {
 }
 
+/// Under any marker of its element, so that a borrowed field can be read as an option says.
+impl<'a, M, E> Decode<'a, Groto, ListMarker<M>> for Numbers<'a, E>
+where
+  M: Wire<Groto>,
+  E: Decode<'a, Groto, M> + NumberItem + Clone,
+{
+  fn decode(r: &mut Reader<'a>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    <Self as ReadList<'a, Groto, M, E>>::read(r, E::null, |r, cx| E::decode(r, cx), cx)
+  }
+}
+
 /// A packed list stays in the input and costs nothing. A stream is collected, because its sender
 /// chose it: a view that walked a stream would let any sender make a loop over `get` quadratic.
 impl<'a, M: Wire<Groto>, E: NumberItem + Clone> ReadList<'a, Groto, M, E> for Numbers<'a, E> {

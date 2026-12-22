@@ -9,6 +9,7 @@ use traits::{
 };
 
 mod labelled;
+mod options;
 mod pages;
 
 /// Everything generic code may do with a page, for ONE argument type that has BOTH flavors.

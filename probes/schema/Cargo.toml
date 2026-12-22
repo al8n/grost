@@ -11,6 +11,8 @@ publish = false
 name = "schema"
 
 [dependencies]
+clock = { package = "clock-probe", path = "../clock" }
+ids = { package = "ids-probe", path = "../ids" }
 text = { package = "text-probe", path = "../text" }
 traits = { package = "traits-probe", path = "../traits" }
 vitrina = { workspace = true, features = ["std"] }

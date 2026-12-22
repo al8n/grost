@@ -1,5 +1,6 @@
 //! The assertions on `Page<T>`.
 use super::*;
+use ids::UserId;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `Page<Option<u32>>` with a null in each list, and its bytes.
@@ -157,6 +158,55 @@ fn every_argument() {
       sel(false, false, true, true),
     ),
   );
+}
+
+/// A leaf that a crate without a schema made, in both flavors. Its own rule holds wherever it
+/// stands.
+#[test]
+fn a_leaf_of_another_crate() {
+  every_shape(
+    Page::<UserId> {
+      items: vec![UserId(1), UserId(300)],
+      maybe: UserId(2),
+      first: UserId(3),
+      feed: vec![UserId(4)],
+    },
+    sel(true, true, false, true),
+  );
+  let wire = every_shape(
+    Page::<Option<UserId>> {
+      items: vec![Some(UserId(300)), None],
+      maybe: None,
+      first: UserId(3),
+      feed: vec![None, Some(UserId(300))],
+    },
+    sel(true, true, true, false),
+  );
+  let packed: Vec<u8> = [&[0x0b, 18, 5, 0b01, 0x2c, 1][..], &[0; 14]].concat();
+  assert_eq!(
+    wire,
+    [&packed[..], &[0x18, 3, 0x27, 2, 0, 0x20, 0xac, 2]].concat()
+  );
+  let boxed = |n| Box::new(UserId(n));
+  every_shape(
+    Page::<Box<UserId>> {
+      items: vec![boxed(1)],
+      maybe: boxed(2),
+      first: boxed(3),
+      feed: vec![boxed(4)],
+    },
+    sel(false, true, true, true),
+  );
+  let ctx = groto::Context::default();
+  let zero_in_a_field: [u8; 10] = [0x0b, 1, 0, 0x10, 0, 0x18, 7, 0x23, 1, 0];
+  let zero_in_a_list: Vec<u8> =
+    [&[0x0b, 9, 1][..], &[0; 8], &[0x10, 1, 0x18, 7, 0x23, 1, 0]].concat();
+  for body in [&zero_in_a_field[..], &zero_in_a_list] {
+    assert_eq!(
+      page_groto::decode::<UserId>(body, &ctx).err(),
+      Some("user id 0")
+    );
+  }
 }
 
 /// Tag 2 as LEN, tag 1 as an extension that nobody assigned, and tag 9.

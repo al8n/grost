@@ -1,6 +1,8 @@
 [workspace]
 members = [
   "grost-proto",
+  "probes/clock",
+  "probes/ids",
   "probes/numbers",
   "probes/schema",
   "probes/text",

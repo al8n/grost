@@ -100,7 +100,10 @@ pub struct DecodeCx<'c, F: Flavor> {
   pub ctx: &'c F::Context,
   pub budget: usize,
 }
-impl<F: Flavor> DecodeCx<'_, F> {
+impl<'c, F: Flavor> DecodeCx<'c, F> {
+  pub fn new(ctx: &'c F::Context, budget: usize) -> Self {
+    Self { ctx, budget }
+  }
   pub fn charge(&mut self, count: usize, size: usize) -> Result<(), DecodeError> {
     let cost = count.checked_mul(size).ok_or("element memory")?;
     self.budget = self.budget.checked_sub(cost).ok_or("element memory")?;
@@ -203,6 +206,54 @@ impl<F: Flavor, M: Wire<F>> Wire<F> for SetMarker<M> {
 }
 impl<F: Flavor, K: Wire<F>, V: Wire<F>> Wire<F> for MapMarker<K, V> {
   const WIRE_TYPE: Option<F::WireType> = Some(F::MAP);
+}
+
+// --- the other encodings of a schema type
+/// The same schema type in another singular encoding. An option asks the marker that a field's type
+/// has by itself, so an alias, a newtype and an `Option` all reach it.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` has no encoding `{W}` behind an identifier of its own"
+)]
+pub trait WithWire<W>: Marker {
+  type Out: Marker<Selector = Self::Selector>;
+}
+/// The same inside a packed container.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` has no element that `{W}` can encode in a packed container"
+)]
+pub trait WithPacked<W>: Marker {
+  type Out: Marker<Selector = Self::Selector>;
+}
+/// The short form, for a whole field whose container has one packed integer element.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` has no single packed integer element",
+  note = "for a map, write `key(..)` or `value(..)`"
+)]
+pub trait Repacked<W>: Marker {
+  type Out: Marker<Selector = Self::Selector>;
+}
+// A null has one thing inside, and hands each of the three inward. A list and a set hand in what
+// stands in a packed container, and nothing else.
+impl<W, M: WithWire<W>> WithWire<W> for NullMarker<M> {
+  type Out = NullMarker<M::Out>;
+}
+impl<W, M: WithPacked<W>> WithPacked<W> for NullMarker<M> {
+  type Out = NullMarker<M::Out>;
+}
+impl<W, M: WithPacked<W>> WithPacked<W> for ListMarker<M> {
+  type Out = ListMarker<M::Out>;
+}
+impl<W, M: WithPacked<W>> WithPacked<W> for SetMarker<M> {
+  type Out = SetMarker<M::Out>;
+}
+impl<W, M: WithPacked<W>> Repacked<W> for ListMarker<M> {
+  type Out = ListMarker<M::Out>;
+}
+impl<W, M: WithPacked<W>> Repacked<W> for SetMarker<M> {
+  type Out = SetMarker<M::Out>;
+}
+impl<W, M: Repacked<W>> Repacked<W> for NullMarker<M> {
+  type Out = NullMarker<M::Out>;
 }
 
 // --- codecs

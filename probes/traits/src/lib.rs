@@ -2,6 +2,7 @@
 //!
 //! A probe: it asks the compiler whether the traits hold together. Nothing in it ships.
 mod compose;
+pub mod foreign;
 pub mod grost;
 pub mod groto;
 pub mod groto_lazy;
