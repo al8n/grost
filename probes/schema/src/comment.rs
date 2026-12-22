@@ -463,18 +463,22 @@ impl<'a> PartialCommentRef<'a> {
     }
   }
 }
-/// Reads each record of a field that is not held, by the field's own type.
-fn check_unselected(meta: &Meta<'_>, held: u8, ctx: &Context) -> Result<(), EncodeError> {
-  let mut r = Reader::new(meta.source);
-  let mut cx = DecodeCx::<Groto>::new(ctx, usize::MAX);
-  while let Some(key) = r.key()? {
+/// Reads each record whose field is not in `held`, by the field's own type, and keeps nothing. It
+/// asks for the form of each value, at every depth. A field that is missing or that comes twice is
+/// no matter here.
+fn check_fields(
+  mut b: Reader<'_>,
+  held: u8,
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<(), DecodeError> {
+  while let Some(key) = b.key()? {
     match field_of(key).filter(|(f, _)| held & bit(*f) == 0) {
-      None => r.skip(key)?,
-      Some((CommentIndex::Id, form)) => check_value::<u32>(form, &mut r, &mut cx)?,
-      Some((CommentIndex::Text, form)) => check_value::<String>(form, &mut r, &mut cx)?,
-      Some((CommentIndex::Marks, form)) => check_list::<u32>(form, &mut r, &mut cx)?,
-      Some((CommentIndex::Replies, form)) => check_list::<Comment>(form, &mut r, &mut cx)?,
-      Some((CommentIndex::Quoted, form)) => check_value::<Quoted>(form, &mut r, &mut cx)?,
+      None => b.skip(key)?,
+      Some((CommentIndex::Id, form)) => check_value::<u32>(form, &mut b, cx)?,
+      Some((CommentIndex::Text, form)) => check_value::<String>(form, &mut b, cx)?,
+      Some((CommentIndex::Marks, form)) => check_list::<u32>(form, &mut b, cx)?,
+      Some((CommentIndex::Replies, form)) => check_list::<Comment>(form, &mut b, cx)?,
+      Some((CommentIndex::Quoted, form)) => check_value::<Quoted>(form, &mut b, cx)?,
     }
   }
   Ok(())
@@ -513,7 +517,8 @@ impl Forward<Groto, Obj> for PartialCommentRef<'_> {
     #[cfg(test)]
     crate::tests::note_a_check();
     if self.meta.unselected {
-      check_unselected(&self.meta, self.held, ctx)?
+      let mut cx = DecodeCx::<Groto>::new(ctx, usize::MAX);
+      check_fields(Reader::new(self.meta.source), self.held, &mut cx)?
     }
     if self.meta.below {
       if let Some(v) = &self.replies {
@@ -664,7 +669,7 @@ impl<RB: Chunk> LazyPartialCommentRef<RB> {
 }
 impl<RB: Chunk> LazyShape<Groto, Comment> for LazyCommentRef<RB> {
   fn validate(&mut self, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
-    read_ref(self.at.reader(), cx).map(|_| ())
+    check_fields(self.at.reader(), 0, cx)
   }
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, Groto>) -> Result<CommentRef<'a>, DecodeError>
   where
@@ -679,7 +684,7 @@ impl<RB: Chunk> LazyShape<Groto, Comment> for LazyCommentRef<RB> {
 }
 impl<RB: Chunk> LazyPartialShape<Groto, Comment> for LazyPartialCommentRef<RB> {
   fn validate(&mut self, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
-    read_partial_ref(self.at.reader(), &self.sel, cx).map(|_| ())
+    check_fields(self.at.reader(), 0, cx)
   }
   fn to_eager<'a>(
     &'a self,
@@ -835,6 +840,13 @@ impl Shape<Groto> for Comment {
   type Single = Obj;
   type Element = Obj;
   const STREAM_ELEMENT: Option<WireType> = None;
+  fn check_form(
+    r: &mut Reader<'_>,
+    _: Place,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<(), DecodeError> {
+    check_fields(r.sub()?, 0, cx)
+  }
   type Ref<'a> = CommentRef<'a>;
   type PartialRef<'a> = PartialCommentRef<'a>;
   type PartialRefValue<'a> = PartialCommentRef<'a>;

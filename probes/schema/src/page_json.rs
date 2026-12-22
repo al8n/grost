@@ -318,6 +318,17 @@ impl<T: Param<Scope, Json>> Shape<Json> for Page<T> {
   type Single = Obj<T>;
   type Element = Obj<T>;
   const STREAM_ELEMENT: Option<()> = None;
+  fn check_form(
+    r: &mut Reader<'_>,
+    _: Place,
+    cx: &mut DecodeCx<'_, Json>,
+  ) -> Result<(), DecodeError> {
+    members(r, |name, r| match name {
+      "items" | "feed" => <Vec<T> as Shape<Json>>::check_form(r, Place::Single, cx),
+      "maybe" | "first" => <T as Shape<Json>>::check_form(r, Place::Single, cx),
+      _ => Err("unknown member"),
+    })
+  }
   type Ref<'a>
     = PageJsonRef<'a, T>
   where

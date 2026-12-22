@@ -205,6 +205,13 @@ impl IntoOwnedShape<Groto, String> for &str {
   }
 }
 impl Shape<Groto> for String {
+  fn check_form(
+    r: &mut Reader<'_>,
+    _: Place,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<(), DecodeError> {
+    <&str as Decode<'_, Groto, StringMarker>>::decode(r, cx).map(|_| ())
+  }
   type Value = StringMarker;
   type Single = StringMarker;
   type Element = StringMarker;

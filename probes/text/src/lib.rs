@@ -337,6 +337,13 @@ macro_rules! json_leaf {
       type PartialRefValue<$l> = $ref;
       vec_lists!();
       lazy_values!(Json);
+      fn check_form(
+        $r: &mut Reader<'_>,
+        _: Place,
+        _: &mut DecodeCx<'_, Json>,
+      ) -> Result<(), DecodeError> {
+        $read.map(|_| ())
+      }
       fn absent_ref<$l>() -> Option<$ref>
       where
         Self: $l,

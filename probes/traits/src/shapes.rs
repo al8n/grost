@@ -131,6 +131,20 @@ macro_rules! number_shape {
       {
         <$ty as $crate::grost::Decode<'a, $f, $element>>::decode(r, cx)
       }
+      fn check_form(
+        r: &mut <$f as $crate::grost::Flavor>::Reader<'_>,
+        place: $crate::grost::Place,
+        cx: &mut $crate::grost::DecodeCx<'_, $f>,
+      ) -> Result<(), $crate::grost::DecodeError> {
+        match place {
+          $crate::grost::Place::Single => {
+            <$ty as $crate::grost::Decode<'_, $f, $single>>::decode(r, cx).map(|_| ())
+          }
+          $crate::grost::Place::Element => {
+            <$ty as $crate::grost::Decode<'_, $f, $element>>::decode(r, cx).map(|_| ())
+          }
+        }
+      }
     }
   };
 }
@@ -152,7 +166,7 @@ impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyValue<RB, F, T> {
 }
 impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyShape<F, T> for LazyValue<RB, F, T> {
   fn validate(&mut self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
-    self.to_eager(cx).map(|_| ())
+    T::check_form(&mut F::reader(self.bytes.buffer()), self.place, cx)
   }
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, F>) -> Result<T::Ref<'a>, DecodeError>
   where
@@ -187,7 +201,7 @@ impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyPartialValue<RB, F, T> {
 }
 impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyPartialShape<F, T> for LazyPartialValue<RB, F, T> {
   fn validate(&mut self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
-    self.to_eager(cx).map(|_| ())
+    T::check_form(&mut F::reader(self.bytes.buffer()), self.place, cx)
   }
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, F>) -> Result<T::PartialRef<'a>, DecodeError>
   where
@@ -324,6 +338,13 @@ impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
   {
     T::decode_partial_ref_element(r, sel, cx).map(Some)
   }
+  fn check_form(
+    r: &mut F::Reader<'_>,
+    place: Place,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<(), DecodeError> {
+    T::check_form(r, place, cx)
+  }
 }
 
 // --- pointers
@@ -454,6 +475,13 @@ where
   {
     T::decode_partial_ref_element(r, sel, cx).map(Box::new)
   }
+  fn check_form(
+    r: &mut F::Reader<'_>,
+    place: Place,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<(), DecodeError> {
+    T::check_form(r, place, cx)
+  }
 }
 } }
 pointer_shape!(Box []);
@@ -549,6 +577,13 @@ impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
   vec_lists!();
   lazy_values!(F);
   one_form!();
+  fn check_form(
+    r: &mut F::Reader<'_>,
+    _: Place,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<(), DecodeError> {
+    F::read_list::<<T as Shape<F>>::Element, _>(r, &mut Discard::<T>::new(), cx)
+  }
   fn decode_ref<'a>(
     r: &mut F::Reader<'a>,
     cx: &mut DecodeCx<'_, F>,
@@ -631,6 +666,13 @@ where
   vec_lists!();
   lazy_values!(F);
   one_form!();
+  fn check_form(
+    r: &mut F::Reader<'_>,
+    _: Place,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<(), DecodeError> {
+    F::read_list::<<T as Shape<F>>::Element, _>(r, &mut Discard::<T>::new(), cx)
+  }
   fn decode_ref<'a>(
     r: &mut F::Reader<'a>,
     cx: &mut DecodeCx<'_, F>,
@@ -714,6 +756,14 @@ where
   vec_lists!();
   lazy_values!(F);
   one_form!();
+  fn check_form(
+    r: &mut F::Reader<'_>,
+    _: Place,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<(), DecodeError> {
+    let mut sink = Discard::<(K, V)>::new();
+    F::read_map::<<K as Shape<F>>::Element, <V as Shape<F>>::Element, _>(r, &mut sink, cx)
+  }
   fn decode_ref<'a>(
     r: &mut F::Reader<'a>,
     cx: &mut DecodeCx<'_, F>,

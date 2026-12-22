@@ -152,6 +152,13 @@ impl<F: Flavor, T: Shape<F>> Shape<F> for Ring<T> {
     Self: 'a;
   vec_lists!();
   lazy_values!(F);
+  fn check_form(
+    r: &mut F::Reader<'_>,
+    place: Place,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<(), DecodeError> {
+    <Vec<T> as Shape<F>>::check_form(r, place, cx)
+  }
   fn absent_ref<'a>() -> Option<Self::Ref<'a>>
   where
     Self: 'a,

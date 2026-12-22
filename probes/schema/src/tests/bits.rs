@@ -146,12 +146,6 @@ fn a_setter_takes_over() {
   assert_eq!(sent::<Obj>(&tree), Err("varint overflow"));
 }
 
-/// 9, "p", no marks and no replies, and a quoted comment with nothing missing: 1, "ok". A check
-/// reads what was skipped as a full decoder does, so nothing may be missing there.
-const COMPLETE: &[u8] = &[
-  0x08, 9, 0x12, 1, b'p', 0x1b, 1, 0, 0x23, 1, 0, 0x2a, 12, 0x08, 1, 0x12, 2, b'o', b'k', 0x1b, 1,
-  0, 0x23, 1, 0,
-];
 /// So a service can validate once and stamp one field for each receiver.
 #[test]
 fn a_leaf_edit_does_not() {
@@ -159,11 +153,11 @@ fn a_leaf_edit_does_not() {
     text: true,
     ..CommentSelector::NONE
   };
-  let mut c = comment(COMPLETE, &text);
+  let mut c = comment(QUOTING, &text);
   c.validate(&groto::Context::default()).unwrap();
   let before = checks();
   c.set_text("q");
-  let want = [&[0x12, 1, b'q'][..], &COMPLETE[..2], &COMPLETE[5..]].concat();
+  let want = [&[0x12, 1, b'q'][..], &QUOTING[..2], &QUOTING[5..]].concat();
   assert_eq!(sent::<ObjectMarker<Comment>>(&c).unwrap(), want);
   assert_eq!(checks(), before);
 }
@@ -179,4 +173,76 @@ fn narrowed_below() {
   assert_eq!(sent::<Outer>(&page).unwrap(), body);
   let less = page.body(None, &ctx).unwrap();
   assert_eq!(less, [0x0b, 1, 0, 0x12, 2, 0x18, 7]);
+}
+
+/// `maybe` was not selected, and the page in it lacks `first`. A partial message may lack a field
+/// lawfully, and a service in the middle did not ask. So it goes on as it came, and whoever reads
+/// the page whole refuses it.
+#[test]
+fn a_child_that_is_not_complete_goes_on() {
+  let ctx = groto::Context::default();
+  let none = PageSelector::<bool>::NONE;
+  let first = sel(none.clone(), none.clone(), PageSelector::ALL, none);
+  let read = |body: &[u8]| -> Result<Vec<u8>, EncodeError> {
+    let mut page = page_groto::partial_decode::<Inner>(body, &first, &ctx).unwrap();
+    page.validate(&ctx)?;
+    sent::<Outer>(&page)
+  };
+  let lacking = pages(LACKING);
+  assert_eq!(read(&lacking), Ok(lacking.clone()));
+  let whole = page_groto::decode::<Inner>(&lacking, &ctx).err();
+  assert_eq!(whole, Some("Page.first"));
+  // The same child with something malformed: a record's frame, a number, a null where none may be.
+  let malformed: [(&[u8], &str); 3] = [
+    (&[0x12, 9], "end of input"),
+    (&[0x10, 0x80, 0x80, 0x80, 0x80, 0x10], "varint overflow"),
+    (&[0x0f, 2, 0], "null element"),
+  ];
+  for (field, why) in malformed {
+    let body = pages(&[LACKING, field].concat());
+    assert_eq!(read(&body), Err(why));
+  }
+  // The duplicate policy looks at decoded fields alone, so a field that comes twice there goes on.
+  let twice = pages(&[LACKING, LACKING].concat());
+  assert_eq!(read(&twice), Ok(twice.clone()));
+}
+/// A page of numbers: empty lists and `maybe` 5. There is no `first`.
+const LACKING: &[u8] = &[0x0b, 1, 0, 0x10, 5, 0x23, 1, 0];
+
+/// The same for a comment, whose derive knows less, and at every depth.
+#[test]
+fn an_incomplete_comment_goes_on() {
+  let id = CommentSelector {
+    id: true,
+    ..CommentSelector::NONE
+  };
+  // 9, which quotes a comment that has a text alone, which quotes one that has nothing.
+  let deep: [u8; 9] = [0x08, 9, 0x2a, 5, 0x12, 1, b'q', 0x2a, 0];
+  assert_eq!(sent(&comment(&deep, &id)).unwrap(), deep);
+  let malformed = [0x08, 9, 0x2a, 7, 0x12, 1, b'q', 0x2a, 2, 0x08, 0x80];
+  assert_eq!(sent(&comment(&malformed, &id)), Err("end of input"));
+}
+
+/// A lazy shape goes on by replay, so its `validate` asks the same, of every field.
+#[test]
+fn a_lazy_shape_validates_the_form() {
+  let ctx = groto::Context::default();
+  let mut cx = DecodeCx::<Groto>::new(&ctx, 1 << 20);
+  let lacking = [&[LACKING.len() as u8][..], LACKING].concat();
+  let mut lazy = <Inner as Shape<Groto>>::lazy(&lacking[..], Place::Single, &cx).unwrap();
+  assert_eq!(
+    LazyShape::<Groto, Inner>::validate(&mut lazy, &mut cx),
+    Ok(())
+  );
+  let whole = LazyShape::<Groto, Inner>::to_owned_shape(&lazy, &mut cx);
+  assert_eq!(whole.err(), Some("Page.first"));
+  // `maybe` is malformed and not selected.
+  let malformed: [u8; 7] = [6, 0x10, 0x80, 0x80, 0x80, 0x80, 0x10];
+  let mut lazy =
+    <Inner as Shape<Groto>>::lazy_partial(&malformed[..], Place::Single, only_first(), &cx)
+      .unwrap();
+  assert_eq!(
+    LazyPartialShape::<Groto, Inner>::validate(&mut lazy, &mut cx),
+    Err("varint overflow")
+  );
 }

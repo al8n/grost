@@ -336,24 +336,23 @@ impl<'a, T: Param<Scope, Groto> + 'a> PartialPageRef<'a, T> {
     }
   }
 }
-/// Reads each record of a field that is not held, by the field's own type.
-fn check_unselected<T: Param<Scope, Groto>>(
-  meta: &Meta<'_>,
+/// Reads each record whose field is not in `held`, by the field's own type, and keeps nothing. It
+/// asks for the form of each value, at every depth. A field that is missing or that comes twice is
+/// no matter here.
+fn check_fields<T: Param<Scope, Groto>>(
+  mut b: Reader<'_>,
   held: u8,
-  ctx: &Context,
-) -> Result<(), EncodeError> {
-  let mut r = Reader::new(meta.source);
-  let mut cx = DecodeCx::<Groto>::new(ctx, usize::MAX);
-  while let Some(key) = r.key()? {
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<(), DecodeError> {
+  while let Some(key) = b.key()? {
     match field_of::<T>(key).filter(|(f, _)| held & bit(*f) == 0) {
-      None => r.skip(key)?,
-      Some((PageIndex::Maybe | PageIndex::First, form)) => check_value::<T>(form, &mut r, &mut cx)?,
-      Some((PageIndex::Items | PageIndex::Feed, form)) => check_list::<T>(form, &mut r, &mut cx)?,
+      None => b.skip(key)?,
+      Some((PageIndex::Maybe | PageIndex::First, form)) => check_value::<T>(form, &mut b, cx)?,
+      Some((PageIndex::Items | PageIndex::Feed, form)) => check_list::<T>(form, &mut b, cx)?,
     }
   }
   Ok(())
 }
-
 impl<'a, T: Param<Scope, Groto> + 'a> Forward<Groto, Obj<T>> for PageRef<'a, T> {
   fn forward_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
     let mut b = Vec::new();
@@ -386,7 +385,8 @@ impl<'a, T: Param<Scope, Groto> + 'a> Forward<Groto, Obj<T>> for PartialPageRef<
     #[cfg(test)]
     crate::tests::note_a_check();
     if self.meta.unselected {
-      check_unselected::<T>(&self.meta, self.held, ctx)?
+      let mut cx = DecodeCx::<Groto>::new(ctx, usize::MAX);
+      check_fields::<T>(Reader::new(self.meta.source), self.held, &mut cx)?
     }
     if self.meta.below {
       for v in [&self.items, &self.feed].into_iter().flatten() {
@@ -538,7 +538,7 @@ impl<RB: Chunk, T: Param<Scope, Groto>> LazyPartialPageRef<RB, T> {
 }
 impl<RB: Chunk, T: Param<Scope, Groto>> LazyShape<Groto, Page<T>> for LazyPageRef<RB, T> {
   fn validate(&mut self, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
-    read_ref::<T>(self.at.reader(), cx).map(|_| ())
+    check_fields::<T>(self.at.reader(), 0, cx)
   }
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, Groto>) -> Result<PageRef<'a, T>, DecodeError>
   where
@@ -555,7 +555,7 @@ impl<RB: Chunk, T: Param<Scope, Groto>> LazyPartialShape<Groto, Page<T>>
   for LazyPartialPageRef<RB, T>
 {
   fn validate(&mut self, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
-    read_partial_ref::<T>(self.at.reader(), &self.sel, cx).map(|_| ())
+    check_fields::<T>(self.at.reader(), 0, cx)
   }
   fn to_eager<'a>(
     &'a self,
@@ -700,6 +700,13 @@ impl<T: Param<Scope, Groto>> Shape<Groto> for Page<T> {
   type Single = Obj<T>;
   type Element = Obj<T>;
   const STREAM_ELEMENT: Option<WireType> = None;
+  fn check_form(
+    r: &mut Reader<'_>,
+    _: Place,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<(), DecodeError> {
+    check_fields::<T>(r.sub()?, 0, cx)
+  }
   type Ref<'a>
     = PageRef<'a, T>
   where

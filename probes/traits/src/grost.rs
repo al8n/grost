@@ -778,6 +778,8 @@ pub enum Place {
   Element,
 }
 pub trait LazyShape<F: Flavor, T: Shape<F>> {
+  /// Whether every field has the form of its type, at every depth. A valid message can still lack a
+  /// field: `to_eager` and `to_owned_shape` ask for that.
   fn validate(&mut self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, F>) -> Result<T::Ref<'a>, DecodeError>
   where
@@ -786,6 +788,7 @@ pub trait LazyShape<F: Flavor, T: Shape<F>> {
 }
 /// The same through the selector the handle carries.
 pub trait LazyPartialShape<F: Flavor, T: Shape<F>> {
+  /// Every field, whether or not it is selected: this is what goes on when the handle is sent on.
   fn validate(&mut self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, F>) -> Result<T::PartialRef<'a>, DecodeError>
   where
@@ -898,6 +901,17 @@ pub trait Shape<F: Flavor>:
   ) -> Result<Self::PartialRef<'a>, DecodeError>
   where
     Self: 'a;
+  /// Reads one value that is not null, as it is written at `place`, and keeps nothing. It asks
+  /// whether the bytes have the form of this type, at every depth, and nothing else. Whether a
+  /// message is complete is not its question, and neither is a field that comes twice.
+  ///
+  /// There is no default: a type that read itself with its own decoder here would ask for
+  /// completeness.
+  fn check_form(
+    r: &mut F::Reader<'_>,
+    place: Place,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<(), DecodeError>;
   /// `bytes` holds one value that is not null, as it is written at `place`. The walk of one level
   /// finds framing errors, and what is left of the budget goes with the handle.
   fn lazy<RB: Chunk>(
@@ -911,6 +925,48 @@ pub trait Shape<F: Flavor>:
     sel: <Self as Selectable>::Selector,
     cx: &DecodeCx<'_, F>,
   ) -> Result<Self::LazyPartial<RB>, DecodeError>;
+}
+
+/// The sink that keeps nothing: each element of a list of `T`, or each entry of a map of `(K, V)`,
+/// is read by its own type and let go.
+pub struct Discard<T>(PhantomData<fn() -> T>);
+impl<T> Discard<T> {
+  pub const fn new() -> Self {
+    Self(PhantomData)
+  }
+}
+impl<'de, F: Flavor, T: Shape<F>> Elements<'de, F> for Discard<T> {
+  fn begin(&mut self, _: Option<usize>, _: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    Ok(())
+  }
+  fn value(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    T::check_form(r, Place::Element, cx)
+  }
+  fn null(&mut self) -> Result<(), DecodeError> {
+    nullable::<F, <T as Shape<F>>::Element>()
+  }
+}
+impl<'de, F: Flavor, K: Shape<F>, V: Shape<F>> Entries<'de, F> for Discard<(K, V)> {
+  fn begin(&mut self, _: Option<usize>, _: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    Ok(())
+  }
+  fn key(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    K::check_form(r, Place::Element, cx)
+  }
+  fn value(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    V::check_form(r, Place::Element, cx)
+  }
+  fn null(&mut self) -> Result<(), DecodeError> {
+    nullable::<F, <V as Shape<F>>::Element>()
+  }
+}
+/// A null where `M` stands.
+pub fn nullable<F: Flavor, M: Wire<F>>() -> Result<(), DecodeError> {
+  if M::NULLABLE {
+    Ok(())
+  } else {
+    Err("null element")
+  }
 }
 
 /// A type argument in a tree's scope `S`, under every flavor: `T!` differs from `T` in its null

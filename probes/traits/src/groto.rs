@@ -722,30 +722,28 @@ pub fn undecoded<'a>(source: &'a [u8], pick: impl Fn(Key) -> bool) -> Vec<&'a [u
     }
   }
 }
-/// A record of a field that was not selected is read by its own type before it is sent on. The
-/// duplicate policy does not look at it, because it covers decoded fields. This one is for a field
-/// with one value.
-pub fn check_value<'a, T: Shape<Groto> + 'a>(
+/// A record of a field that was not selected is read by its own type before it is sent on, and
+/// nothing of it is kept. This one is for a field with one value.
+pub fn check_value<T: Shape<Groto>>(
   form: Form,
-  r: &mut Reader<'a>,
+  r: &mut Reader<'_>,
   cx: &mut DecodeCx<'_, Groto>,
 ) -> Result<(), DecodeError> {
   one_value(form)?;
-  <T as Shape<Groto>>::decode_ref(r, cx).map(|_| ())
+  <T as Shape<Groto>>::check_form(r, Place::Single, cx)
 }
 /// The same for a list of `T`, in either delivery.
-pub fn check_list<'a, T: Shape<Groto> + 'a>(
+pub fn check_list<T: Shape<Groto>>(
   form: Form,
-  r: &mut Reader<'a>,
+  r: &mut Reader<'_>,
   cx: &mut DecodeCx<'_, Groto>,
 ) -> Result<(), DecodeError> {
   match form {
-    Form::Packed => <Vec<T> as Shape<Groto>>::decode_ref(r, cx).map(|_| ()),
-    Form::Value | Form::Element => <T as Shape<Groto>>::decode_ref(r, cx).map(|_| ()),
+    Form::Packed => <Vec<T> as Shape<Groto>>::check_form(r, Place::Single, cx),
+    Form::Value | Form::Element => <T as Shape<Groto>>::check_form(r, Place::Single, cx),
     Form::NullElement => {
       r.sub()?.end()?;
-      let null = <T as Shape<Groto>>::absent_ref();
-      null.map(|_| ()).ok_or("null element")
+      nullable::<Groto, <T as Shape<Groto>>::Single>()
     }
   }
 }
