@@ -1,0 +1,636 @@
+//! `Selectable` and `Shape<F>` for the compositions. Again generic over the flavor.
+use crate::grost::*;
+use core::marker::PhantomData;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The four list shapes of every type that is not a number.
+#[macro_export]
+macro_rules! vec_lists {
+  () => {
+    type ListRef<'a>
+      = Vec<Self::Ref<'a>>
+    where
+      Self: 'a;
+    type NullListRef<'a>
+      = Vec<Option<Self::Ref<'a>>>
+    where
+      Self: 'a;
+    type PartialListRef<'a>
+      = Vec<Self::PartialRef<'a>>
+    where
+      Self: 'a;
+    type NullPartialListRef<'a>
+      = Vec<Option<Self::PartialRef<'a>>>
+    where
+      Self: 'a;
+  };
+}
+/// The two lazy shapes of a type that has no level of its own to walk.
+#[macro_export]
+macro_rules! lazy_values {
+  ($f:ty) => {
+    type Lazy<RB: Chunk> = $crate::shapes::LazyValue<RB, $f, Self>;
+    type LazyPartial<RB: Chunk> = $crate::shapes::LazyPartialValue<RB, $f, Self>;
+    fn lazy<RB: Chunk>(
+      bytes: RB,
+      place: Place,
+      _: &DecodeCx<'_, $f>,
+    ) -> Result<Self::Lazy<RB>, DecodeError> {
+      Ok($crate::shapes::LazyValue::new(bytes, place))
+    }
+    fn lazy_partial<RB: Chunk>(
+      bytes: RB,
+      place: Place,
+      sel: <Self as Selectable>::Selector,
+      _: &DecodeCx<'_, $f>,
+    ) -> Result<Self::LazyPartial<RB>, DecodeError> {
+      Ok($crate::shapes::LazyPartialValue::new(bytes, place, sel))
+    }
+  };
+}
+
+/// A deferred value, read through `T`'s own functions on access.
+pub struct LazyValue<RB, F, T> {
+  bytes: RB,
+  place: Place,
+  _t: PhantomData<fn() -> (F, T)>,
+}
+impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyValue<RB, F, T> {
+  pub fn new(bytes: RB, place: Place) -> Self {
+    Self {
+      bytes,
+      place,
+      _t: PhantomData,
+    }
+  }
+}
+impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyShape<F, T> for LazyValue<RB, F, T> {
+  fn validate(&self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    self.to_eager(cx).map(|_| ())
+  }
+  fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, F>) -> Result<T::Ref<'a>, DecodeError>
+  where
+    T: 'a,
+  {
+    let mut r = F::reader(self.bytes.buffer());
+    match self.place {
+      Place::Single => T::decode_ref(&mut r, cx),
+      Place::Element => T::decode_ref_element(&mut r, cx),
+    }
+  }
+  fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<T, DecodeError> {
+    let r = self.to_eager(cx)?;
+    <T::Ref<'_> as IntoOwnedShape<F, T>>::to_owned_shape(&r, cx)
+  }
+}
+pub struct LazyPartialValue<RB, F, T: Selectable> {
+  bytes: RB,
+  place: Place,
+  sel: T::Selector,
+  _t: PhantomData<fn() -> (F, T)>,
+}
+impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyPartialValue<RB, F, T> {
+  pub fn new(bytes: RB, place: Place, sel: <T as Selectable>::Selector) -> Self {
+    Self {
+      bytes,
+      place,
+      sel,
+      _t: PhantomData,
+    }
+  }
+}
+impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyPartialShape<F, T> for LazyPartialValue<RB, F, T> {
+  fn validate(&self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    self.to_eager(cx).map(|_| ())
+  }
+  fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, F>) -> Result<T::PartialRef<'a>, DecodeError>
+  where
+    T: 'a,
+  {
+    let mut r = F::reader(self.bytes.buffer());
+    match self.place {
+      Place::Single => T::decode_partial_ref_single(&mut r, &self.sel, cx),
+      Place::Element => T::decode_partial_ref_element(&mut r, &self.sel, cx),
+    }
+  }
+  fn to_owned_shape(
+    &self,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<<T as Selectable>::Partial, DecodeError> {
+    let r = self.to_eager(cx)?;
+    <T::PartialRef<'_> as IntoOwnedShape<F, <T as Selectable>::Partial>>::to_owned_shape(&r, cx)
+  }
+}
+
+// --- Option<T>: refuses an Option inside it
+impl<T: Selectable<Null = Never>> Selectable for Option<T> {
+  type Selector = T::Selector;
+  type Null = Maybe;
+  type Partial = Option<T::Partial>;
+  type PartialValue = T::PartialValue;
+  fn absent() -> Option<Self> {
+    Some(None)
+  }
+  fn into_partial(self) -> Self::Partial {
+    self.map(T::into_partial)
+  }
+  fn into_partial_value(self) -> Option<T::PartialValue> {
+    self.and_then(T::into_partial_value)
+  }
+  fn complete(partial: Self::Partial) -> Result<Self, Incomplete> {
+    partial.map(T::complete).transpose()
+  }
+  fn complete_value(partial: T::PartialValue) -> Result<Self, Incomplete> {
+    T::complete_value(partial).map(Some)
+  }
+}
+impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
+  type Marker = <T as Shape<F>>::Marker;
+  type Single = NullMarker<<T as Shape<F>>::Single>;
+  type Element = NullMarker<<T as Shape<F>>::Element>;
+  type Ref<'a>
+    = Option<T::Ref<'a>>
+  where
+    Self: 'a;
+  type PartialRef<'a>
+    = Option<T::PartialRef<'a>>
+  where
+    Self: 'a;
+  type PartialRefValue<'a>
+    = T::PartialRefValue<'a>
+  where
+    Self: 'a;
+  type ListRef<'a>
+    = T::NullListRef<'a>
+  where
+    Self: 'a;
+  type NullListRef<'a>
+    = Vec<Option<Option<T::Ref<'a>>>>
+  where
+    Self: 'a; // no field reaches it: Option<Option<T>> is not `Selectable`
+  type PartialListRef<'a>
+    = T::NullPartialListRef<'a>
+  where
+    Self: 'a;
+  type NullPartialListRef<'a>
+    = Vec<Option<Option<T::PartialRef<'a>>>>
+  where
+    Self: 'a;
+  lazy_values!(F);
+  fn absent_ref<'a>() -> Option<Self::Ref<'a>>
+  where
+    Self: 'a,
+  {
+    Some(None)
+  }
+  fn absent_partial_ref<'a>() -> Option<Self::PartialRef<'a>>
+  where
+    Self: 'a,
+  {
+    Some(None)
+  }
+  fn decode_ref<'a>(
+    r: &mut F::Reader<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    T::decode_ref(r, cx).map(Some)
+  }
+  fn decode_ref_element<'a>(
+    r: &mut F::Reader<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    T::decode_ref_element(r, cx).map(Some)
+  }
+  fn decode_partial_ref<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &T::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRefValue<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    T::decode_partial_ref(r, sel, cx)
+  }
+  fn decode_partial_ref_single<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &T::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRef<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    T::decode_partial_ref_single(r, sel, cx).map(Some)
+  }
+  fn decode_partial_ref_element<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &T::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRef<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    T::decode_partial_ref_element(r, sel, cx).map(Some)
+  }
+}
+
+// --- Box<T>
+impl<T: Selectable> Selectable for Box<T> {
+  type Selector = T::Selector;
+  type Null = T::Null;
+  type Partial = Box<T::Partial>;
+  type PartialValue = Box<T::PartialValue>;
+  fn absent() -> Option<Self> {
+    T::absent().map(Box::new)
+  }
+  fn into_partial(self) -> Self::Partial {
+    Box::new(T::into_partial(*self))
+  }
+  fn into_partial_value(self) -> Option<Self::PartialValue> {
+    T::into_partial_value(*self).map(Box::new)
+  }
+  fn complete(partial: Self::Partial) -> Result<Self, Incomplete> {
+    T::complete(*partial).map(Box::new)
+  }
+  fn complete_value(partial: Self::PartialValue) -> Result<Self, Incomplete> {
+    T::complete_value(*partial).map(Box::new)
+  }
+}
+impl<F: Flavor, T: Shape<F>> Shape<F> for Box<T> {
+  type Marker = <T as Shape<F>>::Marker;
+  type Single = <T as Shape<F>>::Single;
+  type Element = <T as Shape<F>>::Element;
+  type Ref<'a>
+    = Box<T::Ref<'a>>
+  where
+    Self: 'a;
+  type PartialRef<'a>
+    = Box<T::PartialRef<'a>>
+  where
+    Self: 'a;
+  type PartialRefValue<'a>
+    = Box<T::PartialRefValue<'a>>
+  where
+    Self: 'a;
+  vec_lists!();
+  lazy_values!(F);
+  fn absent_ref<'a>() -> Option<Self::Ref<'a>>
+  where
+    Self: 'a,
+  {
+    T::absent_ref().map(Box::new)
+  }
+  fn absent_partial_ref<'a>() -> Option<Self::PartialRef<'a>>
+  where
+    Self: 'a,
+  {
+    T::absent_partial_ref().map(Box::new)
+  }
+  fn decode_ref<'a>(
+    r: &mut F::Reader<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    T::decode_ref(r, cx).map(Box::new)
+  }
+  fn decode_ref_element<'a>(
+    r: &mut F::Reader<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    T::decode_ref_element(r, cx).map(Box::new)
+  }
+  fn decode_partial_ref<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &T::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRefValue<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    T::decode_partial_ref(r, sel, cx).map(Box::new)
+  }
+  fn decode_partial_ref_single<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &T::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRef<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    T::decode_partial_ref_single(r, sel, cx).map(Box::new)
+  }
+  fn decode_partial_ref_element<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &T::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRef<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    T::decode_partial_ref_element(r, sel, cx).map(Box::new)
+  }
+}
+
+/// A container's value has one form, wherever it stands: the four other decoders are the first two.
+macro_rules! one_form {
+  () => {
+    fn absent_ref<'a>() -> Option<Self::Ref<'a>>
+    where
+      Self: 'a,
+    {
+      None
+    }
+    fn absent_partial_ref<'a>() -> Option<Self::PartialRef<'a>>
+    where
+      Self: 'a,
+    {
+      None
+    }
+    fn decode_ref_element<'a>(
+      r: &mut F::Reader<'a>,
+      cx: &mut DecodeCx<'_, F>,
+    ) -> Result<Self::Ref<'a>, DecodeError>
+    where
+      Self: 'a,
+    {
+      <Self as Shape<F>>::decode_ref(r, cx)
+    }
+    fn decode_partial_ref_single<'a>(
+      r: &mut F::Reader<'a>,
+      sel: &Self::Selector,
+      cx: &mut DecodeCx<'_, F>,
+    ) -> Result<Self::PartialRef<'a>, DecodeError>
+    where
+      Self: 'a,
+    {
+      <Self as Shape<F>>::decode_partial_ref(r, sel, cx)
+    }
+    fn decode_partial_ref_element<'a>(
+      r: &mut F::Reader<'a>,
+      sel: &Self::Selector,
+      cx: &mut DecodeCx<'_, F>,
+    ) -> Result<Self::PartialRef<'a>, DecodeError>
+    where
+      Self: 'a,
+    {
+      <Self as Shape<F>>::decode_partial_ref(r, sel, cx)
+    }
+  };
+}
+
+// --- Vec<T>
+impl<T: Selectable> Selectable for Vec<T> {
+  type Selector = T::Selector;
+  type Null = Never;
+  type Partial = Vec<T::Partial>;
+  type PartialValue = Vec<T::Partial>;
+  fn absent() -> Option<Self> {
+    None
+  } // an empty list is written, so a missing one is an error
+  fn into_partial(self) -> Self::Partial {
+    self.into_iter().map(T::into_partial).collect()
+  }
+  fn into_partial_value(self) -> Option<Self::Partial> {
+    Some(self.into_partial())
+  }
+  fn complete(partial: Self::Partial) -> Result<Self, Incomplete> {
+    partial.into_iter().map(T::complete).collect()
+  }
+  fn complete_value(partial: Self::Partial) -> Result<Self, Incomplete> {
+    Self::complete(partial)
+  }
+}
+impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
+  type Marker = ListMarker<<T as Shape<F>>::Element>;
+  type Single = ListMarker<<T as Shape<F>>::Element>;
+  type Element = ListMarker<<T as Shape<F>>::Element>;
+  type Ref<'a>
+    = T::ListRef<'a>
+  where
+    Self: 'a;
+  type PartialRef<'a>
+    = T::PartialListRef<'a>
+  where
+    Self: 'a;
+  type PartialRefValue<'a>
+    = T::PartialListRef<'a>
+  where
+    Self: 'a;
+  vec_lists!();
+  lazy_values!(F);
+  one_form!();
+  fn decode_ref<'a>(
+    r: &mut F::Reader<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    <T::ListRef<'a> as ReadList<'a, F, <T as Shape<F>>::Element, T::Ref<'a>>>::read(
+      r,
+      || T::absent_ref(),
+      |r, cx| T::decode_ref_element(r, cx),
+      cx,
+    )
+  }
+  fn decode_partial_ref<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &T::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRefValue<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    <T::PartialListRef<'a> as ReadList<'a, F, <T as Shape<F>>::Element, T::PartialRef<'a>>>::read(
+      r,
+      || T::absent_partial_ref(),
+      |r, cx| T::decode_partial_ref_element(r, sel, cx),
+      cx,
+    )
+  }
+}
+
+// --- BTreeSet<T>: a member is a leaf, never null and never partial
+impl<T: Selectable<Selector = bool, Null = Never, Partial = T> + Ord> Selectable for BTreeSet<T> {
+  type Selector = bool;
+  type Null = Never;
+  type Partial = Self;
+  type PartialValue = Self;
+  fn absent() -> Option<Self> {
+    None
+  }
+  fn into_partial(self) -> Self {
+    self
+  }
+  fn into_partial_value(self) -> Option<Self> {
+    Some(self)
+  }
+  fn complete(partial: Self) -> Result<Self, Incomplete> {
+    Ok(partial)
+  }
+  fn complete_value(partial: Self) -> Result<Self, Incomplete> {
+    Ok(partial)
+  }
+}
+impl<T> Keep<bool> for BTreeSet<T> {
+  fn keep(&mut self, _: &bool) {}
+}
+impl<F: Flavor, T: Shape<F> + Selectable<Selector = bool, Null = Never, Partial = T> + Ord> Shape<F>
+  for BTreeSet<T>
+{
+  type Marker = SetMarker<<T as Shape<F>>::Element>;
+  type Single = SetMarker<<T as Shape<F>>::Element>;
+  type Element = SetMarker<<T as Shape<F>>::Element>;
+  type Ref<'a>
+    = T::ListRef<'a>
+  where
+    Self: 'a;
+  type PartialRef<'a>
+    = T::PartialListRef<'a>
+  where
+    Self: 'a;
+  type PartialRefValue<'a>
+    = T::PartialListRef<'a>
+  where
+    Self: 'a;
+  vec_lists!();
+  lazy_values!(F);
+  one_form!();
+  fn decode_ref<'a>(
+    r: &mut F::Reader<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    <T::ListRef<'a> as ReadList<'a, F, <T as Shape<F>>::Element, T::Ref<'a>>>::read(
+      r,
+      || T::absent_ref(),
+      |r, cx| T::decode_ref_element(r, cx),
+      cx,
+    )
+  }
+  fn decode_partial_ref<'a>(
+    r: &mut F::Reader<'a>,
+    _: &bool,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRefValue<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    <T::PartialListRef<'a> as ReadList<'a, F, <T as Shape<F>>::Element, T::PartialRef<'a>>>::read(
+      r,
+      || T::absent_partial_ref(),
+      |r, cx| T::decode_partial_ref_element(r, &true, cx),
+      cx,
+    )
+  }
+}
+
+// --- BTreeMap<K, V>: a key is never null and never partial
+impl<K: Selectable<Null = Never> + Ord, V: Selectable> Selectable for BTreeMap<K, V> {
+  type Selector = V::Selector;
+  type Null = Never;
+  type Partial = BTreeMap<K, V::Partial>;
+  type PartialValue = BTreeMap<K, V::Partial>;
+  fn absent() -> Option<Self> {
+    None
+  }
+  fn into_partial(self) -> Self::Partial {
+    self
+      .into_iter()
+      .map(|(k, v)| (k, v.into_partial()))
+      .collect()
+  }
+  fn into_partial_value(self) -> Option<Self::Partial> {
+    Some(self.into_partial())
+  }
+  fn complete(partial: Self::Partial) -> Result<Self, Incomplete> {
+    partial
+      .into_iter()
+      .map(|(k, v)| V::complete(v).map(|v| (k, v)))
+      .collect()
+  }
+  fn complete_value(partial: Self::Partial) -> Result<Self, Incomplete> {
+    Self::complete(partial)
+  }
+}
+impl<F: Flavor, K: Shape<F> + Selectable<Null = Never> + Ord, V: Shape<F>> Shape<F>
+  for BTreeMap<K, V>
+{
+  type Marker = MapMarker<<K as Shape<F>>::Element, <V as Shape<F>>::Element>;
+  type Single = MapMarker<<K as Shape<F>>::Element, <V as Shape<F>>::Element>;
+  type Element = MapMarker<<K as Shape<F>>::Element, <V as Shape<F>>::Element>;
+  type Ref<'a>
+    = Vec<(K::Ref<'a>, V::Ref<'a>)>
+  where
+    Self: 'a;
+  type PartialRef<'a>
+    = Vec<(K::Ref<'a>, V::PartialRef<'a>)>
+  where
+    Self: 'a;
+  type PartialRefValue<'a>
+    = Vec<(K::Ref<'a>, V::PartialRef<'a>)>
+  where
+    Self: 'a;
+  vec_lists!();
+  lazy_values!(F);
+  one_form!();
+  fn decode_ref<'a>(
+    r: &mut F::Reader<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    let mut out = Vec::new();
+    let mut sink = Pairs {
+      key: None,
+      v: PhantomData,
+      vn: || V::absent_ref(),
+      kd: |r: &mut F::Reader<'a>, cx: &mut DecodeCx<'_, F>| K::decode_ref_element(r, cx),
+      vd: |r: &mut F::Reader<'a>, cx: &mut DecodeCx<'_, F>| V::decode_ref_element(r, cx),
+      put: |k, v| {
+        out.push((k, v));
+        Ok(())
+      },
+    };
+    F::read_map::<<K as Shape<F>>::Element, <V as Shape<F>>::Element, _>(r, &mut sink, cx)?;
+    Ok(out)
+  }
+  fn decode_partial_ref<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &V::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRefValue<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    let mut out = Vec::new();
+    let mut sink = Pairs {
+      key: None,
+      v: PhantomData,
+      vn: || V::absent_partial_ref(),
+      kd: |r: &mut F::Reader<'a>, cx: &mut DecodeCx<'_, F>| K::decode_ref_element(r, cx),
+      vd: |r: &mut F::Reader<'a>, cx: &mut DecodeCx<'_, F>| {
+        V::decode_partial_ref_element(r, sel, cx)
+      },
+      put: |k, v| {
+        out.push((k, v));
+        Ok(())
+      },
+    };
+    F::read_map::<<K as Shape<F>>::Element, <V as Shape<F>>::Element, _>(r, &mut sink, cx)?;
+    Ok(out)
+  }
+}

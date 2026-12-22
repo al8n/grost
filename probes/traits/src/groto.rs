@@ -1,0 +1,605 @@
+//! The binary flavor: identifiers, minimal varints, the nullable packed list and the columnar map.
+use crate::grost::*;
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Groto;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum WireType {
+  Varint = 0,
+  Fixed64 = 1,
+  Len = 2,
+  Packed = 3,
+  Fixed128 = 4,
+  Fixed32 = 5,
+  Fixed256 = 6,
+  Extended = 7,
+}
+pub struct Varint;
+pub struct Fixed32;
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+  pub pass_unvalidated: bool,
+  /// `DuplicateFieldPolicy::ProtobufMerge`, for lists. Without it the policy is `Refuse`.
+  pub merge: bool,
+}
+
+/// What a record's head says: `(tag, wire type)`, and the extension code of an `Extended` record.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Key {
+  pub tag: u32,
+  pub wire: WireType,
+  pub ext: u32,
+}
+/// The one extension code version 1 assigns: a null.
+pub const NULL: u32 = 1;
+/// How a record writes its field: what the classifier says beside the field.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Form {
+  Value,
+  Packed,
+  Element,
+  NullElement,
+}
+/// The classifier's part that every list field shares. `M` is the marker of one element of a
+/// stream.
+pub fn list_form<M: Wire<Groto>>(key: Key) -> Option<Form> {
+  match key.wire {
+    WireType::Packed => Some(Form::Packed),
+    WireType::Extended if M::NULLABLE && key.ext == NULL => Some(Form::NullElement),
+    w if Some(w) == stream_wire::<M>() => Some(Form::Element),
+    _ => None,
+  }
+}
+/// The wire type of one element of a stream. A container is written under `Len` there, so `Packed`
+/// is always the whole field.
+pub fn stream_wire<M: Wire<Groto>>() -> Option<WireType> {
+  M::WIRE_TYPE.map(|w| {
+    if w == WireType::Packed {
+      WireType::Len
+    } else {
+      w
+    }
+  })
+}
+
+/// Where records stand: the body of their message, the stretch in it, and the field's tag.
+#[derive(Clone, Copy, Debug)]
+pub struct Record<'de> {
+  pub body: &'de [u8],
+  pub start: usize,
+  pub end: usize,
+  pub tag: u32,
+}
+
+pub struct Reader<'de> {
+  buf: &'de [u8],
+  pos: usize,
+}
+impl<'de> Reader<'de> {
+  pub fn new(buf: &'de [u8]) -> Self {
+    Self { buf, pos: 0 }
+  }
+  pub fn pos(&self) -> usize {
+    self.pos
+  }
+  pub fn left(&self) -> usize {
+    self.buf.len() - self.pos
+  }
+  pub fn since(&self, start: usize) -> &'de [u8] {
+    &self.buf[start..self.pos]
+  }
+  pub fn record(&self, start: usize, tag: u32) -> Record<'de> {
+    Record {
+      body: self.buf,
+      start,
+      end: self.pos,
+      tag,
+    }
+  }
+  pub fn end(&self) -> Result<(), DecodeError> {
+    if self.left() == 0 {
+      Ok(())
+    } else {
+      Err("bytes after the value")
+    }
+  }
+  pub fn rest(&mut self) -> &'de [u8] {
+    let s = &self.buf[self.pos..];
+    self.pos = self.buf.len();
+    s
+  }
+  pub fn take(&mut self, n: usize) -> Result<&'de [u8], DecodeError> {
+    if n > self.left() {
+      return Err("end of input");
+    }
+    let s = &self.buf[self.pos..self.pos + n];
+    self.pos += n;
+    Ok(s)
+  }
+  pub fn varint(&mut self) -> Result<u64, DecodeError> {
+    let (mut v, mut shift) = (0u64, 0u32);
+    for i in 0..10 {
+      let b = self.take(1)?[0];
+      if i > 0 && b == 0 {
+        return Err("overlong varint");
+      }
+      if i == 9 && b > 1 {
+        return Err("varint overflow");
+      }
+      v |= u64::from(b & 0x7f) << shift;
+      if b & 0x80 == 0 {
+        return Ok(v);
+      }
+      shift += 7;
+    }
+    Err("varint overflow")
+  }
+  pub fn varint32(&mut self) -> Result<u32, DecodeError> {
+    u32::try_from(self.varint()?).map_err(|_| "varint overflow")
+  }
+  /// The payload of a value with a length prefix.
+  pub fn sub(&mut self) -> Result<Reader<'de>, DecodeError> {
+    let n = self.varint32()? as usize;
+    Ok(Reader::new(self.take(n)?))
+  }
+  pub fn key(&mut self) -> Result<Option<Key>, DecodeError> {
+    if self.left() == 0 {
+      return Ok(None);
+    }
+    let id = self.varint32()?;
+    let wire = match id & 7 {
+      0 => WireType::Varint,
+      1 => WireType::Fixed64,
+      2 => WireType::Len,
+      3 => WireType::Packed,
+      4 => WireType::Fixed128,
+      5 => WireType::Fixed32,
+      6 => WireType::Fixed256,
+      _ => WireType::Extended,
+    };
+    if id >> 3 == 0 {
+      return Err("tag 0");
+    }
+    let ext = if wire == WireType::Extended {
+      self.varint32()?
+    } else {
+      0
+    };
+    Ok(Some(Key {
+      tag: id >> 3,
+      wire,
+      ext,
+    }))
+  }
+  pub fn skip(&mut self, key: Key) -> Result<(), DecodeError> {
+    match key.wire {
+      WireType::Varint => self.varint().map(|_| ()),
+      WireType::Fixed32 => self.take(4).map(|_| ()),
+      WireType::Fixed64 => self.take(8).map(|_| ()),
+      WireType::Fixed128 => self.take(16).map(|_| ()),
+      WireType::Fixed256 => self.take(32).map(|_| ()),
+      WireType::Len | WireType::Packed | WireType::Extended => self.sub().map(|_| ()),
+    }
+  }
+}
+pub fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+  while v >= 0x80 {
+    out.push(v as u8 | 0x80);
+    v >>= 7
+  }
+  out.push(v as u8)
+}
+pub fn varint_len(v: u64) -> usize {
+  (64 - (v | 1).leading_zeros() as usize).div_ceil(7)
+}
+
+/// The writer here: a buffer that grows.
+pub struct Out<'b> {
+  pub buf: &'b mut Vec<u8>,
+}
+pub fn put_key(b: &mut Vec<u8>, tag: u32, wire: WireType) {
+  put_varint(b, u64::from(tag << 3 | wire as u32))
+}
+/// One field behind its identifier. A null has no record, so `present` is asked first.
+pub fn put_field<M: Wire<Groto>, V: ?Sized>(
+  b: &mut Vec<u8>,
+  tag: u32,
+  v: Option<&V>,
+  how: &impl ItemWriter<Groto, M, V>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError> {
+  let Some(v) = v.filter(|v| how.present(v)) else {
+    return Ok(());
+  };
+  put_key(
+    b,
+    tag,
+    M::WIRE_TYPE.ok_or("element-only encoding at a field")?,
+  );
+  how.write(v, &mut Out { buf: &mut *b }, cx)
+}
+/// A stream: one record per element. An empty list is one packed record with count 0.
+pub fn put_stream<M: Wire<Groto>, E: ?Sized, L: EachRef<E> + ?Sized>(
+  b: &mut Vec<u8>,
+  tag: u32,
+  list: Option<&L>,
+  how: &impl ItemWriter<Groto, M, E>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError> {
+  let Some(list) = list else { return Ok(()) };
+  let wire = stream_wire::<M>().ok_or("element-only encoding in a stream")?;
+  let mut empty = true;
+  list.each(|e: &E| -> Result<(), EncodeError> {
+    empty = false;
+    if !how.present(e) {
+      put_key(b, tag, WireType::Extended);
+      b.extend_from_slice(&[NULL as u8, 0]);
+      return Ok(());
+    }
+    put_key(b, tag, wire);
+    how.write(e, &mut Out { buf: &mut *b }, cx)
+  })?;
+  if empty {
+    put_key(b, tag, WireType::Packed);
+    b.extend_from_slice(&[1, 0])
+  }
+  Ok(())
+}
+/// One list field while its message is decoded. Under `Refuse` it is one packed record, or any
+/// number of elements; under `ProtobufMerge` every record adds. It fills whatever the shape holds:
+/// a container, a `Vec` of borrows, or a view.
+pub struct Fill<L> {
+  pub list: Option<L>,
+  packed: bool,
+  start: usize,
+}
+impl<L> Default for Fill<L> {
+  fn default() -> Self {
+    Self {
+      list: None,
+      packed: false,
+      start: 0,
+    }
+  }
+}
+impl<L> Fill<L> {
+  /// `whole` reads the packed form, `one` an element behind its identifier, `null` makes a null
+  /// one.
+  pub fn record<'de, M, R>(
+    &mut self,
+    (form, start, tag): (Form, usize, u32),
+    r: &mut Reader<'de>,
+    cx: &mut DecodeCx<'_, Groto>,
+    whole: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<L, DecodeError>,
+    one: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<R, DecodeError>,
+    null: impl FnOnce() -> Option<R>,
+  ) -> Result<(), DecodeError>
+  where
+    M: Wire<Groto>,
+    L: ReadList<'de, Groto, M, R>,
+  {
+    if self.list.is_none() {
+      self.start = start
+    }
+    if form == Form::Packed {
+      let more = whole(r, cx)?;
+      self.list = Some(match self.list.take() {
+        None => more,
+        Some(list) if cx.ctx.merge => {
+          <L as ReadList<'de, Groto, M, R>>::merge(list, more, r.record(self.start, tag))
+        }
+        Some(_) => {
+          return Err(if self.packed {
+            "a second packed record"
+          } else {
+            "a mix of packed and stream"
+          });
+        }
+      });
+      self.packed = true;
+      return Ok(());
+    }
+    if self.packed && !cx.ctx.merge {
+      return Err("a mix of packed and stream");
+    }
+    let item = if form == Form::NullElement {
+      r.sub()?.end()?;
+      null().ok_or("null in a list that has none")?
+    } else {
+      one(r, cx)?
+    };
+    <L as ReadList<'de, Groto, M, R>>::push(&mut self.list, r.record(self.start, tag), item, cx)
+  }
+}
+
+pub fn is_valid(bitmap: Option<&[u8]>, i: usize) -> bool {
+  bitmap.is_none_or(|b| b[i / 8] >> (i % 8) & 1 == 1)
+}
+/// Count, and the bitmap when a null is present: refuses padding bits, and a bitmap without a null.
+pub fn header(r: &mut Reader<'_>, nullable: bool) -> Result<(usize, bool), DecodeError> {
+  if !nullable {
+    return Ok((r.varint32()? as usize, false));
+  }
+  let h = r.varint()?;
+  let n = u32::try_from(h >> 1).map_err(|_| "count")? as usize;
+  if n == 0 && h & 1 == 1 {
+    return Err("nulls in an empty list");
+  }
+  Ok((n, h & 1 == 1))
+}
+pub fn bitmap<'de>(r: &mut Reader<'de>, n: usize) -> Result<&'de [u8], DecodeError> {
+  let b = r.take(n.div_ceil(8))?;
+  if n % 8 != 0 && b[b.len() - 1] >> (n % 8) != 0 {
+    return Err("bitmap padding");
+  }
+  if b.iter().map(|x| x.count_ones() as usize).sum::<usize>() == n {
+    return Err("bitmap without a null");
+  }
+  Ok(b)
+}
+fn null_slot(r: &mut Reader<'_>, fixed: Option<usize>) -> Result<(), DecodeError> {
+  if r.take(fixed.unwrap_or(1))?.iter().any(|b| *b != 0) {
+    Err("null slot is not zero")
+  } else {
+    Ok(())
+  }
+}
+/// Skips `n` elements of one column. `Wire` tells a fixed width. The other elements here have a
+/// length prefix or are varints.
+pub fn skip_column<M: Wire<Groto>>(r: &mut Reader<'_>, n: usize) -> Result<(), DecodeError> {
+  if let Some(w) = M::FIXED {
+    return r.take(n.checked_mul(w).ok_or("count")?).map(|_| ());
+  }
+  for _ in 0..n {
+    match M::WIRE_TYPE {
+      Some(WireType::Varint) => {
+        r.varint()?;
+      }
+      _ => {
+        r.sub()?;
+      }
+    }
+  }
+  Ok(())
+}
+
+impl Flavor for Groto {
+  type WireType = WireType;
+  type Context = Context;
+  type Reader<'de> = Reader<'de>;
+  type Writer<'b> = Out<'b>;
+  type Record<'de> = Record<'de>;
+  const NAME: &'static str = "groto";
+  const LIST: WireType = WireType::Packed;
+  const MAP: WireType = WireType::Packed;
+  fn reader<'de>(input: &'de [u8]) -> Reader<'de> {
+    Reader::new(input)
+  }
+
+  fn null_len<M: Wire<Self>>() -> usize {
+    M::FIXED.unwrap_or(1)
+  }
+  fn write_null<M: Wire<Self>>(out: &mut Out<'_>) -> Result<(), EncodeError> {
+    out
+      .buf
+      .extend(core::iter::repeat_n(0u8, M::FIXED.unwrap_or(1)));
+    Ok(())
+  }
+
+  fn list_len<'e, M, E, W, I>(items: I, how: &W, cx: &mut SizeCx<'_, Self>) -> usize
+  where
+    M: Wire<Self>,
+    E: ?Sized + 'e,
+    W: ItemWriter<Self, M, E>,
+    I: Iterator<Item = &'e E> + Clone,
+  {
+    let (mut n, mut nulls, mut body) = (0usize, false, 0usize);
+    for e in items {
+      n += 1;
+      nulls |= !how.present(e);
+      body += how.len(e, cx)
+    }
+    let head = if M::NULLABLE {
+      varint_len((n as u64) << 1 | u64::from(nulls))
+    } else {
+      varint_len(n as u64)
+    };
+    let total = head + if nulls { n.div_ceil(8) } else { 0 } + body;
+    varint_len(total as u64) + total
+  }
+  fn write_list<'e, M, E, W, I>(
+    items: I,
+    how: &W,
+    out: &mut Out<'_>,
+    cx: &mut WriteCx<'_, Self>,
+  ) -> Result<(), EncodeError>
+  where
+    M: Wire<Self>,
+    E: ?Sized + 'e,
+    W: ItemWriter<Self, M, E>,
+    I: Iterator<Item = &'e E> + Clone,
+  {
+    let (mut n, mut nulls, mut bits) = (0usize, false, Vec::new());
+    for e in items.clone() {
+      if n % 8 == 0 {
+        bits.push(0u8)
+      }
+      if how.present(e) {
+        bits[n / 8] |= 1 << (n % 8)
+      } else {
+        nulls = true
+      }
+      n += 1;
+    }
+    let mut body = Vec::new();
+    put_varint(
+      &mut body,
+      if M::NULLABLE {
+        (n as u64) << 1 | u64::from(nulls)
+      } else {
+        n as u64
+      },
+    );
+    if nulls {
+      body.extend_from_slice(&bits)
+    }
+    for e in items {
+      how.write(e, &mut Out { buf: &mut body }, cx)?
+    }
+    put_varint(out.buf, body.len() as u64);
+    out.buf.extend_from_slice(&body);
+    Ok(())
+  }
+  fn read_list<'de, M, S>(
+    r: &mut Reader<'de>,
+    sink: &mut S,
+    cx: &mut DecodeCx<'_, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    M: Wire<Self>,
+    S: Elements<'de, Self>,
+  {
+    let mut b = r.sub()?;
+    let (n, nulls) = header(&mut b, M::NULLABLE)?;
+    let valid = if nulls {
+      Some(bitmap(&mut b, n)?)
+    } else {
+      None
+    };
+    match M::FIXED {
+      Some(w) if n.checked_mul(w) != Some(b.left()) => return Err("count"),
+      None if n.checked_mul(M::MIN_LEN).is_none_or(|x| x > b.left()) => return Err("count"),
+      _ => {}
+    }
+    sink.begin(Some(n), cx)?;
+    for i in 0..n {
+      if is_valid(valid, i) {
+        sink.value(&mut b, cx)?
+      } else {
+        null_slot(&mut b, M::FIXED)?;
+        sink.null()?
+      }
+    }
+    if b.left() != 0 {
+      return Err("count");
+    }
+    Ok(())
+  }
+
+  fn map_len<'e, KM, VM, K, V, W, I>(entries: I, how: &W, cx: &mut SizeCx<'_, Self>) -> usize
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    K: Encode<Self, KM> + 'e,
+    V: 'e,
+    W: ItemWriter<Self, VM, V>,
+    I: Iterator<Item = (&'e K, &'e V)> + Clone,
+  {
+    let (mut n, mut nulls, mut body) = (0usize, false, 0usize);
+    for (k, v) in entries {
+      n += 1;
+      nulls |= !how.present(v);
+      body += <K as Encode<Self, KM>>::encoded_len(k, cx) + how.len(v, cx)
+    }
+    let head = if VM::NULLABLE {
+      varint_len((n as u64) << 1 | u64::from(nulls))
+    } else {
+      varint_len(n as u64)
+    };
+    let total = head + if nulls { n.div_ceil(8) } else { 0 } + body;
+    varint_len(total as u64) + total
+  }
+  fn write_map<'e, KM, VM, K, V, W, I>(
+    entries: I,
+    how: &W,
+    out: &mut Out<'_>,
+    cx: &mut WriteCx<'_, Self>,
+  ) -> Result<(), EncodeError>
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    K: Encode<Self, KM> + 'e,
+    V: 'e,
+    W: ItemWriter<Self, VM, V>,
+    I: Iterator<Item = (&'e K, &'e V)> + Clone,
+  {
+    let (mut n, mut nulls, mut bits, mut keys) = (0usize, false, Vec::new(), Vec::new());
+    for (k, v) in entries.clone() {
+      <K as Encode<Self, KM>>::encode(k, &mut Out { buf: &mut keys }, cx)?;
+      if n % 8 == 0 {
+        bits.push(0u8)
+      }
+      if how.present(v) {
+        bits[n / 8] |= 1 << (n % 8)
+      } else {
+        nulls = true
+      }
+      n += 1;
+    }
+    let mut body = Vec::new();
+    put_varint(
+      &mut body,
+      if VM::NULLABLE {
+        (n as u64) << 1 | u64::from(nulls)
+      } else {
+        n as u64
+      },
+    );
+    body.extend_from_slice(&keys);
+    if nulls {
+      body.extend_from_slice(&bits)
+    }
+    for (_, v) in entries {
+      how.write(v, &mut Out { buf: &mut body }, cx)?
+    }
+    put_varint(out.buf, body.len() as u64);
+    out.buf.extend_from_slice(&body);
+    Ok(())
+  }
+  /// Two cursors: one skips the key column to find the bitmap, then both walk together.
+  fn read_map<'de, KM, VM, S>(
+    r: &mut Reader<'de>,
+    sink: &mut S,
+    cx: &mut DecodeCx<'_, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    S: Entries<'de, Self>,
+  {
+    let mut keys = r.sub()?;
+    let (n, nulls) = header(&mut keys, VM::NULLABLE)?;
+    if n
+      .checked_mul(KM::MIN_LEN + VM::MIN_LEN)
+      .is_none_or(|x| x > keys.left())
+    {
+      return Err("count");
+    }
+    let mut values = Reader {
+      buf: keys.buf,
+      pos: keys.pos,
+    };
+    skip_column::<KM>(&mut values, n)?;
+    let keys_end = values.pos;
+    let valid = if nulls {
+      Some(bitmap(&mut values, n)?)
+    } else {
+      None
+    };
+    sink.begin(Some(n), cx)?;
+    for i in 0..n {
+      sink.key(&mut keys, cx)?;
+      if is_valid(valid, i) {
+        sink.value(&mut values, cx)?
+      } else {
+        null_slot(&mut values, VM::FIXED)?;
+        sink.null()?
+      }
+    }
+    if values.left() != 0 || keys.pos != keys_end {
+      return Err("count");
+    }
+    Ok(())
+  }
+}
