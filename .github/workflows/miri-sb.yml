@@ -1,0 +1,69 @@
+name: Miri (Stacked Borrows)
+
+# Miri interprets the tests of the crates that have `unsafe` code. That is slow, so it has workflows
+# of its own. There is one for each aliasing model, because code can be right under one of them and
+# wrong under the other. The two files differ in the names and in `MIRIFLAGS`.
+
+on:
+  push:
+    branches:
+      - next
+      # A branch with one deliberate mistake, pushed to see a test catch it.
+      - 'plants/**'
+    paths-ignore:
+      - 'LICENSE-*'
+  pull_request:
+    paths-ignore:
+      - 'LICENSE-*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/next' && github.sha || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/next' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  MIRIFLAGS: -Zmiri-strict-provenance -Zmiri-symbolic-alignment-check
+
+jobs:
+  miri:
+    name: miri-sb (${{ matrix.target }}, ${{ matrix.features }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - i686-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          # The big-endian one.
+          - s390x-unknown-linux-gnu
+        # With a heap, and without one.
+        features:
+          - all-features
+          - no-default-features
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-miri-sb-${{ matrix.target }}-${{ matrix.features }}-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-miri-sb-${{ matrix.target }}-${{ matrix.features }}-
+      - name: Install Rust
+        run: rustup toolchain install nightly --profile minimal --component miri --component rust-src --no-self-update
+      - name: cargo miri setup
+        run: cargo +nightly miri setup --target ${{ matrix.target }}
+      - name: cargo miri test -p grost-proto
+        run: cargo +nightly miri test -p grost-proto --target ${{ matrix.target }} --${{ matrix.features }}
