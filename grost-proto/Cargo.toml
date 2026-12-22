@@ -1,0 +1,29 @@
+[package]
+name = "grost-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The traits and codecs of grost, which turns Rust values into bytes and back."
+keywords = ["codec", "encoding", "serialization", "zero-copy", "no-std"]
+categories = ["encoding", "no-std", "no-std::no-alloc"]
+# Nothing that writes the binary format is published while its bytes can still change.
+publish = false
+
+[features]
+default = ["std"]
+std = ["packvec/std", "varing/std", "thiserror/std"]
+alloc = ["packvec/alloc", "varing/alloc"]
+
+[dependencies]
+packvec.workspace = true
+thiserror.workspace = true
+varing.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

@@ -1,0 +1,83 @@
+name: macOS
+
+# The `clippy` and `test` jobs of `ci.yml` on `macos-latest`. They have a workflow of their own,
+# because these runners queue and run slowly, and would hold up the verdict of the Linux jobs.
+
+on:
+  push:
+    branches:
+      - next
+    paths-ignore:
+      - 'LICENSE-*'
+  pull_request:
+    paths-ignore:
+      - 'LICENSE-*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/next' && github.sha || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/next' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings -C debuginfo=0 -C codegen-units=16
+  RUST_BACKTRACE: 1
+
+jobs:
+  clippy:
+    name: clippy (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-clippy-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-clippy-
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - name: Install cargo-hack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - name: cargo hack clippy --workspace --each-feature --tests
+        run: cargo hack clippy --workspace --each-feature --tests --keep-going -- -D warnings
+      - name: cargo clippy --workspace --all-features --all-targets
+        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+
+  test:
+    name: test (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-test-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-test-
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Install cargo-hack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - name: cargo hack test --workspace --feature-powerset
+        run: cargo hack test --workspace --feature-powerset --keep-going
+      - name: cargo test --workspace --release --all-features
+        run: cargo test --workspace --release --all-features

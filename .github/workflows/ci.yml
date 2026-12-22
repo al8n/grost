@@ -1,0 +1,254 @@
+name: CI
+
+# Every job runs on `ubuntu-latest`, so that a run has its verdict within minutes. macOS and Windows
+# have workflows of their own. No job needs another one, so no failure delays another job's verdict.
+
+on:
+  push:
+    branches:
+      - next
+      # A branch with one deliberate mistake, pushed to see a test catch it.
+      - 'plants/**'
+    paths-ignore:
+      - 'LICENSE-*'
+  pull_request:
+    paths-ignore:
+      - 'LICENSE-*'
+
+concurrency:
+  # One run for each branch, for its newest commit. On `next` every commit gets its own verdict.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/next' && github.sha || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/next' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings -C debuginfo=0 -C codegen-units=16
+  RUST_BACKTRACE: 1
+
+jobs:
+  rustfmt:
+    name: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt
+      - name: cargo fmt --all -- --check
+        run: cargo fmt --all -- --check
+
+  # Each feature alone, none of them and all of them. `--keep-going` reports every combination that
+  # fails, and not only the first.
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-clippy-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-clippy-
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - name: Install cargo-hack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - name: cargo hack clippy --workspace --each-feature --tests
+        run: cargo hack clippy --workspace --each-feature --tests --keep-going -- -D warnings
+      - name: cargo clippy --workspace --all-features --all-targets
+        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+
+  # Every combination of the features: neither tier, `alloc`, `std`, and both.
+  test:
+    name: test (${{ matrix.toolchain }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - toolchain: stable
+            rustflags: -Dwarnings
+          # A new nightly can bring a new lint, and that is no fault of the branch. So warnings are
+          # errors on stable alone.
+          - toolchain: nightly
+            rustflags: ''
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }} -C debuginfo=0 -C codegen-units=16
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-test-${{ matrix.toolchain }}-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-test-${{ matrix.toolchain }}-
+      - name: Install Rust
+        run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --no-self-update && rustup default ${{ matrix.toolchain }}
+      - name: Install cargo-hack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - name: cargo hack test --workspace --feature-powerset
+        run: cargo hack test --workspace --feature-powerset --keep-going
+      # The profile that users ship. A suite that runs in debug alone cannot see where the two differ.
+      - name: cargo test --workspace --release --all-features
+        run: cargo test --workspace --release --all-features
+
+  # On the host `std` can be linked whether or not the crate asks for it. These targets have none, so
+  # a crate that links it does not build. The first has no compare-and-swap either.
+  no-std:
+    name: no-std (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - thumbv6m-none-eabi
+          - thumbv7em-none-eabihf
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-nostd-${{ matrix.target }}-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-nostd-${{ matrix.target }}-
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
+      - name: cargo build -p grost-proto --no-default-features
+        run: cargo build -p grost-proto --target ${{ matrix.target }} --no-default-features
+      - name: cargo build -p grost-proto --no-default-features --features alloc
+        run: cargo build -p grost-proto --target ${{ matrix.target }} --no-default-features --features alloc
+
+  cross:
+    name: cross (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - wasm32-unknown-unknown
+          - i686-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cross-${{ matrix.target }}-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cross-${{ matrix.target }}-
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
+      - name: cargo build -p grost-proto --all-features
+        run: cargo build -p grost-proto --all-features --target ${{ matrix.target }}
+
+  # Every other job runs the newest stable, so this one alone uses the oldest Rust that the manifest
+  # promises. The number is read from there: to move it, edit `rust-version` and nothing else.
+  msrv:
+    name: msrv
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read rust-version from Cargo.toml
+        run: |
+          version=$( { grep -m1 '^rust-version' Cargo.toml || true; } | sed -E 's/^rust-version *= *"([^"]+)".*/\1/')
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::no rust-version such as \"1.100\" in Cargo.toml (got '$version')"
+            exit 1
+          fi
+          echo "MSRV=$version" >> "$GITHUB_ENV"
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-msrv-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-msrv-
+      # The lockfile is not committed. The current cargo writes it, and picks releases that the
+      # oldest Rust can build.
+      - name: Resolve the dependencies for that Rust
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+        run: |
+          rustup update stable --no-self-update
+          cargo +stable generate-lockfile
+      # A toolchain that resolved to something else would pass every check below and prove nothing.
+      - name: Install that Rust, and check that it is the one
+        run: |
+          rustup toolchain install "$MSRV" --profile minimal --no-self-update
+          got=$(rustc "+$MSRV" --version)
+          echo "$got"
+          case "$got" in
+            "rustc $MSRV."* | "rustc $MSRV "*) ;;
+            *)
+              echo "::error::asked for $MSRV and got '$got'"
+              exit 1
+              ;;
+          esac
+      - name: cargo check -p grost-proto --lib, each tier
+        run: |
+          cargo "+$MSRV" check -p grost-proto --lib --no-default-features
+          cargo "+$MSRV" check -p grost-proto --lib --no-default-features --features alloc
+          cargo "+$MSRV" check -p grost-proto --lib --no-default-features --features std
+          cargo "+$MSRV" check -p grost-proto --lib --all-features
+
+  doc:
+    name: doc
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-doc-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-doc-
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: cargo doc --workspace --all-features --no-deps
+        run: cargo doc --workspace --all-features --no-deps
+      # Only this one sees a link from an item that is always there to one that a feature brings.
+      - name: cargo doc --workspace --no-default-features --no-deps
+        run: cargo doc --workspace --no-default-features --no-deps
+      # As docs.rs builds it. `doc(cfg)` needs a nightly.
+      - name: cargo +nightly doc, with --cfg docsrs
+        env:
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
+        run: |
+          rustup toolchain install nightly --profile minimal --no-self-update
+          cargo +nightly doc --workspace --all-features --no-deps

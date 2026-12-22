@@ -1,0 +1,1 @@
+//! groto, the binary format.
