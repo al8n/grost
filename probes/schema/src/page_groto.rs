@@ -1,7 +1,7 @@
 //! What the generator writes for `Page<T>` under the binary flavor.
 use crate::{NonNull, Scope, page::*};
-use core::marker::PhantomData;
-use traits::{grost::*, groto::*, groto_lazy::*, vec_lists};
+use core::{marker::PhantomData, mem};
+use traits::{body_codec, grost::*, groto::*, groto_lazy::*, vec_lists};
 
 type Val<T> = <T as Shape<Groto>>::Value;
 type Sing<T> = <T as Shape<Groto>>::Single;
@@ -102,36 +102,21 @@ where
   put_field::<Val<T>, N>(b, 3, p.first, &Forwarded, cx)?;
   put_stream::<Sing<T>, E, I>(b, 4, p.feed, &Forwarded, cx)
 }
-fn put_body(out: &mut Out<'_>, body: &[u8]) {
-  put_varint(out.buf, body.len() as u64);
-  out.buf.extend_from_slice(body)
-}
 
-/// The value codec of each shape: its own length, then the body.
-macro_rules! shape_encode { ([$($g:tt)*] $ty:ty, $vm:ty, $e:ty, |$s:ident| $parts:expr) => {
-  impl<$($g)*> $ty {
-    pub fn body(&self, sel: Option<&Sel<T>>, ctx: &Context) -> Result<Vec<u8>, EncodeError> {
-      let $s = self;
-      let mut b = Vec::new();
-      encode_fields::<T, $vm, $e, _, _, _>($parts, sel, &mut b, &mut WriteCx { ctx })?;
-      Ok(b)
-    }
-  }
-  impl<$($g)*> Encode<Groto, Obj<T>> for $ty {
-    fn encoded_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize { let n = self.body(None, cx.ctx).map_or(0, |b| b.len()); varint_len(n as u64) + n }
-    fn encode(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> { put_body(out, &self.body(None, cx.ctx)?); Ok(()) }
-  }
-  impl<$($g)*> PartialEncode<Groto, Obj<T>> for $ty {
-    fn partial_encoded_len(&self, sel: &Sel<T>, cx: &mut SizeCx<'_, Groto>) -> usize { let n = self.body(Some(sel), cx.ctx).map_or(0, |b| b.len()); varint_len(n as u64) + n }
-    fn partial_encode(&self, sel: &Sel<T>, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> { put_body(out, &self.body(Some(sel), cx.ctx)?); Ok(()) }
-  }
-} }
-shape_encode!([T: Param<Scope, Groto>] Page<T>, Sing<T>, T,
-  |s| Parts { items: Some(&s.items), maybe: Some(&s.maybe), first: Some(&s.first), feed: Some(&s.feed) });
-shape_encode!([T: Param<Scope, Groto>] PartialPage<T>, Val<T>, <T as Selectable>::Partial,
-  |s| Parts { items: s.items.as_ref(), maybe: s.maybe.as_ref(), first: s.first.as_ref(), feed: s.feed.as_ref() });
-shape_encode!(['a, T: Param<Scope, Groto> + 'a] PageRef<'a, T>, Sing<T>, <T as Shape<Groto>>::Ref<'a>, |s| s.parts());
-shape_encode!(['a, T: Param<Scope, Groto> + 'a] PartialPageRef<'a, T>, Val<T>, <T as Shape<Groto>>::PartialRef<'a>, |s| s.parts());
+body_codec!([T: Param<Scope, Groto>] Page<T>, Obj<T>, |s, sel, b, cx| {
+  let p = Parts { items: Some(&s.items), maybe: Some(&s.maybe), first: Some(&s.first), feed: Some(&s.feed) };
+  encode_fields::<T, Sing<T>, T, _, _, _>(p, sel, b, cx)
+});
+body_codec!([T: Param<Scope, Groto>] PartialPage<T>, Obj<T>, |s, sel, b, cx| {
+  let p = Parts { items: s.items.as_ref(), maybe: s.maybe.as_ref(), first: s.first.as_ref(), feed: s.feed.as_ref() };
+  encode_fields::<T, Val<T>, <T as Selectable>::Partial, _, _, _>(p, sel, b, cx)
+});
+body_codec!(['a, T: Param<Scope, Groto> + 'a] PageRef<'a, T>, Obj<T>, |s, sel, b, cx| {
+  encode_fields::<T, Sing<T>, <T as Shape<Groto>>::Ref<'a>, _, _, _>(s.parts(), sel, b, cx)
+});
+body_codec!(['a, T: Param<Scope, Groto> + 'a] PartialPageRef<'a, T>, Obj<T>, |s, sel, b, cx| {
+  encode_fields::<T, Val<T>, <T as Shape<Groto>>::PartialRef<'a>, _, _, _>(s.parts(), sel, b, cx)
+});
 
 // --- the owned decoders
 impl<'de, T: Param<Scope, Groto>> Decode<'de, Groto, Obj<T>> for Page<T> {
@@ -252,15 +237,6 @@ impl<'de, T: Param<Scope, Groto>> PartialDecode<'de, Groto, Obj<T>> for PartialP
 }
 
 // --- the eager borrowed shapes
-/// What a borrowed message keeps so that forwarding loses nothing.
-#[derive(Clone, Copy, Debug)]
-pub struct Meta<'a> {
-  source: &'a [u8],
-  unknown: u32,
-  unselected: bool,
-  dirty: bool,
-}
-
 /// `items` and `feed` have one type, though one is packed and the other a stream.
 pub struct PageRef<'a, T: Param<Scope, Groto> + 'a> {
   items: <T as Shape<Groto>>::ListRef<'a>,
@@ -288,8 +264,8 @@ const FIELDS: [PageIndex; 4] = [
   PageIndex::Feed,
 ];
 
-/// Fields are private: every write goes through a setter, and `*_mut` marks the message as it
-/// lends.
+/// Fields are private. Every write goes through a setter, and `*_mut` marks the message as it
+/// lends. A full shape holds every field here and below, so nothing in it is ever skipped.
 impl<'a, T: Param<Scope, Groto> + 'a> PageRef<'a, T> {
   pub fn items(&self) -> &<T as Shape<Groto>>::ListRef<'a> {
     &self.items
@@ -309,7 +285,7 @@ impl<'a, T: Param<Scope, Groto> + 'a> PageRef<'a, T> {
     if self.meta.unknown == 0 {
       Vec::new()
     } else {
-      undecoded::<T>(self.meta.source, |f| f.is_none())
+      undecoded(self.meta.source, |key| field_of::<T>(key).is_none())
     }
   }
   fn parts(
@@ -329,10 +305,20 @@ impl<'a, T: Param<Scope, Groto> + 'a> PageRef<'a, T> {
   }
 }
 impl<'a, T: Param<Scope, Groto> + 'a> PartialPageRef<'a, T> {
+  /// `maybe` is a `T`, and nobody can say here whether that is a message, or what it left out.
   pub fn set_maybe(&mut self, v: Option<<T as Shape<Groto>>::PartialRefValue<'a>>) {
-    self.meta.dirty = true;
+    *self.maybe_mut() = v;
+  }
+  pub fn maybe_mut(&mut self) -> &mut Option<<T as Shape<Groto>>::PartialRefValue<'a>> {
+    self.meta.set_message(true);
     self.held |= bit(PageIndex::Maybe);
-    self.maybe = v;
+    &mut self.maybe
+  }
+  /// Checks what decoding skipped, here and below, and remembers that it passed.
+  pub fn validate(&mut self, ctx: &Context) -> Result<(), EncodeError> {
+    <Self as Forward<Groto, Obj<T>>>::check(self, ctx)?;
+    self.meta.checked = true;
+    Ok(())
   }
   fn parts(
     &self,
@@ -350,58 +336,19 @@ impl<'a, T: Param<Scope, Groto> + 'a> PartialPageRef<'a, T> {
     }
   }
 }
-/// The records of one level that `pick` names, in source order. Only called where a record is known
-/// to be there. A `Reader` error cannot occur: the framing was checked at decode.
-fn undecoded<'a, T: Shape<Groto>>(
-  source: &'a [u8],
-  pick: impl Fn(Option<PageIndex>) -> bool,
-) -> Vec<&'a [u8]> {
-  let (mut r, mut out) = (Reader::new(source), Vec::new());
-  loop {
-    let start = r.pos();
-    let Ok(Some(key)) = r.key() else { return out };
-    if r.skip(key).is_err() {
-      return out;
-    }
-    if pick(field_of::<T>(key).map(|(f, _)| f)) {
-      out.push(r.since(start))
-    }
-  }
-}
-/// `Block`: a record of a field that was not selected is read by its own type before it is sent on.
-/// The duplicate policy does not look at it, because it covers decoded fields.
+/// Reads each record of a field that is not held, by the field's own type.
 fn check_unselected<T: Param<Scope, Groto>>(
   meta: &Meta<'_>,
   held: u8,
   ctx: &Context,
 ) -> Result<(), EncodeError> {
-  if !meta.unselected {
-    return Ok(());
-  }
-  let (mut r, mut cx) = (
-    Reader::new(meta.source),
-    DecodeCx::<Groto> {
-      ctx,
-      budget: usize::MAX,
-    },
-  );
+  let mut r = Reader::new(meta.source);
+  let mut cx = DecodeCx::<Groto>::new(ctx, usize::MAX);
   while let Some(key) = r.key()? {
     match field_of::<T>(key).filter(|(f, _)| held & bit(*f) == 0) {
       None => r.skip(key)?,
-      Some((PageIndex::Maybe | PageIndex::First, form)) => {
-        one_value(form)?;
-        <T as Shape<Groto>>::decode_ref(&mut r, &mut cx)?;
-      }
-      Some((_, Form::Packed)) => {
-        <Vec<T> as Shape<Groto>>::decode_ref(&mut r, &mut cx)?;
-      }
-      Some((_, Form::NullElement)) => {
-        r.sub()?.end()?;
-        <T as Shape<Groto>>::absent_ref().ok_or("null element")?;
-      }
-      Some((_, Form::Value | Form::Element)) => {
-        <T as Shape<Groto>>::decode_ref(&mut r, &mut cx)?;
-      }
+      Some((PageIndex::Maybe | PageIndex::First, form)) => check_value::<T>(form, &mut r, &mut cx)?,
+      Some((PageIndex::Items | PageIndex::Feed, form)) => check_list::<T>(form, &mut r, &mut cx)?,
     }
   }
   Ok(())
@@ -433,13 +380,21 @@ impl<'a, T: Param<Scope, Groto> + 'a> Forward<Groto, Obj<T>> for PageRef<'a, T> 
 }
 impl<'a, T: Param<Scope, Groto> + 'a> Forward<Groto, Obj<T>> for PartialPageRef<'a, T> {
   fn check(&self, ctx: &Context) -> Result<(), EncodeError> {
-    check_unselected::<T>(&self.meta, self.held, ctx)?;
-    // grost asks one bit first, "something below was not selected", and walks only then
-    for v in [&self.items, &self.feed].into_iter().flatten() {
-      <<T as Shape<Groto>>::PartialListRef<'a> as Forward<Groto, Items<T>>>::check(v, ctx)?
+    if !self.meta.unchecked() {
+      return Ok(());
     }
-    for v in [&self.maybe, &self.first].into_iter().flatten() {
-      <<T as Shape<Groto>>::PartialRefValue<'a> as Forward<Groto, Val<T>>>::check(v, ctx)?
+    #[cfg(test)]
+    crate::tests::note_a_check();
+    if self.meta.unselected {
+      check_unselected::<T>(&self.meta, self.held, ctx)?
+    }
+    if self.meta.below {
+      for v in [&self.items, &self.feed].into_iter().flatten() {
+        <<T as Shape<Groto>>::PartialListRef<'a> as Forward<Groto, Items<T>>>::check(v, ctx)?
+      }
+      for v in [&self.maybe, &self.first].into_iter().flatten() {
+        <<T as Shape<Groto>>::PartialRefValue<'a> as Forward<Groto, Val<T>>>::check(v, ctx)?
+      }
     }
     Ok(())
   }
@@ -464,9 +419,8 @@ impl<'a, T: Param<Scope, Groto> + 'a> Forward<Groto, Obj<T>> for PartialPageRef<
       cx,
     )?;
     if self.meta.unselected || self.meta.unknown > 0 {
-      for raw in undecoded::<T>(self.meta.source, |f| {
-        f.is_none_or(|f| self.held & bit(f) == 0)
-      }) {
+      let mine = |key| field_of::<T>(key).is_some_and(|(f, _)| self.held & bit(f) != 0);
+      for raw in undecoded(self.meta.source, |key| !mine(key)) {
         b.extend_from_slice(raw)
       }
     }
@@ -527,204 +481,73 @@ impl<'a, T: Param<Scope, Groto> + 'a> Keep<Sel<T>> for PartialPageRef<'a, T> {
       .into_iter()
       .filter(|f| sel.contains(*f))
       .fold(0, |b, f| b | bit(f));
-    self.meta.unselected |= self.held & !kept != 0; // the source still holds what the shape let go
+    // The source still holds what the shape let go, here and in a value that was narrowed inside.
+    self.meta.unselected |= self.held & !kept != 0;
     self.held &= kept;
+    self.meta.below |= FIELDS
+      .into_iter()
+      .any(|f| self.held & bit(f) != 0 && !sel.of(f).is_all());
     Ok(())
   }
 }
 
 // --- the lazy shapes: a handle on the body
-/// Where a field stands in the body: a value, a packed list, or the stretch from a stream's first
-/// record to its last. A field seen twice is remembered as such, and its accessor says so: a lazy
-/// shape applies the duplicate policy on access.
-#[derive(Clone, Copy)]
-struct At {
-  found: Found,
-  start: usize,
-  end: usize,
-}
-#[derive(Clone, Copy)]
-enum Found {
-  Value,
-  Packed,
-  /// Elements behind identifiers of their own, and the form of the first.
-  Stream(Form),
-  Twice,
-}
-type Places = [Option<At>; 4];
-fn places<T: Shape<Groto>>(body: &[u8]) -> Result<Places, DecodeError> {
-  let mut places: Places = [None; 4];
-  let mut r = Reader::new(body);
-  loop {
-    let record = r.pos();
-    let Some(key) = r.key()? else {
-      return Ok(places);
-    };
-    let value = r.pos();
-    r.skip(key)?;
-    let Some((f, form)) = field_of::<T>(key) else {
-      continue;
-    };
-    let place = &mut places[f as usize - 1];
-    let (found, start) = match (*place, form) {
-      (None, Form::Value) => (Found::Value, value),
-      (None, Form::Packed) => (Found::Packed, value),
-      (None, Form::Element | Form::NullElement) => (Found::Stream(form), record),
-      (
-        Some(At {
-          found: Found::Stream(first),
-          start,
-          ..
-        }),
-        Form::Element | Form::NullElement,
-      ) => (Found::Stream(first), start),
-      (Some(_), _) => (Found::Twice, record),
-    };
-    *place = Some(At {
-      found,
-      start,
-      end: r.pos(),
-    });
-  }
-}
-fn value_at<RB: Chunk>(body: &RB, at: Option<At>) -> Result<Option<RB>, DecodeError> {
-  let Some(At { found, start, end }) = at else {
-    return Ok(None);
-  };
-  match found {
-    Found::Value => Ok(Some(body.segment(start..end))),
-    // A field that holds one value takes no element.
-    Found::Stream(first) => Err(one_value(first).err().unwrap_or("duplicate field")),
-    Found::Packed | Found::Twice => Err("duplicate field"),
-  }
-}
-fn list_at<RB: Chunk>(
-  body: &RB,
-  at: Option<At>,
-  tag: u32,
-) -> Result<Option<ListAt<RB>>, DecodeError> {
-  let Some(At { found, start, end }) = at else {
-    return Ok(None);
-  };
-  let bytes = body.segment(start..end);
-  match found {
-    Found::Packed => Ok(Some(ListAt::Packed(bytes))),
-    Found::Stream(_) => Ok(Some(ListAt::Stream {
-      stretch: bytes,
-      tag,
-    })),
-    Found::Value | Found::Twice => Err("duplicate field"),
-  }
-}
 pub struct LazyPageRef<RB, T> {
-  body: RB,
-  at: Places,
-  ctx: Context,
-  budget: usize,
+  at: Handle<RB, 4>,
   _t: PhantomData<fn() -> T>,
 }
 pub struct LazyPartialPageRef<RB, T: Selectable> {
-  body: RB,
-  at: Places,
+  at: Handle<RB, 4>,
   sel: PageSelector<T::Selector>,
-  ctx: Context,
-  budget: usize,
-  _t: PhantomData<fn() -> T>,
 }
 impl<RB: Chunk, T: Param<Scope, Groto>> LazyPageRef<RB, T> {
   fn new(body: RB, cx: &DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    let at = places::<T>(body.buffer())?;
     Ok(Self {
-      body,
-      at,
-      ctx: cx.ctx.clone(),
-      budget: cx.budget,
+      at: Handle::new(body, cx, |key| field_of::<T>(key).map(|(_, form)| form))?,
       _t: PhantomData,
     })
   }
   /// `None`: the field is missing.
   pub fn maybe(&self) -> Result<Option<<T as Shape<Groto>>::Lazy<RB>>, DecodeError> {
-    let Some(bytes) = value_at(&self.body, self.at[1])? else {
-      return Ok(None);
-    };
-    <T as Shape<Groto>>::lazy(
-      bytes,
-      Place::Single,
-      &DecodeCx {
-        ctx: &self.ctx,
-        budget: self.budget,
-      },
-    )
-    .map(Some)
+    self.at.value::<T>(2)
   }
   pub fn items(&self) -> Result<LazyList<RB, T>, DecodeError> {
-    self.list(PageIndex::Items)
+    self.at.list::<T>(1)
   }
   pub fn feed(&self) -> Result<LazyList<RB, T>, DecodeError> {
-    self.list(PageIndex::Feed)
-  }
-  fn list(&self, f: PageIndex) -> Result<LazyList<RB, T>, DecodeError> {
-    let at = list_at(&self.body, self.at[f as usize - 1], f as u32)?.ok_or("a missing list")?;
-    Ok(LazyList::new(at, &self.ctx, self.budget))
+    self.at.list::<T>(4)
   }
 }
 impl<RB: Chunk, T: Param<Scope, Groto>> LazyPartialPageRef<RB, T> {
   fn new(body: RB, sel: Sel<T>, cx: &DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    let at = places::<T>(body.buffer())?;
     Ok(Self {
-      body,
-      at,
+      at: Handle::new(body, cx, |key| field_of::<T>(key).map(|(_, form)| form))?,
       sel,
-      ctx: cx.ctx.clone(),
-      budget: cx.budget,
-      _t: PhantomData,
     })
   }
   /// `None`: the field is missing, or was not selected.
   pub fn maybe(&self) -> Result<Option<<T as Shape<Groto>>::LazyPartial<RB>>, DecodeError> {
-    if self.sel.maybe.is_none() {
-      return Ok(None);
-    }
-    let Some(bytes) = value_at(&self.body, self.at[1])? else {
-      return Ok(None);
-    };
-    <T as Shape<Groto>>::lazy_partial(
-      bytes,
-      Place::Single,
-      self.sel.maybe.clone(),
-      &DecodeCx {
-        ctx: &self.ctx,
-        budget: self.budget,
-      },
-    )
-    .map(Some)
+    self.at.partial_value::<T>(2, &self.sel.maybe)
   }
   pub fn items(&self) -> Result<Option<LazyPartialList<RB, T>>, DecodeError> {
-    self.list(PageIndex::Items)
+    self.at.partial_list::<T>(1, &self.sel.items)
   }
   pub fn feed(&self) -> Result<Option<LazyPartialList<RB, T>>, DecodeError> {
-    self.list(PageIndex::Feed)
-  }
-  fn list(&self, f: PageIndex) -> Result<Option<LazyPartialList<RB, T>>, DecodeError> {
-    if !self.sel.contains(f) {
-      return Ok(None);
-    }
-    let at = list_at(&self.body, self.at[f as usize - 1], f as u32)?;
-    Ok(at.map(|at| LazyPartialList::new(at, self.sel.of(f).clone(), &self.ctx, self.budget)))
+    self.at.partial_list::<T>(4, &self.sel.feed)
   }
 }
 impl<RB: Chunk, T: Param<Scope, Groto>> LazyShape<Groto, Page<T>> for LazyPageRef<RB, T> {
   fn validate(&mut self, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
-    read_ref::<T>(Reader::new(self.body.buffer()), cx).map(|_| ())
+    read_ref::<T>(self.at.reader(), cx).map(|_| ())
   }
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, Groto>) -> Result<PageRef<'a, T>, DecodeError>
   where
     Page<T>: 'a,
   {
-    read_ref::<T>(Reader::new(self.body.buffer()), cx)
+    read_ref::<T>(self.at.reader(), cx)
   }
   fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<Page<T>, DecodeError> {
-    let r = read_ref::<T>(Reader::new(self.body.buffer()), cx)?;
+    let r = read_ref::<T>(self.at.reader(), cx)?;
     <PageRef<'_, T> as IntoOwnedShape<Groto, Page<T>>>::to_owned_shape(&r, cx)
   }
 }
@@ -732,7 +555,7 @@ impl<RB: Chunk, T: Param<Scope, Groto>> LazyPartialShape<Groto, Page<T>>
   for LazyPartialPageRef<RB, T>
 {
   fn validate(&mut self, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
-    read_partial_ref::<T>(Reader::new(self.body.buffer()), &self.sel, cx).map(|_| ())
+    read_partial_ref::<T>(self.at.reader(), &self.sel, cx).map(|_| ())
   }
   fn to_eager<'a>(
     &'a self,
@@ -741,10 +564,10 @@ impl<RB: Chunk, T: Param<Scope, Groto>> LazyPartialShape<Groto, Page<T>>
   where
     Page<T>: 'a,
   {
-    read_partial_ref::<T>(Reader::new(self.body.buffer()), &self.sel, cx)
+    read_partial_ref::<T>(self.at.reader(), &self.sel, cx)
   }
   fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<PartialPage<T>, DecodeError> {
-    let r = read_partial_ref::<T>(Reader::new(self.body.buffer()), &self.sel, cx)?;
+    let r = read_partial_ref::<T>(self.at.reader(), &self.sel, cx)?;
     <PartialPageRef<'_, T> as IntoOwnedShape<Groto, PartialPage<T>>>::to_owned_shape(&r, cx)
   }
 }
@@ -800,12 +623,7 @@ fn read_ref<'a, T: Param<Scope, Groto> + 'a>(
     },
     first: first.ok_or("Page.first")?,
     feed: feed.list.ok_or("Page.feed")?,
-    meta: Meta {
-      source: b.since(0),
-      unknown,
-      unselected: false,
-      dirty: false,
-    },
+    meta: Meta::new(b.since(0), unknown, false, false),
   })
 }
 fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
@@ -818,6 +636,7 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
     Fill::<<T as Shape<Groto>>::PartialListRef<'a>>::default(),
   );
   let (mut maybe, mut first, mut unknown, mut unselected) = (None, None, 0, false);
+  let before = mem::take(&mut cx.skipped);
   loop {
     let start = b.pos();
     let Some(key) = b.key()? else { break };
@@ -860,6 +679,9 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
       }
     }
   }
+  // A message inside left its own answer there, whether or not `T` says that it is one.
+  let below = cx.skipped;
+  cx.skipped = before | unselected | below;
   let held = FIELDS
     .into_iter()
     .filter(|f| sel.contains(*f))
@@ -870,12 +692,7 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
     first,
     feed: feed.list,
     held,
-    meta: Meta {
-      source: b.since(0),
-      unknown,
-      unselected,
-      dirty: false,
-    },
+    meta: Meta::new(b.since(0), unknown, unselected, below),
   })
 }
 impl<T: Param<Scope, Groto>> Shape<Groto> for Page<T> {
@@ -958,8 +775,8 @@ impl<T: Param<Scope, Groto>> Shape<Groto> for Page<T> {
   {
     read_partial_ref::<T>(r.sub()?, sel, cx)
   }
-  /// `bytes` is the value, its length prefix included, and is the same in every place. The handle
-  /// keeps the body alone.
+  /// `bytes` is the value with its length, and is the same in every place. The handle keeps the
+  /// body alone.
   fn lazy<RB: Chunk>(
     bytes: RB,
     _: Place,
@@ -976,47 +793,16 @@ impl<T: Param<Scope, Groto>> Shape<Groto> for Page<T> {
     LazyPartialPageRef::new(body_of(bytes), sel, cx)
   }
 }
-fn body_of<RB: Chunk>(bytes: RB) -> RB {
-  let mut r = Reader::new(bytes.buffer());
-  let head = r.varint32().map_or(0, |_| r.pos());
-  let end = bytes.buffer().len();
-  bytes.segment(head..end)
-}
 pub fn decode<'a, T: Param<Scope, Groto> + 'a>(
   body: &'a [u8],
   ctx: &Context,
 ) -> Result<PageRef<'a, T>, DecodeError> {
-  read_ref::<T>(
-    Reader::new(body),
-    &mut DecodeCx {
-      ctx,
-      budget: 1 << 20,
-    },
-  )
+  read_ref::<T>(Reader::new(body), &mut DecodeCx::new(ctx, 1 << 20))
 }
 pub fn partial_decode<'a, T: Param<Scope, Groto> + 'a>(
   body: &'a [u8],
   sel: &Sel<T>,
   ctx: &Context,
 ) -> Result<PartialPageRef<'a, T>, DecodeError> {
-  read_partial_ref::<T>(
-    Reader::new(body),
-    sel,
-    &mut DecodeCx {
-      ctx,
-      budget: 1 << 20,
-    },
-  )
-}
-/// The entry point: check once, then write. The two passes check nothing again.
-pub fn forward<S: Forward<Groto, M>, M: Wire<Groto>>(
-  shape: &S,
-  ctx: &Context,
-) -> Result<Vec<u8>, EncodeError> {
-  if !ctx.pass_unvalidated {
-    shape.check(ctx)?
-  }
-  let mut b = Vec::new();
-  shape.forward(&mut Out { buf: &mut b }, &mut WriteCx { ctx })?;
-  Ok(b)
+  read_partial_ref::<T>(Reader::new(body), sel, &mut DecodeCx::new(ctx, 1 << 20))
 }

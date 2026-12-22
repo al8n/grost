@@ -2,7 +2,11 @@
 //! the flavor for its layout. A second flavor adds none of these.
 use crate::grost::*;
 use core::marker::PhantomData;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  rc::Rc,
+  sync::Arc,
+};
 use vitrina::Sequence;
 
 // --- pointers
@@ -19,7 +23,7 @@ macro_rules! forward_encode { ($($ty:ty),*) => {$(
     }
   }
 )*} }
-forward_encode!(&T, Box<T>);
+forward_encode!(&T, Box<T>, Rc<T>, Arc<T>);
 impl<F: Flavor, M: Wire<F>, T: Forward<F, M>> Forward<F, M> for Box<T> {
   fn check(&self, ctx: &F::Context) -> Result<(), EncodeError> {
     (**self).check(ctx)
@@ -31,31 +35,23 @@ impl<F: Flavor, M: Wire<F>, T: Forward<F, M>> Forward<F, M> for Box<T> {
     (**self).forward(out, cx)
   }
 }
-impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, M> for Box<T> {
-  fn null() -> Option<Self> {
-    T::null().map(Box::new)
+// A borrowed value stands behind a `Box`, whatever pointer its owned form has.
+macro_rules! forward_decode { ($($ptr:ident),*) => {$(
+  impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, M> for $ptr<T> {
+    fn null() -> Option<Self> { T::null().map($ptr::new) }
+    fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> { T::decode(r, cx).map($ptr::new) }
   }
-  fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
-    T::decode(r, cx).map(Box::new)
+  impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de, F, M> for $ptr<T> {
+    fn null() -> Option<Self> { T::null().map($ptr::new) }
+    fn partial_decode(r: &mut F::Reader<'de>, sel: &M::Selector, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+      T::partial_decode(r, sel, cx).map($ptr::new)
+    }
   }
-}
-impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de, F, M> for Box<T> {
-  fn null() -> Option<Self> {
-    T::null().map(Box::new)
+  impl<F: Flavor, T, R: IntoOwnedShape<F, T>> IntoOwnedShape<F, $ptr<T>> for Box<R> {
+    fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<$ptr<T>, DecodeError> { (**self).to_owned_shape(cx).map($ptr::new) }
   }
-  fn partial_decode(
-    r: &mut F::Reader<'de>,
-    sel: &M::Selector,
-    cx: &mut DecodeCx<'_, F>,
-  ) -> Result<Self, DecodeError> {
-    T::partial_decode(r, sel, cx).map(Box::new)
-  }
-}
-impl<F: Flavor, T, R: IntoOwnedShape<F, T>> IntoOwnedShape<F, Box<T>> for Box<R> {
-  fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<Box<T>, DecodeError> {
-    (**self).to_owned_shape(cx).map(Box::new)
-  }
-}
+)*} }
+forward_decode!(Box, Rc, Arc);
 
 // --- Option, as a nullable element
 impl<F: Flavor, M: Wire<F>, T: Encode<F, M>> Encode<F, NullMarker<M>> for Option<T> {
@@ -142,100 +138,66 @@ impl<F: Flavor, T, R: IntoOwnedShape<F, T>> IntoOwnedShape<F, Option<T>> for Opt
   }
 }
 
-// --- one line per list container
-macro_rules! list_container {
-  ($ty:ident) => {
+// --- lists: one line for each container
+/// The codecs of a list container, for one of a user's own too, in the user's own crate. The type
+/// needs `new` and `iter`, and vitrina's `Sequence`.
+#[macro_export]
+macro_rules! list_codec { ($ty:ident) => {
+  const _: () = {
+    use $crate::grost::*;
     impl<F: Flavor, M: Wire<F>, E: Encode<F, M>> Encode<F, ListMarker<M>> for $ty<E> {
-      fn encoded_len(&self, cx: &mut SizeCx<'_, F>) -> usize {
-        F::list_len::<M, E, _, _>(self.iter(), &Whole, cx)
-      }
-      fn encode(
-        &self,
-        out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
+      fn encoded_len(&self, cx: &mut SizeCx<'_, F>) -> usize { F::list_len::<M, E, _, _>(self.iter(), &Whole, cx) }
+      fn encode(&self, out: &mut F::Writer<'_>, cx: &mut WriteCx<'_, F>) -> Result<(), EncodeError> {
         F::write_list::<M, E, _, _>(self.iter(), &Whole, out, cx)
       }
     }
     impl<F: Flavor, M: Wire<F>, E: PartialEncode<F, M>> PartialEncode<F, ListMarker<M>> for $ty<E> {
-      fn partial_encoded_len(&self, sel: &M::Selector, cx: &mut SizeCx<'_, F>) -> usize {
-        F::list_len::<M, E, _, _>(self.iter(), &Select(sel), cx)
-      }
-      fn partial_encode(
-        &self,
-        sel: &M::Selector,
-        out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
+      fn partial_encoded_len(&self, sel: &M::Selector, cx: &mut SizeCx<'_, F>) -> usize { F::list_len::<M, E, _, _>(self.iter(), &Select(sel), cx) }
+      fn partial_encode(&self, sel: &M::Selector, out: &mut F::Writer<'_>, cx: &mut WriteCx<'_, F>) -> Result<(), EncodeError> {
         F::write_list::<M, E, _, _>(self.iter(), &Select(sel), out, cx)
       }
     }
     impl<F: Flavor, M: Wire<F>, E: Forward<F, M>> Forward<F, ListMarker<M>> for $ty<E> {
-      fn check(&self, ctx: &F::Context) -> Result<(), EncodeError> {
-        self.iter().try_for_each(|e| e.check(ctx))
-      }
-      fn forward_len(&self, cx: &mut SizeCx<'_, F>) -> usize {
-        F::list_len::<M, E, _, _>(self.iter(), &Forwarded, cx)
-      }
-      fn forward(
-        &self,
-        out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
+      fn check(&self, ctx: &F::Context) -> Result<(), EncodeError> { self.iter().try_for_each(|e| e.check(ctx)) }
+      fn forward_len(&self, cx: &mut SizeCx<'_, F>) -> usize { F::list_len::<M, E, _, _>(self.iter(), &Forwarded, cx) }
+      fn forward(&self, out: &mut F::Writer<'_>, cx: &mut WriteCx<'_, F>) -> Result<(), EncodeError> {
         F::write_list::<M, E, _, _>(self.iter(), &Forwarded, out, cx)
       }
     }
-    impl<'de, F: Flavor, M: Wire<F>, E: Decode<'de, F, M>> Decode<'de, F, ListMarker<M>>
-      for $ty<E>
-    {
+    impl<'de, F: Flavor, M: Wire<F>, E: Decode<'de, F, M>> Decode<'de, F, ListMarker<M>> for $ty<E> {
       fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
         let mut out = $ty::new();
-        let mut sink = Each {
-          size: size_of::<E>(),
-          null: E::null,
-          one: |r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>| E::decode(r, cx),
-          put: Push(&mut out),
-        };
+        let mut sink = Each { size: size_of::<E>(), null: E::null, one: |r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>| E::decode(r, cx), put: Push(&mut out) };
         F::read_list::<M, _>(r, &mut sink, cx)?;
         Ok(out)
       }
     }
-    impl<'de, F: Flavor, M: Wire<F>, E: PartialDecode<'de, F, M>>
-      PartialDecode<'de, F, ListMarker<M>> for $ty<E>
-    {
-      fn partial_decode(
-        r: &mut F::Reader<'de>,
-        sel: &M::Selector,
-        cx: &mut DecodeCx<'_, F>,
-      ) -> Result<Self, DecodeError> {
+    impl<'de, F: Flavor, M: Wire<F>, E: PartialDecode<'de, F, M>> PartialDecode<'de, F, ListMarker<M>> for $ty<E> {
+      fn partial_decode(r: &mut F::Reader<'de>, sel: &M::Selector, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
         let mut out = $ty::new();
-        let mut sink = Each {
-          size: size_of::<E>(),
-          null: E::null,
-          one: |r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>| E::partial_decode(r, sel, cx),
-          put: Push(&mut out),
-        };
+        let mut sink = Each { size: size_of::<E>(), null: E::null, one: |r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>| E::partial_decode(r, sel, cx), put: Push(&mut out) };
         F::read_list::<M, _>(r, &mut sink, cx)?;
-        Ok(out)
-      }
-    }
-    /// From any borrowed list of elements that become `T`: a `Vec` of them, or a view of numbers.
-    impl<F: Flavor, T, L: IntoOwnedList<F, T>> IntoOwnedShape<F, $ty<T>> for L {
-      fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<$ty<T>, DecodeError> {
-        let n = <L as IntoOwnedList<F, T>>::len(self);
-        cx.charge(n, size_of::<T>())?;
-        let mut out: $ty<T> = $ty::new();
-        Sequence::reserve_exact(&mut out, n);
-        <L as IntoOwnedList<F, T>>::each_owned(self, cx, |t| {
-          Sequence::push(&mut out, t);
-          Ok(())
-        })?;
         Ok(out)
       }
     }
   };
+} }
+list_codec!(Vec);
+/// From any borrowed list of elements that become `T`: a `Vec` of them, or a view of numbers. It is
+/// written over every list type, which this crate alone may do.
+impl<F: Flavor, T, L: IntoOwnedList<F, T>> IntoOwnedShape<F, Vec<T>> for L {
+  fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<Vec<T>, DecodeError> {
+    let n = <L as IntoOwnedList<F, T>>::len(self);
+    cx.charge(n, size_of::<T>())?;
+    let mut out: Vec<T> = Vec::new();
+    Sequence::reserve_exact(&mut out, n);
+    <L as IntoOwnedList<F, T>>::each_owned(self, cx, |t| {
+      Sequence::push(&mut out, t);
+      Ok(())
+    })?;
+    Ok(out)
+  }
 }
-list_container!(Vec);
 
 // --- sets: a list's bytes, whole or not at all
 macro_rules! set_encode { ($($ty:ident),*) => {$(

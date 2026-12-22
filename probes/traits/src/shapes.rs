@@ -1,7 +1,11 @@
 //! `Selectable` and `Shape<F>` for the compositions. Again generic over the flavor.
 use crate::grost::*;
 use core::marker::PhantomData;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  rc::Rc,
+  sync::Arc,
+};
 
 /// The four list shapes of every type that is not a number.
 #[macro_export]
@@ -322,7 +326,7 @@ impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
   }
 }
 
-// --- Box<T>
+// --- pointers
 impl<T: Selectable> Selectable for Box<T> {
   type Selector = T::Selector;
   type Null = T::Null;
@@ -344,7 +348,34 @@ impl<T: Selectable> Selectable for Box<T> {
     T::complete_value(*partial).map(Box::new)
   }
 }
-impl<F: Flavor, T: Shape<F>> Shape<F> for Box<T> {
+/// `Rc` and `Arc` cannot give away what they point to, so `T` and its partial shapes have to be
+/// `Clone`. They keep their pointer in the owned partial shape.
+macro_rules! shared_pointer { ($($ptr:ident),*) => {$(
+  impl<T> Selectable for $ptr<T>
+  where
+    T: Selectable + Clone,
+    T::Partial: Clone,
+    T::PartialValue: Clone,
+  {
+    type Selector = T::Selector;
+    type Null = T::Null;
+    type Partial = $ptr<T::Partial>;
+    type PartialValue = $ptr<T::PartialValue>;
+    fn absent() -> Option<Self> { T::absent().map($ptr::new) }
+    fn into_partial(self) -> Self::Partial { $ptr::new(T::into_partial($ptr::unwrap_or_clone(self))) }
+    fn into_partial_value(self) -> Option<Self::PartialValue> { T::into_partial_value($ptr::unwrap_or_clone(self)).map($ptr::new) }
+    fn complete(partial: Self::Partial) -> Result<Self, Incomplete> { T::complete($ptr::unwrap_or_clone(partial)).map($ptr::new) }
+    fn complete_value(partial: Self::PartialValue) -> Result<Self, Incomplete> { T::complete_value($ptr::unwrap_or_clone(partial)).map($ptr::new) }
+  }
+)*} }
+shared_pointer!(Rc, Arc);
+
+/// A pointer to a `T` is what `T` is, and every pointer borrows as a `Box`.
+macro_rules! pointer_shape { ($ptr:ident [$($bound:tt)*]) => {
+impl<F: Flavor, T: Shape<F>> Shape<F> for $ptr<T>
+where
+  $($bound)*
+{
   type Value = <T as Shape<F>>::Value;
   type Single = <T as Shape<F>>::Single;
   type Element = <T as Shape<F>>::Element;
@@ -424,6 +455,10 @@ impl<F: Flavor, T: Shape<F>> Shape<F> for Box<T> {
     T::decode_partial_ref_element(r, sel, cx).map(Box::new)
   }
 }
+} }
+pointer_shape!(Box []);
+pointer_shape!(Rc [T: Clone, <T as Selectable>::Partial: Clone, <T as Selectable>::PartialValue: Clone]);
+pointer_shape!(Arc [T: Clone, <T as Selectable>::Partial: Clone, <T as Selectable>::PartialValue: Clone]);
 
 /// A container's value has one form, wherever it stands: the four other decoders are the first two.
 macro_rules! one_form {

@@ -1,7 +1,12 @@
 //! The assertions on `Page<T>`.
 use super::*;
 use ids::UserId;
-use std::collections::{BTreeMap, BTreeSet};
+use ring::Ring;
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  rc::Rc,
+  sync::Arc,
+};
 
 /// `Page<Option<u32>>` with a null in each list, and its bytes.
 fn numbers() -> Page<Option<u32>> {
@@ -160,6 +165,68 @@ fn every_argument() {
   );
 }
 
+/// `Rc` and `Arc` are what a `Box` is, on the wire and as a borrow.
+#[test]
+fn shared_pointers() {
+  let wire = every_shape(
+    Page::<Rc<u32>> {
+      items: vec![Rc::new(1)],
+      maybe: Rc::new(2),
+      first: Rc::new(3),
+      feed: vec![Rc::new(4)],
+    },
+    sel(false, true, true, true),
+  );
+  assert_eq!(wire, [0x0b, 5, 1, 1, 0, 0, 0, 0x10, 2, 0x18, 3, 0x20, 4]);
+  let text = |s: &str| Arc::new(String::from(s));
+  every_shape(
+    Page::<Arc<String>> {
+      items: vec![text("a")],
+      maybe: text("b"),
+      first: text("c"),
+      feed: vec![],
+    },
+    sel(true, false, true, true),
+  );
+  every_shape(
+    Page::<Option<Arc<String>>> {
+      items: vec![None, Some(text("a"))],
+      maybe: None,
+      first: text("c"),
+      feed: vec![Some(text("d")), None],
+    },
+    sel(true, true, true, false),
+  );
+}
+
+/// A list container that this crate wrote, under both flavors. It has the bytes of a `Vec`.
+#[test]
+fn a_users_container() {
+  let rows = || [vec![1, 2], vec![], vec![3], vec![4, 5]];
+  let s = || sel(true, true, false, true);
+  let [a, b, c, d] = rows();
+  let of_vecs = every_shape(
+    Page::<Vec<u32>> {
+      items: vec![a],
+      maybe: b,
+      first: c,
+      feed: vec![d],
+    },
+    s(),
+  );
+  let [a, b, c, d] = rows().map(Ring::from);
+  let of_rings = every_shape(
+    Page::<Ring<u32>> {
+      items: vec![a],
+      maybe: b,
+      first: c,
+      feed: vec![d],
+    },
+    s(),
+  );
+  assert_eq!(of_rings, of_vecs);
+}
+
 /// A leaf that a crate without a schema made, in both flavors. Its own rule holds wherever it
 /// stands.
 #[test]
@@ -218,7 +285,7 @@ const STRANGE: [&[u8]; 3] = [
 type P = ObjectMarker<Page<Option<u32>>>;
 /// The body that goes out, without its length.
 fn forwarded(f: &impl Forward<Groto, P>) -> Vec<u8> {
-  page_groto::forward(f, &groto::Context::default())
+  groto::forward(f, &groto::Context::default())
     .unwrap()
     .split_off(1)
 }
@@ -291,6 +358,9 @@ fn a_stream_where_a_list_fills_a_parameter() {
   refuse_a_stream::<Vec<String>>(&strings);
   refuse_a_stream::<Option<Vec<String>>>(&strings);
   refuse_a_stream::<Box<Vec<String>>>(&strings);
+  refuse_a_stream::<Rc<Vec<String>>>(&strings);
+  refuse_a_stream::<Arc<Vec<String>>>(&strings);
+  refuse_a_stream::<Ring<String>>(&strings);
   refuse_a_stream::<BTreeSet<u32>>(&[0x0b, 1, 0, 0x10, 1, 0x1b, 1, 0, 0x23, 1, 0]);
   refuse_a_stream::<BTreeMap<String, u32>>(&[
     0x0b, 1, 0, 0x12, 5, 0x0a, 1, b'a', 0x10, 1, 0x1b, 1, 0, 0x23, 1, 0,
@@ -301,10 +371,7 @@ fn refuse_a_stream<T: Param<Scope, Groto>>(body: &[u8]) {
   type G<T> = ObjectMarker<Page<T>>;
   const WHY: Option<&str> = Some("stream element");
   let ctx = groto::Context::default();
-  let mut cx = DecodeCx::<Groto> {
-    ctx: &ctx,
-    budget: 1 << 20,
-  };
+  let mut cx = DecodeCx::<Groto>::new(&ctx, 1 << 20);
   let all = PageSelector::<<T as Selectable>::Selector>::ALL;
   let value = [&[body.len() as u8][..], body].concat();
   let owned = <Page<T> as Decode<'_, Groto, G<T>>>::decode(&mut Groto::reader(&value), &mut cx);
@@ -402,9 +469,9 @@ fn block() {
     let pr =
       page_groto::partial_decode::<Option<u32>>(broken, &sel(false, true, false, false), &ctx)
         .unwrap();
-    assert_eq!(page_groto::forward::<_, P>(&pr, &ctx), Err(why));
+    assert_eq!(groto::forward::<_, P>(&pr, &ctx), Err(why));
     assert_eq!(
-      page_groto::forward::<_, P>(
+      groto::forward::<_, P>(
         &pr,
         &groto::Context {
           pass_unvalidated: true,

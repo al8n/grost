@@ -1,5 +1,4 @@
 //! `#[grost(tag = 1, bytes)] data: Vec<u8>`: the marker names what borrows, so no `Shape` is asked.
-use crate::page_groto::Meta;
 use traits::{grost::*, groto::*, labelled::*};
 
 #[derive(Debug, PartialEq)]
@@ -37,10 +36,7 @@ fn a_label_decides() {
   )
   .unwrap();
   assert_eq!(list, [4, 3, 1, 2, 3]);
-  let mut cx = DecodeCx::<Groto> {
-    ctx,
-    budget: 1 << 10,
-  };
+  let mut cx = DecodeCx::<Groto>::new(ctx, 1 << 10);
   let r = BlobRef {
     data: <BytesMarker as Leaf<Groto>>::decode_ref(&mut Reader::new(&bytes), &mut cx).unwrap(),
     meta: None,
@@ -48,6 +44,7 @@ fn a_label_decides() {
   let data: Vec<u8> =
     <&[u8] as IntoOwnedShape<Groto, Vec<u8>>>::to_owned_shape(&r.data, &mut cx).unwrap();
   assert_eq!(Blob { data }, blob);
+  assert!(r.meta.is_none());
   let _ = shorter(
     BlobRef {
       data: b"x",

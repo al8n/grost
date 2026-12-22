@@ -2,7 +2,7 @@
 //! this file.
 use core::{fmt::Debug, hash::Hash, marker::PhantomData};
 use numbers::NumberItem;
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap, rc::Rc, sync::Arc};
 use vitrina::{Nullness, Sequence};
 
 pub type DecodeError = &'static str;
@@ -99,10 +99,17 @@ pub struct WriteCx<'c, F: Flavor> {
 pub struct DecodeCx<'c, F: Flavor> {
   pub ctx: &'c F::Context,
   pub budget: usize,
+  /// A field was not selected in what was just decoded, at its own level or below it. Each message
+  /// leaves its answer here, so the one around it learns it, of a type parameter too.
+  pub skipped: bool,
 }
 impl<'c, F: Flavor> DecodeCx<'c, F> {
   pub fn new(ctx: &'c F::Context, budget: usize) -> Self {
-    Self { ctx, budget }
+    Self {
+      ctx,
+      budget,
+      skipped: false,
+    }
   }
   pub fn charge(&mut self, count: usize, size: usize) -> Result<(), DecodeError> {
     let cost = count.checked_mul(size).ok_or("element memory")?;
@@ -136,6 +143,54 @@ impl Selector for bool {
 pub(crate) mod sealed {
   pub trait Sealed {}
 }
+/// What is selected of a field that holds a message: nothing, everything, or a part. With it `ALL`
+/// is a constant even where a message contains itself.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Nested<S>(Extent<S>);
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+enum Extent<S> {
+  Nothing,
+  Everything,
+  Part(Box<S>),
+}
+impl<S: Selector> Nested<S> {
+  /// One selection is one value: a part that selects everything is the same as *everything*.
+  pub fn new(part: S) -> Self {
+    Self(if part.is_none() {
+      Extent::Nothing
+    } else if part.is_all() {
+      Extent::Everything
+    } else {
+      Extent::Part(Box::new(part))
+    })
+  }
+  /// The selector that the message inside is read through.
+  pub fn get(&self) -> Cow<'_, S> {
+    match &self.0 {
+      Extent::Nothing => Cow::Owned(S::NONE),
+      Extent::Everything => Cow::Owned(S::ALL),
+      Extent::Part(part) => Cow::Borrowed(&**part),
+    }
+  }
+}
+impl<S: Selector> Selector for Nested<S> {
+  const ALL: Self = Self(Extent::Everything);
+  const NONE: Self = Self(Extent::Nothing);
+  fn is_all(&self) -> bool {
+    matches!(self.0, Extent::Everything)
+  }
+  fn is_none(&self) -> bool {
+    matches!(self.0, Extent::Nothing)
+  }
+  fn is_subset_of(&self, wider: &Self) -> bool {
+    match (&self.0, &wider.0) {
+      (Extent::Nothing, _) | (_, Extent::Everything) => true,
+      (Extent::Part(part), Extent::Part(wider)) => part.is_subset_of(wider),
+      _ => false,
+    }
+  }
+}
+
 /// A schema type. It is sealed: a user names markers and never writes one.
 pub trait Marker: sealed::Sealed {
   type Selector: Selector;
@@ -587,6 +642,13 @@ pub struct Edited;
 pub trait Keep<S> {
   fn keep(&mut self, sel: &S) -> Result<(), Edited>;
 }
+/// One field of a partial shape: drops it if its sub-selection is empty, and narrows it otherwise.
+pub fn keep_field<S: Selector, V: Keep<S>>(field: &mut Option<V>, sel: &S) -> Result<(), Edited> {
+  if sel.is_none() {
+    *field = None
+  }
+  Keep::keep(field, sel)
+}
 impl<S, R: Keep<S>> Keep<S> for Option<R> {
   fn keep(&mut self, sel: &S) -> Result<(), Edited> {
     match self {
@@ -600,6 +662,12 @@ impl<S, R: Keep<S>> Keep<S> for Box<R> {
     (**self).keep(sel)
   }
 }
+macro_rules! keep_shared { ($($ptr:ident),*) => {$(
+  impl<S, R: Keep<S> + Clone> Keep<S> for $ptr<R> {
+    fn keep(&mut self, sel: &S) -> Result<(), Edited> { $ptr::make_mut(self).keep(sel) }
+  }
+)*} }
+keep_shared!(Rc, Arc);
 impl<S, R: Keep<S>> Keep<S> for Vec<R> {
   fn keep(&mut self, sel: &S) -> Result<(), Edited> {
     self.iter_mut().try_for_each(|r| Keep::keep(r, sel))

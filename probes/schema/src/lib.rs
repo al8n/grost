@@ -2,14 +2,21 @@
 //! generator would write for it.
 //!
 //! A probe: nothing in it ships.
+pub mod comment;
 pub mod options;
 pub mod page;
 pub mod page_groto;
 pub mod page_json;
+pub mod ring;
 #[cfg(test)]
 mod tests;
+pub mod tree;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  rc::Rc,
+  sync::Arc,
+};
 use vitrina::Nullness;
 
 /// The scope of the types in this crate. It is local, so this crate may write `Nullness<Scope>` for
@@ -27,6 +34,14 @@ impl Nullness<Scope> for Box<u32> {
 impl Nullness<Scope> for Box<Vec<String>> {
   type NonNull = Self;
 }
+// `Box` is transparent to the orphan rule, so each type inside it has an impl of its own. `Rc` and
+// `Arc` are not.
+impl<A> Nullness<Scope> for Rc<A> {
+  type NonNull = Self;
+}
+impl<A> Nullness<Scope> for Arc<A> {
+  type NonNull = Self;
+}
 // A leaf of another crate. That crate knows no schema, so it cannot write these.
 impl Nullness<Scope> for ids::UserId {
   type NonNull = Self;
@@ -41,6 +56,9 @@ impl<K, V> Nullness<Scope> for BTreeMap<K, V> {
   type NonNull = Self;
 }
 impl<A> Nullness<Scope> for BTreeSet<A> {
+  type NonNull = Self;
+}
+impl Nullness<Scope> for comment::Comment {
   type NonNull = Self;
 }
 impl<T: Nullness<Scope>> Nullness<Scope> for page::Page<T> {

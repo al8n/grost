@@ -140,13 +140,6 @@ impl<T: Arg<Scope>> Message for Page<T> {
   }
 }
 
-/// Drops a field whose sub-selection is empty, and narrows the rest.
-pub fn keep_field<S: Selector, V: Keep<S>>(field: &mut Option<V>, sel: &S) -> Result<(), Edited> {
-  if sel.is_none() {
-    *field = None
-  }
-  Keep::keep(field, sel)
-}
 impl<T: Selectable> Keep<PageSelector<T::Selector>> for PartialPage<T> {
   fn keep(&mut self, sel: &PageSelector<T::Selector>) -> Result<(), Edited> {
     keep_field(&mut self.items, &sel.items)?;

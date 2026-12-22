@@ -636,3 +636,182 @@ impl Flavor for Groto {
     Ok(())
   }
 }
+
+// --- what every message shares
+/// What a borrowed message keeps, so that forwarding loses nothing, and sends nothing on that
+/// nobody has looked at.
+///
+/// A clear bit is always right. A set one may be out of date, and then it costs a look.
+#[derive(Clone, Copy, Debug)]
+pub struct Meta<'a> {
+  /// The message's own body.
+  pub source: &'a [u8],
+  /// How many records of this level are of no known field.
+  pub unknown: u32,
+  /// Something was set, here or below.
+  pub dirty: bool,
+  /// A field of this level was not selected.
+  pub unselected: bool,
+  /// The same, somewhere in a message below this one.
+  pub below: bool,
+  /// What was skipped, here and below, has been checked since.
+  pub checked: bool,
+}
+impl<'a> Meta<'a> {
+  pub fn new(source: &'a [u8], unknown: u32, unselected: bool, below: bool) -> Self {
+    Self {
+      source,
+      unknown,
+      dirty: false,
+      unselected,
+      below,
+      checked: false,
+    }
+  }
+  pub fn skipped(&self) -> bool {
+    self.unselected || self.below
+  }
+  /// Whether something was skipped that nobody has checked since.
+  pub fn unchecked(&self) -> bool {
+    self.skipped() && !self.checked
+  }
+  /// A leaf was set. It brings nothing in that could have been skipped.
+  pub fn set_leaf(&mut self) {
+    self.dirty = true
+  }
+  /// A message came in, or something that can hold one. `skipped` is what the new value says of
+  /// itself, and `true` where nobody can say what comes in.
+  pub fn set_message(&mut self, skipped: bool) {
+    self.dirty = true;
+    self.checked = false;
+    self.below |= skipped;
+  }
+}
+
+pub fn put_body(out: &mut Out<'_>, body: &[u8]) {
+  put_varint(out.buf, body.len() as u64);
+  out.buf.extend_from_slice(body)
+}
+/// One field, whole or through its own part of a selector. A field whose part is empty is not
+/// written.
+pub fn put_selected<M: Wire<Groto>, V: PartialEncode<Groto, M>>(
+  b: &mut Vec<u8>,
+  tag: u32,
+  v: Option<&V>,
+  sel: Option<&M::Selector>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError> {
+  match sel {
+    None => put_field::<M, V>(b, tag, v, &Whole, cx),
+    Some(s) if s.is_none() => Ok(()),
+    Some(s) => put_field::<M, V>(b, tag, v, &Select(s), cx),
+  }
+}
+/// The records of one level that `pick` names, in source order. Only called where a record is known
+/// to be there. A `Reader` error cannot occur: the framing was checked at decode.
+pub fn undecoded<'a>(source: &'a [u8], pick: impl Fn(Key) -> bool) -> Vec<&'a [u8]> {
+  let (mut r, mut out) = (Reader::new(source), Vec::new());
+  loop {
+    let start = r.pos();
+    let Ok(Some(key)) = r.key() else { return out };
+    if r.skip(key).is_err() {
+      return out;
+    }
+    if pick(key) {
+      out.push(r.since(start))
+    }
+  }
+}
+/// A record of a field that was not selected is read by its own type before it is sent on. The
+/// duplicate policy does not look at it, because it covers decoded fields. This one is for a field
+/// with one value.
+pub fn check_value<'a, T: Shape<Groto> + 'a>(
+  form: Form,
+  r: &mut Reader<'a>,
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<(), DecodeError> {
+  one_value(form)?;
+  <T as Shape<Groto>>::decode_ref(r, cx).map(|_| ())
+}
+/// The same for a list of `T`, in either delivery.
+pub fn check_list<'a, T: Shape<Groto> + 'a>(
+  form: Form,
+  r: &mut Reader<'a>,
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<(), DecodeError> {
+  match form {
+    Form::Packed => <Vec<T> as Shape<Groto>>::decode_ref(r, cx).map(|_| ()),
+    Form::Value | Form::Element => <T as Shape<Groto>>::decode_ref(r, cx).map(|_| ()),
+    Form::NullElement => {
+      r.sub()?.end()?;
+      let null = <T as Shape<Groto>>::absent_ref();
+      null.map(|_| ()).ok_or("null element")
+    }
+  }
+}
+/// The entry point: check once, then write. The two passes check nothing again.
+pub fn forward<S: Forward<Groto, M>, M: Wire<Groto>>(
+  shape: &S,
+  ctx: &Context,
+) -> Result<Vec<u8>, EncodeError> {
+  if !ctx.pass_unvalidated {
+    shape.check(ctx)?
+  }
+  let mut b = Vec::new();
+  shape.forward(&mut Out { buf: &mut b }, &mut WriteCx { ctx })?;
+  Ok(b)
+}
+
+/// The codec of one shape of a message: its length, then the body that `$write` puts together. `$m`
+/// is the marker of the message.
+#[macro_export]
+macro_rules! body_codec {
+  ([$($g:tt)*] $ty:ty, $m:ty, |$s:ident, $sel:ident, $b:ident, $cx:ident| $write:expr) => {
+    impl<$($g)*> $ty {
+      pub fn body(
+        &self,
+        sel: Option<&<$m as $crate::grost::Marker>::Selector>,
+        ctx: &$crate::groto::Context,
+      ) -> Result<Vec<u8>, $crate::grost::EncodeError> {
+        let mut body = Vec::new();
+        let ($s, $sel, $b) = (self, sel, &mut body);
+        let $cx = &mut $crate::grost::WriteCx::<$crate::groto::Groto> { ctx };
+        let written: Result<(), $crate::grost::EncodeError> = $write;
+        written.map(|()| body)
+      }
+    }
+    impl<$($g)*> $crate::grost::Encode<$crate::groto::Groto, $m> for $ty {
+      fn encoded_len(&self, cx: &mut $crate::grost::SizeCx<'_, $crate::groto::Groto>) -> usize {
+        let n = self.body(None, cx.ctx).map_or(0, |b| b.len());
+        $crate::groto::varint_len(n as u64) + n
+      }
+      fn encode(
+        &self,
+        out: &mut $crate::groto::Out<'_>,
+        cx: &mut $crate::grost::WriteCx<'_, $crate::groto::Groto>,
+      ) -> Result<(), $crate::grost::EncodeError> {
+        $crate::groto::put_body(out, &self.body(None, cx.ctx)?);
+        Ok(())
+      }
+    }
+    impl<$($g)*> $crate::grost::PartialEncode<$crate::groto::Groto, $m> for $ty {
+      fn partial_encoded_len(
+        &self,
+        sel: &<$m as $crate::grost::Marker>::Selector,
+        cx: &mut $crate::grost::SizeCx<'_, $crate::groto::Groto>,
+      ) -> usize {
+        let n = self.body(Some(sel), cx.ctx).map_or(0, |b| b.len());
+        $crate::groto::varint_len(n as u64) + n
+      }
+      fn partial_encode(
+        &self,
+        sel: &<$m as $crate::grost::Marker>::Selector,
+        out: &mut $crate::groto::Out<'_>,
+        cx: &mut $crate::grost::WriteCx<'_, $crate::groto::Groto>,
+      ) -> Result<(), $crate::grost::EncodeError> {
+        $crate::groto::put_body(out, &self.body(Some(sel), cx.ctx)?);
+        Ok(())
+      }
+    }
+  };
+}
