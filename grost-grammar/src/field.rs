@@ -1,0 +1,423 @@
+//! A field: its own words, the layers of its type, and what may stand together.
+
+use crate::{
+  entry::{Entry, Spanned, Value},
+  layer::{At, Inside, Layer, Level, Reader, TypeShape, is_field_word, written},
+  refusal::{Refusal, RefusalKind, Takes},
+};
+
+/// The greatest tag.
+const MAX_TAG: u32 = (1 << 29) - 1;
+/// The smallest handle.
+pub(crate) const MIN_HANDLE: i128 = 24;
+/// The greatest handle.
+pub(crate) const MAX_HANDLE: i128 = 8192;
+
+/// How many bytes a handle of `size` bytes holds inline, or `None` if no handle has that size. A
+/// handle size is a multiple of 8 from 24 to 8192.
+pub fn inline_capacity(size: i128) -> Option<u32> {
+  if !(MIN_HANDLE..=MAX_HANDLE).contains(&size) || size % 8 != 0 {
+    return None;
+  }
+  let size = u32::try_from(size).ok()?;
+  Some(if size <= 128 { size - 2 } else { size - 4 })
+}
+
+/// The program that wrote the words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Front {
+  /// A derive, over Rust tokens.
+  Rust,
+  /// A schema compiler, over a field of an input type.
+  SchemaInput,
+  /// A schema compiler, over a field of any other type.
+  SchemaOutput,
+}
+
+/// The flavors of a type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Flavors {
+  groto: bool,
+  json: bool,
+}
+
+impl Flavors {
+  /// The flavors that a type lists.
+  pub const fn new(groto: bool, json: bool) -> Self {
+    Self { groto, json }
+  }
+
+  /// Whether the type has the binary flavor.
+  pub const fn groto(&self) -> bool {
+    self.groto
+  }
+
+  /// Whether the type has the json flavor.
+  pub const fn json(&self) -> bool {
+    self.json
+  }
+}
+
+impl Default for Flavors {
+  /// A type that names no flavor has `groto`.
+  fn default() -> Self {
+    Self::new(true, false)
+  }
+}
+
+/// What a field is read in.
+#[derive(Debug, Clone)]
+pub struct FieldCx<S> {
+  front: Front,
+  span: S,
+  name: String,
+  flavors: Flavors,
+  shape: TypeShape,
+}
+
+impl<S> FieldCx<S> {
+  /// The field called `name`, at `span`, of a type with `flavors`, whose type has `shape`. The span
+  /// is where a refusal about a word that is missing stands.
+  pub const fn new(
+    front: Front,
+    span: S,
+    name: String,
+    flavors: Flavors,
+    shape: TypeShape,
+  ) -> Self {
+    Self {
+      front,
+      span,
+      name,
+      flavors,
+      shape,
+    }
+  }
+
+  /// The program that wrote the words.
+  pub const fn front(&self) -> Front {
+    self.front
+  }
+
+  /// The field itself.
+  pub const fn span(&self) -> &S {
+    &self.span
+  }
+
+  /// The field's name.
+  pub fn name(&self) -> &str {
+    &self.name
+  }
+
+  /// The flavors of the type.
+  pub const fn flavors(&self) -> Flavors {
+    self.flavors
+  }
+
+  /// The shape of the field's type.
+  pub const fn shape(&self) -> &TypeShape {
+    &self.shape
+  }
+}
+
+/// A field as its words describe it.
+#[derive(Debug, Clone)]
+pub enum FieldModel<S> {
+  /// `skip`, and where it stands.
+  Skipped(S),
+  /// A field that is sent.
+  Kept(KeptField<S>),
+}
+
+/// A field that is sent.
+#[derive(Debug, Clone)]
+pub struct KeptField<S> {
+  tag: Option<Spanned<u32, S>>,
+  presence: Option<S>,
+  stream: Option<S>,
+  layer: Layer<S>,
+  inline: Option<Spanned<u32, S>>,
+  json: Vec<Entry<S>>,
+}
+
+impl<S> KeptField<S> {
+  /// The tag. `None` in a schema, or where no tagged flavor is on.
+  pub const fn tag(&self) -> Option<&Spanned<u32, S>> {
+    self.tag.as_ref()
+  }
+
+  /// Where `presence` stands.
+  pub const fn presence(&self) -> Option<&S> {
+    self.presence.as_ref()
+  }
+
+  /// Where `stream` stands.
+  pub const fn stream(&self) -> Option<&S> {
+    self.stream.as_ref()
+  }
+
+  /// The layers of the field's type. With `presence`, the layer inside it.
+  pub const fn layer(&self) -> &Layer<S> {
+    &self.layer
+  }
+
+  /// The handle size. A schema alone gives one.
+  pub const fn inline(&self) -> Option<&Spanned<u32, S>> {
+    self.inline.as_ref()
+  }
+
+  /// The content of `json(..)`, as it was written.
+  pub fn json(&self) -> &[Entry<S>] {
+    &self.json
+  }
+}
+
+/// Reads the words of one field, for a program that has its own item.
+///
+/// # Errors
+///
+/// Every fault that the words have, each at its own position.
+pub fn field<S: Clone>(
+  entries: &[Entry<S>],
+  cx: &FieldCx<S>,
+) -> Result<FieldModel<S>, Vec<Refusal<S>>> {
+  let mut refusals = Vec::new();
+  let model = read(entries, cx, &mut refusals);
+  if refusals.is_empty() {
+    Ok(model)
+  } else {
+    Err(refusals)
+  }
+}
+
+/// The words that stand at the field alone.
+struct Own<'e, S> {
+  tag: Option<&'e Entry<S>>,
+  skip: Option<&'e Entry<S>>,
+  stream: Option<&'e Entry<S>>,
+  presence: Option<&'e Entry<S>>,
+  json: Option<&'e Entry<S>>,
+  inline: Option<&'e Entry<S>>,
+}
+
+/// Reads a field's words, adding its faults to `refusals`. The model is meaningful only if it added
+/// none.
+pub(crate) fn read<S: Clone>(
+  entries: &[Entry<S>],
+  cx: &FieldCx<S>,
+  refusals: &mut Vec<Refusal<S>>,
+) -> FieldModel<S> {
+  let mut reader = Reader {
+    front: cx.front,
+    flavors: cx.flavors,
+    refusals,
+  };
+  let rust = cx.front == Front::Rust;
+  let mut own = Own {
+    tag: None,
+    skip: None,
+    stream: None,
+    presence: None,
+    json: None,
+    inline: None,
+  };
+  let mut rest = Vec::new();
+  for entry in entries {
+    let word = entry.word().value().as_str();
+    let slot = match word {
+      "tag" if rust => &mut own.tag,
+      "skip" if rust => &mut own.skip,
+      "json" if rust => &mut own.json,
+      "stream" => &mut own.stream,
+      "presence" => &mut own.presence,
+      "inline" if !rust => &mut own.inline,
+      _ => {
+        rest.push(entry);
+        continue;
+      }
+    };
+    if slot.is_some() {
+      reader.refuse_word(RefusalKind::Twice(word.to_owned()), entry);
+    } else {
+      *slot = Some(entry);
+    }
+  }
+
+  if let Some(skip) = own.skip {
+    return read_skip(&mut reader, entries, skip);
+  }
+
+  let presence = own.presence.and_then(|entry| match entry.value() {
+    Value::Bare | Value::Group(_) => {
+      if cx.front == Front::SchemaOutput {
+        reader.refuse_word(RefusalKind::PresenceOffInput, entry);
+      }
+      Some(entry)
+    }
+    _ => {
+      reader.wrong_value(entry, Takes::Layers);
+      None
+    }
+  });
+
+  let at = At::field(&cx.shape);
+  let (layer, at) = match presence {
+    Some(presence) => {
+      let at = match at.parameter_refusal() {
+        Some(kind) => {
+          reader.refuse_word(kind, presence);
+          At::unjudged()
+        }
+        None => at.element(),
+      };
+      (under_presence(&mut reader, presence, &rest, at), at)
+    }
+    None => (reader.layer(&rest, Level::Field, at), at),
+  };
+
+  let stream = own.stream.and_then(|entry| {
+    if !matches!(entry.value(), Value::Bare) {
+      reader.wrong_value(entry, Takes::Nothing);
+      return None;
+    }
+    if !reader.binary(entry) {
+      return None;
+    }
+    if !may_stream(&layer) {
+      reader.refuse_word(RefusalKind::StreamOfNoContainer, entry);
+    }
+    if let Some(name) = at.stream_parameter() {
+      reader.refuse_word(RefusalKind::StreamParameter(name.to_owned()), entry);
+    }
+    Some(entry.word().span().clone())
+  });
+
+  let json = own.json.map_or_else(Vec::new, |entry| {
+    let Value::Group(words) = entry.value() else {
+      reader.wrong_value(entry, Takes::Group);
+      return Vec::new();
+    };
+    if !cx.flavors.json() {
+      reader.refuse_word(RefusalKind::NoJsonFlavor, entry);
+    }
+    words.clone()
+  });
+
+  let tag = match own.tag {
+    Some(entry) => match entry.value() {
+      Value::Integer(number) => match u32::try_from(*number.value()) {
+        Ok(tag @ 1..=MAX_TAG) => Some(Spanned::new(tag, number.span().clone())),
+        _ => {
+          reader.refuse(RefusalKind::TagRange, number.span());
+          None
+        }
+      },
+      _ => {
+        reader.wrong_value(entry, Takes::Number(3));
+        None
+      }
+    },
+    None => {
+      if rust && cx.flavors.groto() {
+        reader.refuse(RefusalKind::MissingTag(cx.name.clone()), &cx.span);
+      }
+      None
+    }
+  };
+
+  let inline = own.inline.and_then(|entry| {
+    let Value::Integer(number) = entry.value() else {
+      reader.wrong_value(entry, Takes::Number(64));
+      return None;
+    };
+    match u32::try_from(*number.value()) {
+      Ok(size) if inline_capacity(*number.value()).is_some() => {
+        Some(Spanned::new(size, number.span().clone()))
+      }
+      _ => {
+        reader.refuse(RefusalKind::HandleSize(*number.value()), number.span());
+        None
+      }
+    }
+  });
+
+  FieldModel::Kept(KeptField {
+    tag,
+    presence: presence.map(|entry| entry.word().span().clone()),
+    stream,
+    layer,
+    inline,
+    json,
+  })
+}
+
+fn read_skip<S: Clone>(
+  reader: &mut Reader<'_, S>,
+  entries: &[Entry<S>],
+  skip: &Entry<S>,
+) -> FieldModel<S> {
+  if !matches!(skip.value(), Value::Bare) {
+    reader.wrong_value(skip, Takes::Nothing);
+  }
+  let mut beside = false;
+  for entry in entries {
+    let word = entry.word().value().as_str();
+    if word == "skip" {
+      continue;
+    }
+    if !is_field_word(word, reader.front) {
+      reader.unknown(entry, Level::Field);
+    } else if !beside {
+      reader.refuse_word(RefusalKind::SkipNotAlone, entry);
+      beside = true;
+    }
+  }
+  FieldModel::Skipped(skip.word().span().clone())
+}
+
+/// Reads the layers of a field that has `presence`: they stand inside it. The short form of
+/// `packed` is the one word that may stand beside it.
+fn under_presence<S: Clone>(
+  reader: &mut Reader<'_, S>,
+  presence: &Entry<S>,
+  beside: &[&Entry<S>],
+  at: At<'_>,
+) -> Layer<S> {
+  let mut entries: Vec<&Entry<S>> = match presence.value() {
+    Value::Group(entries) => entries.iter().collect(),
+    _ => Vec::new(),
+  };
+  for &entry in beside {
+    let word = entry.word().value().as_str();
+    if word == "packed" {
+      entries.push(entry);
+    } else if word == "nullable" {
+      reader.refuse_word(RefusalKind::NullableInPresence, entry);
+    } else if word == "key" || word == "value" {
+      reader.refuse_word(RefusalKind::OutsideMap(word.to_owned()), entry);
+    } else if is_field_word(word, reader.front) {
+      let inner = written(entry);
+      reader.refuse_word(
+        RefusalKind::DescribesInside {
+          word: word.to_owned(),
+          layer: "presence",
+          written: format!("presence({inner})"),
+        },
+        entry,
+      );
+    } else {
+      reader.unknown(entry, Level::Field);
+    }
+  }
+  reader.layer(&entries, Level::Presence, at)
+}
+
+/// Whether the words leave it possible that the layer is a list, a set or a map.
+fn may_stream<S>(layer: &Layer<S>) -> bool {
+  match layer.inside() {
+    Inside::Open => layer.options().wire().is_none(),
+    Inside::Leaf(_) => false,
+    Inside::Nullable(inner) => may_stream(inner),
+    Inside::List(_) | Inside::Set(_) | Inside::Map(_) => true,
+  }
+}
