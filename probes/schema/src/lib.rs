@@ -7,6 +7,7 @@ pub mod options;
 pub mod page;
 pub mod page_groto;
 pub mod page_json;
+pub mod refusals;
 pub mod ring;
 #[cfg(test)]
 mod tests;

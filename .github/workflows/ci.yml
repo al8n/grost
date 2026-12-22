@@ -31,6 +31,11 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings -C debuginfo=0 -C codegen-units=16
   RUST_BACKTRACE: 1
+  # The probes ask the compiler whether the traits hold together. Their tests run everywhere. They
+  # are no product code, so no lint and no feature tier looks at them.
+  NOT_THE_PROBES: >-
+    --exclude clock-probe --exclude ids-probe --exclude numbers-probe
+    --exclude schema-probe --exclude text-probe --exclude traits-probe
 
 jobs:
   rustfmt:
@@ -67,11 +72,12 @@ jobs:
         with:
           tool: cargo-hack
       - name: cargo hack clippy --workspace --each-feature --tests
-        run: cargo hack clippy --workspace --each-feature --tests --keep-going -- -D warnings
+        run: cargo hack clippy --workspace ${{ env.NOT_THE_PROBES }} --each-feature --tests --keep-going -- -D warnings
       - name: cargo clippy --workspace --all-features --all-targets
-        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+        run: cargo clippy --workspace ${{ env.NOT_THE_PROBES }} --all-features --all-targets -- -D warnings
 
-  # Every combination of the features: neither tier, `alloc`, `std`, and both.
+  # Every combination of the features: neither tier, `alloc`, `std`, and both. The nightly leg also
+  # compares the error of each example that must not compile with the code that the example names.
   test:
     name: test (${{ matrix.toolchain }})
     strategy:
@@ -220,6 +226,12 @@ jobs:
           cargo "+$MSRV" check -p grost-proto --lib --no-default-features --features alloc
           cargo "+$MSRV" check -p grost-proto --lib --no-default-features --features std
           cargo "+$MSRV" check -p grost-proto --lib --all-features
+      # What the probes claim is a claim about this compiler too, so their tests run here, and are
+      # not only checked.
+      - name: cargo test, each probe
+        run: |
+          cargo "+$MSRV" test -p clock-probe -p ids-probe -p numbers-probe
+          cargo "+$MSRV" test -p schema-probe -p text-probe -p traits-probe
 
   doc:
     name: doc
@@ -241,14 +253,14 @@ jobs:
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
       - name: cargo doc --workspace --all-features --no-deps
-        run: cargo doc --workspace --all-features --no-deps
+        run: cargo doc --workspace ${{ env.NOT_THE_PROBES }} --all-features --no-deps
       # Only this one sees a link from an item that is always there to one that a feature brings.
       - name: cargo doc --workspace --no-default-features --no-deps
-        run: cargo doc --workspace --no-default-features --no-deps
+        run: cargo doc --workspace ${{ env.NOT_THE_PROBES }} --no-default-features --no-deps
       # As docs.rs builds it. `doc(cfg)` needs a nightly.
       - name: cargo +nightly doc, with --cfg docsrs
         env:
           RUSTDOCFLAGS: --cfg docsrs -D warnings
         run: |
           rustup toolchain install nightly --profile minimal --no-self-update
-          cargo +nightly doc --workspace --all-features --no-deps
+          cargo +nightly doc --workspace ${{ env.NOT_THE_PROBES }} --all-features --no-deps

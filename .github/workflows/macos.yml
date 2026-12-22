@@ -28,6 +28,11 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings -C debuginfo=0 -C codegen-units=16
   RUST_BACKTRACE: 1
+  # The probes ask the compiler whether the traits hold together. Their tests run everywhere. They
+  # are no product code, so no lint and no feature tier looks at them.
+  NOT_THE_PROBES: >-
+    --exclude clock-probe --exclude ids-probe --exclude numbers-probe
+    --exclude schema-probe --exclude text-probe --exclude traits-probe
 
 jobs:
   clippy:
@@ -52,9 +57,9 @@ jobs:
         with:
           tool: cargo-hack
       - name: cargo hack clippy --workspace --each-feature --tests
-        run: cargo hack clippy --workspace --each-feature --tests --keep-going -- -D warnings
+        run: cargo hack clippy --workspace ${{ env.NOT_THE_PROBES }} --each-feature --tests --keep-going -- -D warnings
       - name: cargo clippy --workspace --all-features --all-targets
-        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+        run: cargo clippy --workspace ${{ env.NOT_THE_PROBES }} --all-features --all-targets -- -D warnings
 
   test:
     name: test (macos-latest)

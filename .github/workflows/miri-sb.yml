@@ -1,0 +1,66 @@
+name: Miri (Stacked Borrows)
+
+# The probes under Miri with Stacked Borrows, as `miri-tb.yml` is with Tree Borrows.
+# The two models report different things, so each has a workflow of its own. Miri interprets a
+# target, so every leg runs on `ubuntu-latest`. The last target is big-endian: there a list of
+# numbers must read the same, and never lend its bytes as a slice.
+
+on:
+  push:
+    branches:
+      - next
+      - 'plants/**'
+    paths-ignore:
+      - 'LICENSE-*'
+  pull_request:
+    paths-ignore:
+      - 'LICENSE-*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/next' && github.sha || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/next' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # `-Zmiri-symbolic-alignment-check` stays off here. The view asks an address at run time whether
+  # it is aligned, and that check takes such an answer for luck.
+  MIRIFLAGS: -Zmiri-strict-provenance
+
+jobs:
+  miri:
+    name: miri-sb-${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - i686-unknown-linux-gnu
+          - s390x-unknown-linux-gnu
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-miri-sb-${{ matrix.target }}-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-miri-sb-${{ matrix.target }}-
+      - name: Install Miri
+        run: |
+          rustup toolchain install nightly --profile minimal --component miri --component rust-src --no-self-update
+          cargo +nightly miri setup --target ${{ matrix.target }}
+      # `--lib`: the examples that must not compile have nothing to interpret.
+      - name: cargo miri test -p numbers-probe -p schema-probe --lib
+        run: cargo +nightly miri test -p numbers-probe -p schema-probe --lib --target ${{ matrix.target }}
