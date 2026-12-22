@@ -1,0 +1,16 @@
+[package]
+name = "schema-probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "schema"
+
+[dependencies]
+text = { package = "text-probe", path = "../text" }
+traits = { package = "traits-probe", path = "../traits" }
+vitrina = { workspace = true, features = ["std"] }

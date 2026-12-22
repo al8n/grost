@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "grost-proto",
+  "probes/schema",
   "probes/text",
   "probes/traits",
 ]

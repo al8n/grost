@@ -1,0 +1,184 @@
+//! What the tests of every message share.
+use crate::*;
+use core::fmt::Debug;
+use page::*;
+use text::{Json, JsonStr};
+use traits::{
+  grost::*,
+  groto::{self, Groto},
+};
+
+mod labelled;
+mod pages;
+
+/// Everything generic code may do with a page, for ONE argument type that has BOTH flavors.
+fn every_shape<T>(p: Page<T>, sel: PageSelector<<T as Selectable>::Selector>) -> Vec<u8>
+where
+  T: Param<Scope, Groto> + Param<Scope, Json> + PartialEq + Debug + Clone,
+  NonNull<T>: PartialEq + Debug + Clone,
+  <T as Selectable>::Partial: PartialEq + Debug + Clone,
+  <T as Selectable>::PartialValue: PartialEq + Debug + Clone,
+{
+  let ctx = groto::Context::default();
+  type G<T> = ObjectMarker<Page<T>>;
+
+  // Binary: every shape writes the owned shape's bytes.
+  let wire = p.body(None, &ctx).unwrap();
+  let r = page_groto::decode::<T>(&wire, &ctx).unwrap();
+  assert_eq!(r.body(None, &ctx).unwrap(), wire);
+  let mut cx = DecodeCx::<Groto> {
+    ctx: &ctx,
+    budget: 1 << 20,
+  };
+  assert_eq!(
+    <page_groto::PageRef<'_, T> as IntoOwnedShape<Groto, Page<T>>>::to_owned_shape(&r, &mut cx)
+      .unwrap(),
+    p
+  );
+
+  // The selector: owned, borrowed, and owned from borrowed agree; `complete` undoes a full
+  // selection.
+  let part = p.body(Some(&sel), &ctx).unwrap();
+  let pr = page_groto::partial_decode::<T>(&wire, &sel, &ctx).unwrap();
+  assert_eq!(pr.body(None, &ctx).unwrap(), part);
+  let po =
+    <page_groto::PartialPageRef<'_, T> as IntoOwnedShape<Groto, PartialPage<T>>>::to_owned_shape(
+      &pr, &mut cx,
+    )
+    .unwrap();
+  assert_eq!(po.body(None, &ctx).unwrap(), part);
+  let all = page_groto::partial_decode::<T>(&wire, &PageSelector::ALL, &ctx).unwrap();
+  let all =
+    <page_groto::PartialPageRef<'_, T> as IntoOwnedShape<Groto, PartialPage<T>>>::to_owned_shape(
+      &all, &mut cx,
+    )
+    .unwrap();
+  let mut narrowed = all.clone();
+  Keep::keep(&mut narrowed, &sel);
+  assert_eq!(narrowed, po);
+  assert_eq!(PartialPage::from(p.clone()), all);
+  assert_eq!(Page::try_from(all).unwrap(), p);
+
+  // The owned decoders, over the value codec.
+  let mut value = Vec::new();
+  <Page<T> as Encode<Groto, G<T>>>::encode(
+    &p,
+    &mut groto::Out { buf: &mut value },
+    &mut WriteCx { ctx: &ctx },
+  )
+  .unwrap();
+  assert_eq!(
+    <Page<T> as Decode<'_, Groto, G<T>>>::decode(&mut Groto::reader(&value), &mut cx).unwrap(),
+    p
+  );
+  assert_eq!(
+    <PartialPage<T> as PartialDecode<'_, Groto, G<T>>>::partial_decode(
+      &mut Groto::reader(&value),
+      &sel,
+      &mut cx
+    )
+    .unwrap(),
+    po
+  );
+
+  // Lazy: a handle on the value, and the same results. A list gives each element as it stands: a
+  // number is four bytes in `items` and a varint in `feed`.
+  let lazy = <Page<T> as Shape<Groto>>::lazy(&value[..], Place::Single, &cx).unwrap();
+  assert_eq!(
+    lazy.maybe().unwrap().is_some(),
+    <T as Encode<Groto, <T as Shape<Groto>>::Single>>::present(&p.maybe)
+  );
+  LazyShape::<Groto, Page<T>>::validate(&lazy, &mut cx).unwrap();
+  assert_eq!(
+    LazyShape::<Groto, Page<T>>::to_owned_shape(&lazy, &mut cx).unwrap(),
+    p
+  );
+  for (list, owned) in [
+    (lazy.items().unwrap(), &p.items),
+    (lazy.feed().unwrap(), &p.feed),
+  ] {
+    let mut got: Vec<T> = Vec::new();
+    list
+      .each(|e| {
+        let mut cx = DecodeCx::<Groto> {
+          ctx: &ctx,
+          budget: 1 << 20,
+        };
+        got.push(match e {
+          Some(v) => LazyShape::<Groto, T>::to_owned_shape(&v, &mut cx)?,
+          None => <T as Selectable>::absent().ok_or("null")?,
+        });
+        Ok(())
+      })
+      .unwrap();
+    assert_eq!(&got, owned);
+  }
+  let lp =
+    <Page<T> as Shape<Groto>>::lazy_partial(&value[..], Place::Single, sel.clone(), &cx).unwrap();
+  assert_eq!(lp.maybe().unwrap().is_some(), po.maybe.is_some());
+  assert_eq!(
+    LazyPartialShape::<Groto, Page<T>>::to_owned_shape(&lp, &mut cx).unwrap(),
+    po
+  );
+  for (list, owned) in [
+    (lp.items().unwrap(), &po.items),
+    (lp.feed().unwrap(), &po.feed),
+  ] {
+    assert_eq!(list.is_some(), owned.is_some());
+    let (Some(list), Some(owned)) = (list, owned) else {
+      continue;
+    };
+    let mut got: Vec<<T as Selectable>::Partial> = Vec::new();
+    list
+      .each(|e| {
+        let mut cx = DecodeCx::<Groto> {
+          ctx: &ctx,
+          budget: 1 << 20,
+        };
+        got.push(match e {
+          Some(v) => LazyPartialShape::<Groto, T>::to_owned_shape(&v, &mut cx)?,
+          None => <T as Selectable>::into_partial(<T as Selectable>::absent().ok_or("null")?),
+        });
+        Ok(())
+      })
+      .unwrap();
+    assert_eq!(&got, owned);
+  }
+
+  // Text: the same owned types, the same selector, another flavor.
+  let mut text = String::new();
+  <Page<T> as Encode<Json, G<T>>>::encode(&p, &mut text, &mut WriteCx { ctx: &() }).unwrap();
+  let mut jx = DecodeCx::<Json> {
+    ctx: &(),
+    budget: 1 << 20,
+  };
+  let j =
+    <Page<T> as Shape<Json>>::decode_ref(&mut Json::reader(text.as_bytes()), &mut jx).unwrap();
+  assert_eq!(
+    <page_json::PageJsonRef<'_, T> as IntoOwnedShape<Json, Page<T>>>::to_owned_shape(&j, &mut jx)
+      .unwrap(),
+    p
+  );
+  let jp =
+    <Page<T> as Shape<Json>>::decode_partial_ref(&mut Json::reader(text.as_bytes()), &sel, &mut jx)
+      .unwrap();
+  assert_eq!(
+    <page_json::PartialPageJsonRef<'_, T> as IntoOwnedShape<Json, PartialPage<T>>>::to_owned_shape(
+      &jp, &mut jx
+    )
+    .unwrap(),
+    po
+  );
+  wire.clone()
+}
+fn sel<S: Selector>(items: S, maybe: S, first: S, feed: S) -> PageSelector<S> {
+  PageSelector {
+    items,
+    maybe,
+    first,
+    feed,
+  }
+}
+fn owned(r: &page_groto::PageRef<'_, Option<u32>>, ctx: &groto::Context) -> Page<Option<u32>> {
+  <page_groto::PageRef<'_, Option<u32>> as IntoOwnedShape<Groto, Page<Option<u32>>>>::to_owned_shape(r, &mut DecodeCx { ctx, budget: 1 << 20 }).unwrap()
+}

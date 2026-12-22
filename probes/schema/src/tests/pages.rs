@@ -1,0 +1,318 @@
+//! The assertions on `Page<T>`.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// `Page<Option<u32>>` with a null in each list, and its bytes.
+fn numbers() -> Page<Option<u32>> {
+  Page::<Option<u32>> {
+    items: vec![Some(300), None],
+    maybe: Some(300),
+    first: 7,
+    feed: vec![Some(300), None, Some(1)],
+  }
+}
+const NUMBERS: [u8; 25] = [
+  0x0b, 10, 5, 0b01, 0x2c, 1, 0, 0, 0, 0, 0, 0, 0x10, 0xac, 2, 0x18, 7, 0x20, 0xac, 2, 0x27, 1, 0,
+  0x20, 1,
+];
+
+/// Null elements in both deliveries, a null field, and the text flavor's own borrowed string.
+#[test]
+fn nullable_strings() {
+  let some = |s: &str| Some(String::from(s));
+  let p = Page::<Option<String>> {
+    items: vec![some("a"), None],
+    maybe: None,
+    first: "q".into(),
+    feed: vec![some("b"), None],
+  };
+  let wire = every_shape(p.clone(), sel(true, true, false, true));
+  assert_eq!(
+    wire,
+    [
+      0x0b, 5, 5, 0b01, 1, b'a', 0, 0x1a, 1, b'q', 0x22, 1, b'b', 0x27, 1, 0
+    ]
+  );
+  let mut text = String::new();
+  <Page<Option<String>> as Encode<Json, _>>::encode(&p, &mut text, &mut WriteCx { ctx: &() })
+    .unwrap();
+  assert_eq!(
+    text,
+    r#"{"items":["a",null],"first":"q","feed":["b",null]}"#
+  );
+  let _: <Option<String> as Shape<Json>>::Ref<'_> = Some(JsonStr("a"));
+}
+
+/// Four bytes and a bitmap when packed, a varint behind an identifier. Both lists borrow as the
+/// view.
+#[test]
+fn nullable_numbers() {
+  let ctx = groto::Context::default();
+  let p = numbers();
+  let wire = every_shape(p.clone(), sel(true, false, true, false));
+  assert_eq!(wire, NUMBERS);
+  let r = page_groto::decode::<Option<u32>>(&wire, &ctx).unwrap();
+  assert_eq!(
+    (r.items().get(0), r.items().get(1), r.items().get(2)),
+    (Some(Some(300)), Some(None), None)
+  );
+  assert_eq!(
+    (r.feed().get(0), r.feed().get(1), r.feed().get(3)),
+    (Some(Some(300)), Some(None), None)
+  );
+  let (bitmap, dense) = r.items().parts().unwrap();
+  assert_eq!(
+    (
+      bitmap,
+      dense.get(0),
+      dense.get(1),
+      r.feed().parts().is_none()
+    ),
+    (Some(&[0b01u8][..]), Some(300), Some(0), true)
+  );
+}
+
+/// A reader takes either delivery for either list, and a writer uses the schema's.
+#[test]
+fn either_delivery() {
+  let ctx = groto::Context::default();
+  let turned = [
+    0x08, 0xac, 2, 0x0f, 1, 0, 0x10, 0xac, 2, 0x18, 7, 0x23, 14, 7, 0b101, 0x2c, 1, 0, 0, 0, 0, 0,
+    0, 1, 0, 0, 0,
+  ];
+  let t = page_groto::decode::<Option<u32>>(&turned, &ctx).unwrap();
+  assert_eq!(owned(&t, &ctx), numbers());
+  assert_eq!(t.body(None, &ctx).unwrap(), NUMBERS);
+}
+
+/// A `Box`, a list of nullable numbers, a map with nullable values, a set, and a page of pages.
+#[test]
+fn every_argument() {
+  every_shape(
+    Page::<Box<u32>> {
+      items: vec![Box::new(1)],
+      maybe: Box::new(2),
+      first: Box::new(3),
+      feed: vec![Box::new(4)],
+    },
+    sel(false, true, true, true),
+  );
+  let p = Page::<Vec<Option<u32>>> {
+    items: vec![vec![Some(1), None], vec![]],
+    maybe: vec![],
+    first: vec![Some(2)],
+    feed: vec![vec![Some(1)], vec![]],
+  };
+  let s = || sel(true, true, false, true);
+  // A row of a stream stands under `Len`, and an empty list is one packed record: `[[]]` is not
+  // `[]`.
+  assert!(every_shape(p.clone(), s()).ends_with(&[0x22, 5, 2, 1, 0, 0, 0, 0x22, 1, 0]));
+  assert!(
+    every_shape(
+      Page {
+        feed: vec![vec![]],
+        ..p.clone()
+      },
+      s()
+    )
+    .ends_with(&[2, 0, 0, 0, 0x22, 1, 0])
+  );
+  assert!(every_shape(Page { feed: vec![], ..p }, s()).ends_with(&[2, 0, 0, 0, 0x23, 1, 0]));
+  let m = |k: &str, v: Option<u32>| BTreeMap::from([(String::from(k), v)]);
+  every_shape(
+    Page::<Option<BTreeMap<String, Option<u32>>>> {
+      items: vec![None, Some(m("k", None))],
+      maybe: Some(m("j", Some(4))),
+      first: BTreeMap::new(),
+      feed: vec![Some(m("l", Some(5))), None],
+    },
+    sel(true, true, true, true),
+  );
+  every_shape(
+    Page::<Option<BTreeSet<u32>>> {
+      items: vec![Some(BTreeSet::from([2, 1])), None],
+      maybe: Some(BTreeSet::new()),
+      first: BTreeSet::from([9]),
+      feed: vec![None],
+    },
+    sel(true, false, true, true),
+  );
+  let inner = || Page::<u32> {
+    items: vec![1, 2],
+    maybe: 3,
+    first: 4,
+    feed: vec![5],
+  };
+  every_shape(
+    Page::<Option<Page<u32>>> {
+      items: vec![Some(inner()), None],
+      maybe: Some(inner()),
+      first: inner(),
+      feed: vec![None, Some(inner())],
+    },
+    sel(
+      sel(true, false, false, true),
+      sel(false, true, true, false),
+      sel(false, false, false, false),
+      sel(false, false, true, true),
+    ),
+  );
+}
+
+/// Tag 2 as LEN, tag 1 as an extension that nobody assigned, and tag 9.
+const STRANGE: [&[u8]; 3] = [
+  &[0x12, 2, b'z', b'z'],
+  &[0x0f, 0x63, 1, b'e'],
+  &[0x4a, 1, b'u'],
+];
+type P = ObjectMarker<Page<Option<u32>>>;
+
+/// One classifier says what is unknown, when decoding and when forwarding.
+#[test]
+fn forwarding() {
+  let ctx = groto::Context::default();
+  let src = [&NUMBERS[..], &STRANGE.concat()[..]].concat();
+  fn forwarded(f: &impl Forward<Groto, P>) -> Vec<u8> {
+    page_groto::forward(f, &groto::Context::default())
+      .unwrap()
+      .split_off(1)
+  }
+  let mut r = page_groto::decode::<Option<u32>>(&src, &ctx).unwrap();
+  assert_eq!(forwarded(&r), src);
+  assert_eq!(r.unknown_fields(), STRANGE);
+  r.set_first(8);
+  assert_eq!(
+    forwarded(&r),
+    [&NUMBERS[..16], &[8][..], &src[17..]].concat()
+  );
+  let mut pr =
+    page_groto::partial_decode::<Option<u32>>(&src, &sel(false, true, false, false), &ctx).unwrap();
+  assert_eq!(forwarded(&pr), src);
+  pr.set_maybe(Some(9));
+  assert_eq!(
+    forwarded(&pr),
+    [&[0x10, 9][..], &NUMBERS[..12], &src[15..]].concat()
+  ); // the other fields came along, both lists too
+}
+
+/// Other records may stand between two elements of a stream.
+#[test]
+fn records_between_two_elements() {
+  let ctx = groto::Context::default();
+  let mixed = [
+    &[0x20, 0xac, 2][..],
+    STRANGE[0],
+    &[0x27, 1, 0],
+    &[0x18, 7],
+    STRANGE[2],
+    &[0x20, 1],
+    &[0x0b, 1, 0],
+  ]
+  .concat();
+  let r = page_groto::decode::<Option<u32>>(&mixed, &ctx).unwrap();
+  assert_eq!(
+    r.feed().iter().collect::<Vec<_>>(),
+    [Some(300), None, Some(1)]
+  );
+  assert_eq!(r.unknown_fields(), [STRANGE[0], STRANGE[2]]);
+}
+
+/// A null under a list whose elements are never null is no element: it is an unknown field.
+#[test]
+fn a_null_element_of_a_list_without_nulls() {
+  let ctx = groto::Context::default();
+  let plain = [0x0b, 1, 0, 0x0f, 1, 0, 0x10, 1, 0x18, 7, 0x23, 1, 0];
+  assert_eq!(
+    page_groto::decode::<u32>(&plain, &ctx)
+      .unwrap()
+      .unknown_fields(),
+    [&[0x0fu8, 1, 0][..]]
+  );
+}
+
+/// `ProtobufMerge`: every record of a list adds, in the view and in a container.
+#[test]
+fn protobuf_merge() {
+  let merge = groto::Context {
+    pass_unvalidated: false,
+    merge: true,
+  };
+  let parts = [
+    0x0b, 5, 2, 1, 0, 0, 0, 0x08, 2, 0x0b, 10, 5, 0b01, 3, 0, 0, 0, 0, 0, 0, 0, 0x18, 7, 0x23, 1, 0,
+  ];
+  let r = page_groto::decode::<Option<u32>>(&parts, &merge).unwrap();
+  assert_eq!(
+    r.items().iter().collect::<Vec<_>>(),
+    [Some(1), Some(2), Some(3), None]
+  );
+  assert_eq!(
+    (r.items().get(2), owned(&r, &merge).items),
+    (Some(Some(3)), vec![Some(1), Some(2), Some(3), None])
+  );
+  let parts = [
+    0x0b, 3, 2, 1, b'a', 0x0a, 1, b'b', 0x0b, 3, 2, 1, b'c', 0x1a, 1, b'q', 0x23, 1, 0,
+  ];
+  let r = page_groto::decode::<Option<String>>(&parts, &merge).unwrap();
+  assert_eq!(*r.items(), [Some("a"), Some("b"), Some("c")]);
+}
+
+/// `Block`: what was skipped at decode is checked before it goes on, in either delivery.
+#[test]
+fn block() {
+  let ctx = groto::Context::default();
+  let skipped: [(&[u8], &str); 2] = [
+    (
+      &[0x0b, 6, 3, 0b1, 1, 0, 0, 0, 0x10, 5, 0x18, 7][..],
+      "bitmap without a null",
+    ),
+    (
+      &[
+        0x0b, 1, 0, 0x10, 5, 0x18, 7, 0x20, 0xff, 0xff, 0xff, 0xff, 0x7f,
+      ][..],
+      "varint overflow",
+    ),
+  ];
+  for (broken, why) in skipped {
+    let pr =
+      page_groto::partial_decode::<Option<u32>>(broken, &sel(false, true, false, false), &ctx)
+        .unwrap();
+    assert_eq!(page_groto::forward::<_, P>(&pr, &ctx), Err(why));
+    assert_eq!(
+      page_groto::forward::<_, P>(
+        &pr,
+        &groto::Context {
+          pass_unvalidated: true,
+          merge: false
+        }
+      )
+      .unwrap()[1..],
+      *broken
+    );
+  }
+}
+
+/// Strictness, each with its own reason.
+#[test]
+fn refusals() {
+  let ctx = groto::Context::default();
+  let refused: [(&[u8], &str); 8] = [
+    (
+      &[0x0b, 10, 5, 0b01, 1, 0, 0, 0, 9, 0, 0, 0][..],
+      "null slot is not zero",
+    ),
+    (&[0x0b, 6, 3, 0b1, 1, 0, 0, 0][..], "bitmap without a null"),
+    (&[0x0b, 6, 3, 0b10, 0, 0, 0, 0][..], "bitmap padding"),
+    (&[0x0b, 5, 4, 1, 0, 0, 0][..], "count"),
+    (&[0x0b, 1, 0, 0x0b, 1, 0][..], "a second packed record"),
+    (&[0x0b, 1, 0, 0x08, 1][..], "a mix of packed and stream"),
+    (&[0x08, 1, 0x0b, 1, 0][..], "a mix of packed and stream"),
+    (&[0x0f, 1, 1, 0][..], "bytes after the value"),
+  ];
+  for (bad, why) in refused {
+    let body = [bad, &[0x18, 7, 0x23, 1, 0]].concat();
+    assert_eq!(
+      page_groto::decode::<Option<u32>>(&body, &ctx).err(),
+      Some(why)
+    );
+  }
+}
