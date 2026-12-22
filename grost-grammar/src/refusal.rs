@@ -1,0 +1,475 @@
+//! Why words are refused, and every text a user reads.
+
+use core::fmt;
+
+use crate::layer::LeafWord;
+
+/// Why the words were refused, and where. [`Display`](fmt::Display) gives the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal<S> {
+  kind: RefusalKind,
+  span: S,
+}
+
+impl<S> Refusal<S> {
+  /// A refusal of `kind`, at `span`.
+  pub const fn new(kind: RefusalKind, span: S) -> Self {
+    Self { kind, span }
+  }
+
+  /// Why.
+  pub const fn kind(&self) -> &RefusalKind {
+    &self.kind
+  }
+
+  /// Where.
+  pub const fn span(&self) -> &S {
+    &self.span
+  }
+}
+
+impl<S> fmt::Display for Refusal<S> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(&self.kind, f)
+  }
+}
+
+impl<S: fmt::Debug> std::error::Error for Refusal<S> {}
+
+/// Where a word stands, for the list of words that may stand there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+  /// A field of a Rust type.
+  RustField,
+  /// A field of a schema type.
+  SchemaField,
+  /// Inside a layer of a Rust field's type.
+  RustLayer,
+  /// Inside a layer of a schema field's type.
+  SchemaLayer,
+  /// A type.
+  Type,
+  /// A value of an enum.
+  Value,
+  /// A member of a union.
+  Member,
+}
+
+impl Place {
+  const fn takes(self) -> &'static str {
+    match self {
+      Self::RustField => {
+        "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `nullable`, `list`, `set`, \
+         `map`, `bytes`, `string`, `wire`, `packed` and `as`"
+      }
+      Self::SchemaField => {
+        "A field takes: `stream`, `presence`, `inline`, `nullable`, `list`, `set`, `map`, `wire` \
+         and `packed`"
+      }
+      Self::RustLayer => {
+        "A layer takes: `nullable`, `list`, `set`, `map`, `bytes`, `string`, `wire`, `packed` \
+         and `as`"
+      }
+      Self::SchemaLayer => "A layer takes: `nullable`, `list`, `set`, `map`, `wire` and `packed`",
+      Self::Type => {
+        "A type takes: `flavors`, `lazy`, `unknown_inline`, `crate`, `id`, `interface` and \
+         `implementors`"
+      }
+      Self::Value => "A value takes: `number` and `unknown`",
+      Self::Member => "A member takes: `number` and `unknown`",
+    }
+  }
+}
+
+/// The kind of value that a word takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+  /// A number. The field is one that the word accepts.
+  Number(u32),
+  /// Nothing.
+  Nothing,
+  /// A word. The field is one that the word accepts.
+  Word(&'static str),
+  /// A path.
+  Path,
+  /// Nothing, or words in parentheses.
+  Layers,
+  /// Words in parentheses.
+  Group,
+  /// Types in parentheses.
+  Types,
+}
+
+/// A layer whose inside is one leaf, and is never null.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder {
+  /// The key of a map.
+  Key,
+  /// The element of a set.
+  Element,
+}
+
+/// A word of a type that the type's form does not take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeWordFault {
+  /// `id` on an enum.
+  IdOnEnum,
+  /// `lazy` on an enum.
+  LazyOnEnum,
+  /// `id` on a union.
+  IdOnUnion,
+  /// `id` beside `interface`.
+  IdOnInterface,
+  /// `interface` on an enum or a union.
+  InterfaceOnEnum,
+  /// `implementors(..)` without `interface`.
+  ImplementorsWithoutInterface,
+}
+
+/// Why words were refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RefusalKind {
+  /// A word that does not stand here.
+  UnknownWord(String, Place),
+  /// A bare `name`.
+  BareName,
+  /// `inline` in Rust, with the size it gave.
+  InlineInRust(Option<i128>),
+  /// A word that stands twice.
+  Twice(String),
+  /// A field without a tag, where the binary flavor needs one. Its name.
+  MissingTag(String),
+  /// A tag outside its range.
+  TagRange,
+  /// A tag that another field has. The tag and that field.
+  TagTaken(u32, String),
+  /// A word beside `skip`.
+  SkipNotAlone,
+  /// Two leaf words on one layer. The first.
+  TwoLeafWords(LeafWord),
+  /// A word that describes an integer, on a layer that is a leaf.
+  IntegerWordOnLeaf(&'static str, LeafWord),
+  /// `bytes` or `string` beside `as`.
+  LeafBesideProxy,
+  /// A value of `wire` that does not exist.
+  UnknownWire,
+  /// A value of `packed` other than `varint`.
+  UnknownPacked,
+  /// Two layer words on one layer. The first.
+  TwoLayerWords(&'static str),
+  /// A word beside a layer word, which describes what is inside that layer.
+  DescribesInside {
+    /// The word.
+    word: String,
+    /// The layer that is written beside it.
+    layer: &'static str,
+    /// How the word is written inside the layer.
+    written: String,
+  },
+  /// `nullable` directly inside `nullable`.
+  NullableInNullable,
+  /// `nullable` directly inside `presence`.
+  NullableInPresence,
+  /// A word of a field inside a layer.
+  FieldWordInLayer(String),
+  /// `key` or `value` anywhere but in `map(..)`.
+  OutsideMap(String),
+  /// `stream` on something that is no list, set or map.
+  StreamOfNoContainer,
+  /// The short form of `packed` on a map.
+  PackedBesideMap,
+  /// A word in `map(..)` other than `key` and `value`.
+  MapTakesKeyAndValue,
+  /// A layer word in a map's key or in a set's element.
+  NotALeaf(Holder),
+  /// A word that describes a type parameter. Its name.
+  Parameter(String),
+  /// `stream` on a type parameter. Its name.
+  StreamParameter(String),
+  /// A word that describes an element that is a type parameter.
+  ElementParameter {
+    /// The parameter.
+    name: String,
+    /// The type that holds it, where it has a name.
+    container: Option<String>,
+  },
+  /// `json(..)` on a type without the json flavor.
+  NoJsonFlavor,
+  /// A word about the binary form on a type without a binary flavor.
+  NoBinaryFlavor(String),
+  /// A word without its value, or with one it does not take.
+  WrongValue(String, Takes),
+  /// A type with a lifetime parameter. The type's name.
+  Borrows(String),
+  /// A struct without named fields, or a `union`.
+  NoNamedFields,
+  /// Empty variants beside full ones.
+  MixedVariants,
+  /// A value or a member without a number. The variant.
+  MissingNumber(String),
+  /// A number that another variant has. The number and that variant.
+  NumberTaken(u32, String),
+  /// An enum's number outside its range.
+  EnumNumberRange,
+  /// A union's number below one.
+  MemberNumberZero,
+  /// A union's number above its range.
+  MemberNumberRange,
+  /// An open enum, or union, without an `unknown` variant.
+  NoUnknownVariant {
+    /// Whether the type is a union.
+    union: bool,
+  },
+  /// An `unknown` variant on a closed enum, or union.
+  UnknownOnClosed {
+    /// Whether the type is a union.
+    union: bool,
+  },
+  /// A second `unknown` variant, or one that holds the wrong number of things.
+  UnknownVariantShape {
+    /// Whether the type is a union.
+    union: bool,
+  },
+  /// A number on the `unknown` variant.
+  NumberOnUnknownVariant,
+  /// A type parameter as a member of a union or an interface. Its name.
+  ParameterMember(String),
+  /// A type's id outside its range.
+  IdRange,
+  /// A word of a type that the type's form does not take.
+  MisplacedTypeWord(TypeWordFault),
+  /// A flavor that does not exist, an empty list of flavors, or one flavor twice.
+  UnknownFlavor,
+  /// A number that is no handle size.
+  HandleSize(i128),
+  /// `presence` on a type that is no input.
+  PresenceOffInput,
+  /// Two items that would give one name to two types. The name.
+  NameClash(String),
+  /// Something other than a word, where a word was due.
+  ExpectedWord,
+  /// Something other than a value.
+  ExpectedValue,
+  /// Something other than `,` after a word and its value.
+  UnexpectedToken,
+  /// `#[grost = ..]`.
+  AttributeForm,
+  /// Words nested further than any field's type.
+  TooDeep,
+  /// `#[grost(..)]` somewhere other than a type, a field or a variant.
+  MisplacedAttribute,
+}
+
+impl fmt::Display for RefusalKind {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::UnknownWord(word, place) => write!(f, "unknown word `{word}`. {}", place.takes()),
+      Self::BareName => f.write_str("grost has no `name`. A name in JSON is `json(name = \"..\")`"),
+      Self::InlineInRust(size) => {
+        f.write_str("the field's type says how much it holds inline. Write `packvec::BytesN<")?;
+        match size {
+          Some(size) => write!(f, "{size}")?,
+          None => f.write_str("N")?,
+        }
+        f.write_str(">`")
+      }
+      Self::Twice(word) => write!(f, "`{word}` stands twice"),
+      Self::MissingTag(field) => write!(
+        f,
+        "the field `{field}` has no tag, and the binary flavor needs one: `tag = N`"
+      ),
+      Self::TagRange => f.write_str("a tag runs from 1 to 536870911"),
+      Self::TagTaken(tag, field) => write!(f, "tag {tag} belongs to the field `{field}`"),
+      Self::SkipNotAlone => f.write_str("`skip` stands alone"),
+      Self::TwoLeafWords(first) => write!(
+        f,
+        "a layer has one leaf word, and this one has `{}`",
+        first.written()
+      ),
+      Self::IntegerWordOnLeaf(word, leaf) => write!(
+        f,
+        "`{word}` describes an integer, and this layer is `{}`",
+        leaf.written()
+      ),
+      Self::LeafBesideProxy => f.write_str("the type that `as` names says what it is"),
+      Self::UnknownWire => {
+        f.write_str("`wire` is `varint`, `fixed32`, `fixed64`, `fixed128` or `fixed256`")
+      }
+      Self::UnknownPacked => {
+        f.write_str("`packed` takes `varint` alone. Without it an integer has its natural width")
+      }
+      Self::TwoLayerWords(first) => write!(
+        f,
+        "a layer is one of `nullable`, `list`, `set` and `map`, and this one is a `{first}`"
+      ),
+      Self::DescribesInside {
+        word,
+        layer,
+        written,
+      } => write!(
+        f,
+        "`{word}` describes what is inside the {layer}. Write `{written}`"
+      ),
+      Self::NullableInNullable => {
+        f.write_str("there is one null on the wire. For three states see `presence(..)`")
+      }
+      Self::NullableInPresence => f.write_str("`presence` has a null of its own"),
+      Self::FieldWordInLayer(word) => {
+        write!(f, "`{word}` stands at the field, and not inside a layer")
+      }
+      Self::OutsideMap(word) => write!(f, "`{word}` stands in `map(..)`"),
+      Self::StreamOfNoContainer => f.write_str("only a list, a set or a map comes as a stream"),
+      Self::PackedBesideMap => f.write_str(
+        "a map has two packed elements. Write `map(key(packed = varint))`, \
+         `map(value(packed = varint))`, or both",
+      ),
+      Self::MapTakesKeyAndValue => f.write_str("a map takes `key(..)` and `value(..)`"),
+      Self::NotALeaf(Holder::Key) => f.write_str("a map's key is a leaf, and is never null"),
+      Self::NotALeaf(Holder::Element) => {
+        f.write_str("a set's element is a leaf, and is never null")
+      }
+      Self::Parameter(name) => write!(
+        f,
+        "`{name}` is a type parameter. The type that fills it says how it is sent"
+      ),
+      Self::StreamParameter(name) => write!(
+        f,
+        "`{name}` is a type parameter. The type that fills it says how it is sent, and a list that \
+         fills it is always sent in one piece"
+      ),
+      Self::ElementParameter { name, container } => {
+        write!(
+          f,
+          "the element is the type parameter `{name}`, which can be any type"
+        )?;
+        match container {
+          Some(container) => write!(
+            f,
+            ". If this `{container}` is a container of your own that holds something else, name it \
+             by an alias: `type Ids<{name}> = my::{container}<{name}>`"
+          ),
+          None => Ok(()),
+        }
+      }
+      Self::NoJsonFlavor => {
+        f.write_str("this type has no json flavor. Write `flavors(groto, json)`")
+      }
+      Self::NoBinaryFlavor(word) => write!(
+        f,
+        "`{word}` describes the binary form, and this type has no binary flavor"
+      ),
+      Self::WrongValue(word, takes) => match takes {
+        Takes::Number(example) => {
+          write!(f, "`{word}` takes a number: `{word} = {example}`")
+        }
+        Takes::Nothing => write!(f, "`{word}` takes no value"),
+        Takes::Word(example) => write!(f, "`{word}` takes a word: `{word} = {example}`"),
+        Takes::Path => write!(f, "`{word}` takes a path: `{word} = some::path`"),
+        Takes::Layers => write!(
+          f,
+          "`{word}` takes nothing, or words in parentheses: `{word}(..)`"
+        ),
+        Takes::Group => write!(f, "`{word}` takes words in parentheses: `{word}(..)`"),
+        Takes::Types => write!(
+          f,
+          "`{word}` takes types in parentheses: `{word}(User, Post)`"
+        ),
+      },
+      Self::Borrows(name) => write!(
+        f,
+        "a type that borrows comes from the one that owns. Write `{name}` with owned fields. grost \
+         generates `{name}Ref<'a>` from it, to read without a copy, and `{name}Encoder`, to write \
+         from borrowed data without one"
+      ),
+      Self::NoNamedFields => {
+        f.write_str("a message has named fields. For a type around one number, see `grost::leaf!`")
+      }
+      Self::MixedVariants => {
+        f.write_str("an enum has empty variants, and a union has one message in each")
+      }
+      Self::MissingNumber(variant) => write!(f, "`{variant}` has no number: `number = N`"),
+      Self::NumberTaken(number, variant) => {
+        write!(f, "number {number} belongs to `{variant}`")
+      }
+      Self::EnumNumberRange => f.write_str("an enum's number runs from 0 to 4294967295"),
+      Self::MemberNumberZero => f.write_str("members are numbered from 1"),
+      Self::MemberNumberRange => f.write_str("a member's number runs from 1 to 4294967295"),
+      Self::NoUnknownVariant { union: false } => f.write_str(
+        "an open enum needs a variant for the numbers it does not list: \
+         `#[grost(unknown)] Unknown(u32)`",
+      ),
+      Self::NoUnknownVariant { union: true } => f.write_str(
+        "an open union needs a variant for the numbers it does not list: \
+         `#[grost(unknown)] Unknown(u32, Bytes)`",
+      ),
+      Self::UnknownOnClosed { union } => write!(
+        f,
+        "this {} is closed. `#[non_exhaustive]` opens it",
+        if *union { "union" } else { "enum" }
+      ),
+      Self::UnknownVariantShape { union: false } => {
+        f.write_str("an enum has one `unknown` variant, and it holds a `u32`")
+      }
+      Self::UnknownVariantShape { union: true } => {
+        f.write_str("a union has one `unknown` variant, and it holds a `u32` and its bytes")
+      }
+      Self::NumberOnUnknownVariant => f.write_str("the `unknown` variant has no number"),
+      Self::ParameterMember(name) => write!(
+        f,
+        "a member is a message. Wrap the parameter in one: `struct Left<{name}> {{ value: {name} }}`"
+      ),
+      Self::IdRange => f.write_str("a type's id runs from 1 to 4294967295"),
+      Self::MisplacedTypeWord(fault) => f.write_str(match fault {
+        TypeWordFault::IdOnEnum => "`id` belongs to a message, and an enum has none",
+        TypeWordFault::LazyOnEnum => {
+          "`lazy` asks for the lazy shapes of a message, and an enum has none"
+        }
+        TypeWordFault::IdOnUnion => "`id` belongs to a message, and a union has none",
+        TypeWordFault::IdOnInterface => {
+          "an interface has no `id`: each message that implements it has its own"
+        }
+        TypeWordFault::InterfaceOnEnum => {
+          "`interface` marks a struct of common fields, and not an enum"
+        }
+        TypeWordFault::ImplementorsWithoutInterface => {
+          "`implementors(..)` names the types of an interface: write `interface` beside it"
+        }
+      }),
+      Self::UnknownFlavor => f.write_str("the flavors are `groto` and `json`"),
+      Self::HandleSize(size) => handle_size(*size, f),
+      Self::PresenceOffInput => f.write_str("only an input says whether a field was given"),
+      Self::NameClash(name) => write!(f, "both would give a type the name `{name}`"),
+      Self::ExpectedWord => f.write_str("expected a word"),
+      Self::ExpectedValue => f.write_str("expected a value: a number, a string, a word or a path"),
+      Self::UnexpectedToken => f.write_str("expected `,` after a word and its value"),
+      Self::AttributeForm => f.write_str("`grost` takes words in parentheses: `#[grost(..)]`"),
+      Self::TooDeep => f.write_str("the words nest too deeply"),
+      Self::MisplacedAttribute => {
+        f.write_str("`#[grost(..)]` stands on a type, a field or a variant")
+      }
+    }
+  }
+}
+
+/// Names the handle sizes around a number that is none.
+fn handle_size(size: i128, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+  use crate::field::{MAX_HANDLE, MIN_HANDLE, inline_capacity};
+
+  write!(f, "`{size}` is not a handle size. ")?;
+  let holds = |size: i128| inline_capacity(size).unwrap_or(0);
+  if size < MIN_HANDLE {
+    write!(f, "{MIN_HANDLE} holds {} bytes inline", holds(MIN_HANDLE))
+  } else if size > MAX_HANDLE {
+    write!(f, "{MAX_HANDLE} holds {} bytes inline", holds(MAX_HANDLE))
+  } else {
+    let below = size - size.rem_euclid(8);
+    let above = below + 8;
+    write!(
+      f,
+      "{below} holds {} bytes inline, and {above} holds {}",
+      holds(below),
+      holds(above)
+    )
+  }
+}

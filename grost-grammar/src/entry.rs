@@ -1,0 +1,70 @@
+//! Words as either program wrote them: a derive reads them from Rust tokens, and a schema compiler
+//! builds them from a directive.
+
+/// A value and where it was written. `S` is a program's own position: `proc_macro2::Span` for a
+/// derive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spanned<T, S> {
+  value: T,
+  span: S,
+}
+
+impl<T, S> Spanned<T, S> {
+  /// A value written at `span`.
+  pub const fn new(value: T, span: S) -> Self {
+    Self { value, span }
+  }
+
+  /// The value.
+  pub const fn value(&self) -> &T {
+    &self.value
+  }
+
+  /// Where it was written.
+  pub const fn span(&self) -> &S {
+    &self.span
+  }
+}
+
+/// One word with what follows it.
+#[derive(Debug, Clone)]
+pub struct Entry<S> {
+  word: Spanned<String, S>,
+  value: Value<S>,
+}
+
+impl<S> Entry<S> {
+  /// A word and what follows it.
+  pub const fn new(word: Spanned<String, S>, value: Value<S>) -> Self {
+    Self { word, value }
+  }
+
+  /// The word.
+  pub const fn word(&self) -> &Spanned<String, S> {
+    &self.word
+  }
+
+  /// What follows the word.
+  pub const fn value(&self) -> &Value<S> {
+    &self.value
+  }
+}
+
+/// What follows a word.
+#[derive(Debug, Clone)]
+pub enum Value<S> {
+  /// Nothing: `stream`, or `stream: true`.
+  Bare,
+  /// `varint`, or `VARINT` in a schema. Always in lower case here.
+  Word(Spanned<String, S>),
+  /// A number.
+  Integer(Spanned<i128, S>),
+  /// A string.
+  Text(Spanned<String, S>),
+  /// `as = crate::UnixMillis`. Only Rust writes one.
+  Path(Spanned<syn::Path, S>),
+  /// `implementors(User, Post)`.
+  Paths(Vec<Spanned<syn::Path, S>>),
+  /// `list(..)`, or `list: {..}`.
+  Group(Vec<Entry<S>>),
+}
