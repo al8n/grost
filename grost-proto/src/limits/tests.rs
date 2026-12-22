@@ -1,0 +1,77 @@
+use super::*;
+
+#[test]
+fn the_defaults() {
+  let limits = Limits::default();
+  assert_eq!(limits, Limits::DEFAULT);
+  assert_eq!(limits.depth(), 100);
+  assert_eq!(limits.element_memory(), 33_554_432);
+  assert_eq!(limits.unknown_fields(), 1_000_000);
+}
+
+#[test]
+fn each_limit_is_set_alone() {
+  let limits = Limits::DEFAULT.with_depth(1);
+  assert_eq!(limits.depth(), 1);
+  assert_eq!(limits.with_depth(100), Limits::DEFAULT);
+  let limits = Limits::DEFAULT.with_element_memory(2);
+  assert_eq!(limits.element_memory(), 2);
+  assert_eq!(limits.with_element_memory(33_554_432), Limits::DEFAULT);
+  let limits = Limits::DEFAULT.with_unknown_fields(3);
+  assert_eq!(limits.unknown_fields(), 3);
+  assert_eq!(limits.with_unknown_fields(1_000_000), Limits::DEFAULT);
+}
+
+#[test]
+fn elements() {
+  let refused = |offset| Err(DecodeError::new(DecodeErrorKind::MemoryLimit, offset));
+  let mut budget = Budget::new(Limits::DEFAULT.with_element_memory(100));
+  assert_eq!(budget.charge_elements(10, 4, 0), Ok(()));
+
+  let before = budget.clone();
+  assert_eq!(budget.charge_elements(61, 1, 5), refused(5));
+  assert_eq!(budget.charge_elements(usize::MAX, 2, 6), refused(6));
+  // This product would wrap to 0.
+  assert_eq!(budget.charge_elements(usize::MAX / 2 + 1, 2, 7), refused(7));
+  assert_eq!(budget, before);
+
+  assert_eq!(budget.charge_elements(15, 4, 0), Ok(()));
+  assert_eq!(budget.charge_elements(1, 1, 8), refused(8));
+  assert_eq!(budget.charge_elements(0, 4, 0), Ok(()));
+}
+
+#[test]
+fn unknown_fields() {
+  let refused = |offset| Err(DecodeError::new(DecodeErrorKind::UnknownFieldLimit, offset));
+  let mut budget = Budget::new(Limits::DEFAULT.with_unknown_fields(3));
+  assert_eq!(budget.charge_unknown(1, 0), Ok(()));
+
+  let before = budget.clone();
+  assert_eq!(budget.charge_unknown(3, 5), refused(5));
+  assert_eq!(budget.charge_unknown(u32::MAX, 6), refused(6));
+  assert_eq!(budget, before);
+
+  assert_eq!(budget.charge_unknown(2, 0), Ok(()));
+  assert_eq!(budget.charge_unknown(1, 7), refused(7));
+}
+
+#[test]
+fn depth() {
+  let refused = |offset| Err(DecodeError::new(DecodeErrorKind::DepthLimit, offset));
+  let mut budget = Budget::new(Limits::DEFAULT);
+  for offset in 0..100 {
+    assert_eq!(budget.enter(offset), Ok(()));
+  }
+  let before = budget.clone();
+  assert_eq!(budget.enter(100), refused(100));
+  assert_eq!(budget, before);
+
+  budget.leave();
+  assert_eq!(budget.enter(101), Ok(()));
+  assert_eq!(budget.enter(102), refused(102));
+
+  for _ in 0..100 {
+    budget.leave();
+  }
+  assert_eq!(budget, Budget::new(Limits::DEFAULT));
+}
