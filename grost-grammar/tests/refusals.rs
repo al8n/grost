@@ -1,0 +1,783 @@
+//! Every refusal: its source, the text a user reads, and the tokens it stands at, which `«` and `»`
+//! mark.
+
+mod common;
+
+use common::check;
+use grost_grammar::{
+  Entry, FieldCx, Flavors, Front, ItemKind, Refusal, Spanned, TypeShape, Value, field, name_clash,
+};
+
+const RUST_WORDS: &str = "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `nullable`, \
+   `list`, `set`, `map`, `bytes`, `string`, `wire`, `packed` and `as`";
+const SCHEMA_WORDS: &str = "A field takes: `stream`, `presence`, `inline`, `nullable`, `list`, \
+   `set`, `map`, `wire` and `packed`";
+
+/// A struct with one field of type `ty`, under `#[grost(words)]`.
+fn one(words: &str, ty: &str) -> String {
+  format!("struct S {{ #[grost({words})] a: {ty} }}")
+}
+
+#[test]
+fn row_01_unknown_word() {
+  check(
+    &one("tag = 1, «bogus»", "u32"),
+    &[&format!("unknown word `bogus`. {RUST_WORDS}")],
+  );
+}
+
+#[test]
+fn row_02_bare_name() {
+  check(
+    &one("tag = 1, «name» = \"a\"", "u32"),
+    &["grost has no `name`. A name in JSON is `json(name = \"..\")`"],
+  );
+}
+
+#[test]
+fn row_03_inline_in_rust() {
+  check(
+    &one("tag = 1, «inline» = 64", "Bytes"),
+    &["the field's type says how much it holds inline. Write `packvec::BytesN<64>`"],
+  );
+}
+
+#[test]
+fn row_04_a_word_twice() {
+  check(&one("tag = 1, «tag» = 2", "u32"), &["`tag` stands twice"]);
+  check(
+    &one("tag = 1, wire = fixed256, «wire» = fixed64", "[u8; 32]"),
+    &["`wire` stands twice"],
+  );
+  check(
+    &one("tag = 1, map(key, «key»)", "HashMap<u32, u32>"),
+    &["`key` stands twice"],
+  );
+  check(
+    "struct S { #[grost(tag = 1)] #[grost(«tag» = 1)] a: u32 }",
+    &["`tag` stands twice"],
+  );
+}
+
+#[test]
+fn row_05_no_tag() {
+  let text = "the field `a` has no tag, and the binary flavor needs one: `tag = N`";
+  check("struct S { #[grost(bytes)] «a»: Vec<u8> }", &[text]);
+  check("struct S { «a»: Vec<u8> }", &[text]);
+}
+
+#[test]
+fn row_06_tag_range() {
+  for tag in [
+    "0",
+    "536870912",
+    "-1",
+    "99999999999999999999999999999999999999999",
+  ] {
+    check(
+      &one(&format!("tag = «{tag}»"), "u32"),
+      &["a tag runs from 1 to 536870911"],
+    );
+  }
+}
+
+#[test]
+fn row_07_tag_taken() {
+  check(
+    "struct S { #[grost(tag = 1)] a: u32, #[grost(tag = «1»)] b: u32 }",
+    &["tag 1 belongs to the field `a`"],
+  );
+}
+
+#[test]
+fn row_08_skip_stands_alone() {
+  check(&one("skip, «tag» = 1", "u32"), &["`skip` stands alone"]);
+  check(&one("«tag» = 1, skip", "u32"), &["`skip` stands alone"]);
+}
+
+#[test]
+fn row_09_two_leaf_words() {
+  let text = "a layer has one leaf word, and this one has `bytes`";
+  check(&one("tag = 1, bytes, «string»", "Vec<u8>"), &[text]);
+  check(
+    &one("tag = 1, bytes, «wire» = fixed256", "[u8; 32]"),
+    &[text],
+  );
+}
+
+#[test]
+fn row_10_integer_word_on_a_leaf() {
+  check(
+    &one("tag = 1, bytes, «packed» = varint", "Vec<u8>"),
+    &["`packed` describes an integer, and this layer is `bytes`"],
+  );
+  check(
+    &one("tag = 1, bytes, «wire» = fixed32", "Vec<u8>"),
+    &["`wire` describes an integer, and this layer is `bytes`"],
+  );
+  check(
+    &one("tag = 1, wire = fixed256, «packed» = varint", "[u8; 32]"),
+    &["`packed` describes an integer, and this layer is `wire = fixed256`"],
+  );
+}
+
+#[test]
+fn row_11_leaf_beside_as() {
+  check(
+    &one("tag = 1, «bytes», as = my::Text", "Text"),
+    &["the type that `as` names says what it is"],
+  );
+}
+
+#[test]
+fn row_12_unknown_wire() {
+  check(
+    &one("tag = 1, wire = «fixed16»", "u32"),
+    &["`wire` is `varint`, `fixed32`, `fixed64`, `fixed128` or `fixed256`"],
+  );
+}
+
+#[test]
+fn row_13_unknown_packed() {
+  check(
+    &one("tag = 1, packed = «fixed32»", "Vec<u32>"),
+    &["`packed` takes `varint` alone. Without it an integer has its natural width"],
+  );
+}
+
+#[test]
+fn row_14_two_layer_words() {
+  check(
+    &one("tag = 1, list, «set»", "Vec<u32>"),
+    &["a layer is one of `nullable`, `list`, `set` and `map`, and this one is a `list`"],
+  );
+}
+
+#[test]
+fn row_15_a_word_beside_the_layer_that_holds_it() {
+  check(
+    &one("tag = 1, «wire» = fixed64, list", "Vec<u64>"),
+    &["`wire` describes what is inside the list. Write `list(wire = fixed64)`"],
+  );
+  check(
+    &one("tag = 1, «wire» = fixed64, nullable", "Option<u64>"),
+    &["`wire` describes what is inside the nullable. Write `nullable(wire = fixed64)`"],
+  );
+  check(
+    &one("tag = 1, «as» = crate::UnixMillis, list", "Vec<Timestamp>"),
+    &["`as` describes what is inside the list. Write `list(as = crate::UnixMillis)`"],
+  );
+  check(
+    &one("tag = 1, «bytes», list", "Vec<Vec<u8>>"),
+    &["`bytes` describes what is inside the list. Write `list(bytes)`"],
+  );
+  check(
+    &one("tag = 1, «wire» = fixed64, map", "HashMap<u64, u64>"),
+    &[
+      "`wire` describes what is inside the map. Write `map(key(wire = fixed64))` or \
+       `map(value(wire = fixed64))`",
+    ],
+  );
+  check(
+    &one("tag = 1, «wire» = fixed64, presence", "Presence<u64>"),
+    &["`wire` describes what is inside the presence. Write `presence(wire = fixed64)`"],
+  );
+}
+
+#[test]
+fn row_16_two_nulls() {
+  check(
+    &one("tag = 1, nullable(«nullable»)", "Option<Option<u32>>"),
+    &["there is one null on the wire. For three states see `presence(..)`"],
+  );
+}
+
+#[test]
+fn row_17_presence_has_a_null() {
+  let text = "`presence` has a null of its own";
+  check(
+    &one("tag = 1, presence(«nullable»)", "Presence<Option<u32>>"),
+    &[text],
+  );
+  check(
+    &one("tag = 1, «nullable», presence", "Presence<Option<u32>>"),
+    &[text],
+  );
+}
+
+#[test]
+fn row_18_a_field_word_inside_a_layer() {
+  let words = [
+    ("tag", " = 1"),
+    ("skip", ""),
+    ("stream", ""),
+    ("presence", ""),
+    ("json", "()"),
+  ];
+  let layers = [
+    "list({})",
+    "nullable({})",
+    "set({})",
+    "map({})",
+    "map(key({}))",
+    "map(value({}))",
+    "presence({})",
+  ];
+  for (word, rest) in words {
+    for layer in layers {
+      let inside = layer.replace("{}", &format!("«{word}»{rest}"));
+      // At the field, `tag = 1` is what every other source needs.
+      check(
+        &one(&format!("tag = 1, {inside}"), "Vec<u32>"),
+        &[&format!(
+          "`{word}` stands at the field, and not inside a layer"
+        )],
+      );
+    }
+  }
+}
+
+#[test]
+fn row_19_key_and_value_outside_a_map() {
+  for (words, word) in [
+    ("list(«key»)", "key"),
+    ("«key»", "key"),
+    ("«value»", "value"),
+    ("map(key(«key»))", "key"),
+    ("presence(«value»)", "value"),
+    ("«key», presence", "key"),
+  ] {
+    check(
+      &one(&format!("tag = 1, {words}"), "Vec<u32>"),
+      &[&format!("`{word}` stands in `map(..)`")],
+    );
+  }
+}
+
+#[test]
+fn row_20_stream_of_no_container() {
+  let text = "only a list, a set or a map comes as a stream";
+  check(&one("tag = 1, «stream», bytes", "Vec<u8>"), &[text]);
+  check(
+    &one("tag = 1, «stream», wire = fixed256", "[u8; 32]"),
+    &[text],
+  );
+  check(&one("tag = 1, «stream», wire = fixed64", "u64"), &[text]);
+  check(
+    &one("tag = 1, «stream», nullable(bytes)", "Option<Vec<u8>>"),
+    &[text],
+  );
+}
+
+#[test]
+fn row_21_packed_beside_a_map() {
+  let text = "a map has two packed elements. Write `map(key(packed = varint))`, \
+              `map(value(packed = varint))`, or both";
+  for words in ["map", "nullable(map)", "list(map)"] {
+    check(
+      &one(
+        &format!("tag = 1, {words}, «packed» = varint"),
+        "HashMap<u32, u64>",
+      ),
+      &[text],
+    );
+  }
+}
+
+#[test]
+fn row_22_a_map_takes_key_and_value() {
+  check(
+    &one("tag = 1, map(«list»)", "HashMap<u32, u64>"),
+    &["a map takes `key(..)` and `value(..)`"],
+  );
+}
+
+#[test]
+fn row_23_a_key_and_an_element_are_leaves() {
+  for word in ["nullable", "list", "set", "map"] {
+    check(
+      &one(&format!("tag = 1, map(key(«{word}»))"), "HashMap<u32, u64>"),
+      &["a map's key is a leaf, and is never null"],
+    );
+    check(
+      &one(&format!("tag = 1, set(«{word}»)"), "HashSet<u32>"),
+      &["a set's element is a leaf, and is never null"],
+    );
+  }
+}
+
+#[test]
+fn row_24_a_word_on_a_type_parameter() {
+  let text = "`T` is a type parameter. The type that fills it says how it is sent";
+  for ty in ["T", "T::NonNull", "<T as Nullable>::NonNull"] {
+    check(
+      &format!("struct S<T> {{ #[grost(tag = 1, «bytes»)] a: {ty} }}"),
+      &[text],
+    );
+  }
+  check("struct S<T> { #[grost(tag = 1, «list»)] a: T }", &[text]);
+  check(
+    "struct S<T> { #[grost(tag = 1, «presence»)] a: T }",
+    &[text],
+  );
+}
+
+#[test]
+fn row_25_stream_on_a_type_parameter() {
+  check(
+    "struct S<T> { #[grost(tag = 1, «stream»)] a: T }",
+    &[
+      "`T` is a type parameter. The type that fills it says how it is sent, and a list that fills \
+       it is always sent in one piece",
+    ],
+  );
+}
+
+#[test]
+fn row_26_an_element_that_is_a_type_parameter() {
+  let text = |container: &str| {
+    format!(
+      "the element is the type parameter `T`, which can be any type. If this `{container}` is a \
+       container of your own that holds something else, name it by an alias: \
+       `type Ids<T> = my::{container}<T>`"
+    )
+  };
+  for (words, ty, container) in [
+    ("«packed» = varint", "Vec<T>", "Vec"),
+    ("list(«bytes»)", "Vec<T>", "Vec"),
+    ("«wire» = fixed64", "Option<T>", "Option"),
+    ("«wire» = fixed64", "Box<T>", "Box"),
+  ] {
+    check(
+      &format!("struct S<T> {{ #[grost(tag = 1, {words})] a: {ty} }}"),
+      &[&text(container)],
+    );
+  }
+}
+
+#[test]
+fn row_27_json_without_the_flavor() {
+  check(
+    &one("tag = 1, «json»(name = \"x\")", "u32"),
+    &["this type has no json flavor. Write `flavors(groto, json)`"],
+  );
+}
+
+#[test]
+fn row_28_a_binary_word_without_a_binary_flavor() {
+  let text =
+    |word: &str| format!("`{word}` describes the binary form, and this type has no binary flavor");
+  for (words, ty, word) in [
+    ("«wire» = fixed64", "u64", "wire"),
+    ("«wire» = fixed256", "[u8; 32]", "wire"),
+    ("list(«packed» = varint)", "Vec<u64>", "packed"),
+    ("«stream»", "Vec<u64>", "stream"),
+  ] {
+    check(
+      &format!("#[grost(flavors(json))] struct S {{ #[grost({words})] a: {ty} }}"),
+      &[&text(word)],
+    );
+  }
+  check(
+    "#[grost(flavors(json), «unknown_inline» = 64)] struct S {}",
+    &[&text("unknown_inline")],
+  );
+}
+
+#[test]
+fn row_29_a_word_with_the_wrong_value() {
+  for (words, text) in [
+    ("«tag»", "`tag` takes a number: `tag = 3`"),
+    ("«skip» = 1", "`skip` takes no value"),
+    ("tag = 1, «stream»(x)", "`stream` takes no value"),
+    ("tag = 1, «bytes»(x)", "`bytes` takes no value"),
+    ("tag = 1, «wire»", "`wire` takes a word: `wire = varint`"),
+    (
+      "tag = 1, «packed»",
+      "`packed` takes a word: `packed = varint`",
+    ),
+    ("tag = 1, «as» = 5", "`as` takes a path: `as = some::path`"),
+    (
+      "tag = 1, «list» = 1",
+      "`list` takes nothing, or words in parentheses: `list(..)`",
+    ),
+    (
+      "tag = 1, «presence» = 1",
+      "`presence` takes nothing, or words in parentheses: `presence(..)`",
+    ),
+    (
+      "tag = 1, «json» = 1",
+      "`json` takes words in parentheses: `json(..)`",
+    ),
+  ] {
+    check(&one(words, "Vec<u8>"), &[text]);
+  }
+  check(
+    "#[grost(interface, «implementors» = 1)] struct S {}",
+    &["`implementors` takes types in parentheses: `implementors(User, Post)`"],
+  );
+  check(
+    "#[grost(«crate» = 1)] struct S {}",
+    &["`crate` takes a path: `crate = some::path`"],
+  );
+  check(
+    "enum E { #[grost(«number»)] A }",
+    &["`number` takes a number: `number = 1`"],
+  );
+}
+
+#[test]
+fn row_30_a_type_that_borrows() {
+  let text = "a type that borrows comes from the one that owns. Write `Event` with owned fields. \
+              grost generates `EventRef<'a>` from it, to read without a copy, and `EventEncoder`, \
+              to write from borrowed data without one";
+  check("struct Event<«'a»> { #[grost(tag = 1)] id: u64 }", &[text]);
+  check("enum Event<«'a»> { #[grost(number = 1)] A }", &[text]);
+}
+
+#[test]
+fn row_31_no_named_fields() {
+  let text = "a message has named fields. For a type around one number, see `grost::leaf!`";
+  check("struct «Point»(f64, f64);", &[text]);
+  check("struct «Unit»;", &[text]);
+  check("union «Either» { a: u32 }", &[text]);
+}
+
+#[test]
+fn row_32_empty_and_full_variants() {
+  let text = "an enum has empty variants, and a union has one message in each";
+  check(
+    "enum E { #[grost(number = 1)] A, #[grost(number = 2)] «B»(X) }",
+    &[text],
+  );
+  check(
+    "enum E { #[grost(number = 1)] A(X), #[grost(number = 2)] «B» }",
+    &[text],
+  );
+  check("enum E { #[grost(number = 1)] «A»(X, Y) }", &[text]);
+  check("enum E { #[grost(number = 1)] «A» { x: u32 } }", &[text]);
+}
+
+#[test]
+fn row_33_no_number() {
+  let text = "`Red` has no number: `number = N`";
+  check("enum E { «Red» }", &[text]);
+  check("enum E { «Red»(X) }", &[text]);
+}
+
+#[test]
+fn row_34_a_number_twice() {
+  let text = "number 1 belongs to `Red`";
+  check(
+    "enum E { #[grost(number = 1)] Red, #[grost(number = «1»)] Green }",
+    &[text],
+  );
+  check(
+    "enum E { #[grost(number = 1)] Red(X), #[grost(number = «1»)] Green(Y) }",
+    &[text],
+  );
+}
+
+#[test]
+fn row_35_an_enum_number_out_of_range() {
+  for number in ["-1", "4294967296"] {
+    check(
+      &format!("enum E {{ #[grost(number = «{number}»)] A }}"),
+      &["an enum's number runs from 0 to 4294967295"],
+    );
+  }
+}
+
+#[test]
+fn row_36_a_member_number_out_of_range() {
+  for number in ["0", "-1"] {
+    check(
+      &format!("enum E {{ #[grost(number = «{number}»)] A(X) }}"),
+      &["members are numbered from 1"],
+    );
+  }
+  check(
+    "enum E { #[grost(number = «4294967296»)] A(X) }",
+    &["a member's number runs from 1 to 4294967295"],
+  );
+}
+
+#[test]
+fn row_37_open_without_unknown() {
+  check(
+    "#[non_exhaustive] enum «E» { #[grost(number = 1)] A }",
+    &[
+      "an open enum needs a variant for the numbers it does not list: \
+       `#[grost(unknown)] Unknown(u32)`",
+    ],
+  );
+  check(
+    "#[non_exhaustive] enum «E» { #[grost(number = 1)] A(X) }",
+    &[
+      "an open union needs a variant for the numbers it does not list: \
+       `#[grost(unknown)] Unknown(u32, Bytes)`",
+    ],
+  );
+}
+
+#[test]
+fn row_38_unknown_on_a_closed_type() {
+  check(
+    "enum E { #[grost(number = 1)] A, #[grost(«unknown»)] U(u32) }",
+    &["this enum is closed. `#[non_exhaustive]` opens it"],
+  );
+  check(
+    "enum E { #[grost(number = 1)] A(X), #[grost(«unknown»)] U(u32, Bytes) }",
+    &["this union is closed. `#[non_exhaustive]` opens it"],
+  );
+}
+
+#[test]
+fn row_39_the_wrong_unknown_variant() {
+  let an_enum = "an enum has one `unknown` variant, and it holds a `u32`";
+  check(
+    "#[non_exhaustive] enum E { #[grost(unknown)] A(u32), #[grost(unknown)] «B»(u32) }",
+    &[an_enum],
+  );
+  check(
+    "#[non_exhaustive] enum E { #[grost(number = 1)] A, #[grost(unknown)] «U»(u32, u32) }",
+    &[an_enum],
+  );
+  check(
+    "#[non_exhaustive] enum E { #[grost(number = 1)] A(X), #[grost(unknown)] «U»(u32) }",
+    &["a union has one `unknown` variant, and it holds a `u32` and its bytes"],
+  );
+}
+
+#[test]
+fn row_40_a_parameter_as_a_member() {
+  let text = |name: &str| {
+    format!(
+      "a member is a message. Wrap the parameter in one: `struct Left<{name}> {{ value: {name} }}`"
+    )
+  };
+  check(
+    "enum Either<A, B> { #[grost(number = 1)] A(«A»), #[grost(number = 2)] B(«B») }",
+    &[&text("A"), &text("B")],
+  );
+  check(
+    "#[grost(interface, implementors(«T»))] struct N<T> { #[grost(tag = 1)] a: u32 }",
+    &[&text("T")],
+  );
+}
+
+#[test]
+fn row_41_an_id_out_of_range() {
+  for id in ["0", "4294967296"] {
+    check(
+      &format!("#[grost(id = «{id}»)] struct S {{}}"),
+      &["a type's id runs from 1 to 4294967295"],
+    );
+  }
+}
+
+#[test]
+fn row_42_a_word_that_the_form_does_not_take() {
+  for (src, text) in [
+    (
+      "#[grost(«id» = 1)] enum E {}",
+      "`id` belongs to a message, and an enum has none",
+    ),
+    (
+      "#[grost(«lazy»)] enum E {}",
+      "`lazy` asks for the lazy shapes of a message, and an enum has none",
+    ),
+    (
+      "#[grost(«id» = 1)] enum E { #[grost(number = 1)] A(X) }",
+      "`id` belongs to a message, and a union has none",
+    ),
+    (
+      "#[grost(interface, «id» = 1)] struct S {}",
+      "an interface has no `id`: each message that implements it has its own",
+    ),
+    (
+      "#[grost(«interface»)] enum E {}",
+      "`interface` marks a struct of common fields, and not an enum",
+    ),
+    (
+      "#[grost(«implementors»(A))] struct S {}",
+      "`implementors(..)` names the types of an interface: write `interface` beside it",
+    ),
+  ] {
+    check(src, &[text]);
+  }
+}
+
+#[test]
+fn row_43_flavors() {
+  let text = "the flavors are `groto` and `json`";
+  check("#[grost(flavors(«xml»))] struct S {}", &[text]);
+  check("#[grost(«flavors»())] struct S {}", &[text]);
+  check("#[grost(flavors(groto, «groto»))] struct S {}", &[text]);
+}
+
+#[test]
+fn row_44_no_handle_size() {
+  for (size, text) in [
+    (
+      "60",
+      "`60` is not a handle size. 56 holds 54 bytes inline, and 64 holds 62",
+    ),
+    ("16", "`16` is not a handle size. 24 holds 22 bytes inline"),
+    (
+      "9000",
+      "`9000` is not a handle size. 8192 holds 8188 bytes inline",
+    ),
+  ] {
+    check(
+      &format!("#[grost(unknown_inline = «{size}»)] struct S {{}}"),
+      &[text],
+    );
+  }
+}
+
+// From a schema alone. A position is a number that the test picks.
+
+fn word(word: &str, at: usize, value: Value<usize>) -> Entry<usize> {
+  Entry::new(Spanned::new(word.to_owned(), at), value)
+}
+
+/// The refusals of a schema's words on a field, as positions and texts.
+fn schema(front: Front, entries: &[Entry<usize>]) -> Vec<(usize, String)> {
+  let cx = FieldCx::new(
+    front,
+    0,
+    "a".to_owned(),
+    Flavors::default(),
+    TypeShape::Other,
+  );
+  match field(entries, &cx) {
+    Ok(_) => Vec::new(),
+    Err(refusals) => refusals
+      .iter()
+      .map(|refusal| (*refusal.span(), refusal.to_string()))
+      .collect(),
+  }
+}
+
+#[test]
+fn row_45_presence_off_an_input() {
+  let entries = [word("presence", 7, Value::Bare)];
+  assert_eq!(
+    schema(Front::SchemaOutput, &entries),
+    [(7, "only an input says whether a field was given".to_owned())]
+  );
+  assert!(schema(Front::SchemaInput, &entries).is_empty());
+}
+
+#[test]
+fn row_46_inline_in_a_schema() {
+  let entries = [word("inline", 7, Value::Integer(Spanned::new(60, 8)))];
+  assert_eq!(
+    schema(Front::SchemaOutput, &entries),
+    [(
+      8,
+      "`60` is not a handle size. 56 holds 54 bytes inline, and 64 holds 62".to_owned()
+    )]
+  );
+}
+
+#[test]
+fn row_47_a_rust_word_in_a_directive() {
+  for name in ["skip", "as", "bytes", "string", "tag", "json"] {
+    let entries = [word(name, 7, Value::Bare)];
+    assert_eq!(
+      schema(Front::SchemaOutput, &entries),
+      [(7, format!("unknown word `{name}`. {SCHEMA_WORDS}"))]
+    );
+  }
+}
+
+#[test]
+fn row_48_two_items_and_one_name() {
+  let cases = [
+    (
+      (ItemKind::Message, "User"),
+      (ItemKind::Message, "UserJson"),
+      "UserJsonRef",
+    ),
+    (
+      (ItemKind::Interface, "Node"),
+      (ItemKind::Message, "NodeDispatch"),
+      "NodeDispatch",
+    ),
+  ];
+  for (first, second, name) in cases {
+    let clash = name_clash([first, second]).expect("a clash");
+    assert_eq!(
+      (clash.first(), clash.second(), clash.name()),
+      (first.1, second.1, name)
+    );
+    // A program reports it at both names.
+    for at in [1, 2] {
+      let refusal: Refusal<usize> = clash.refusal(at);
+      assert_eq!(*refusal.span(), at);
+      assert_eq!(
+        refusal.to_string(),
+        format!("both would give a type the name `{name}`")
+      );
+    }
+  }
+  assert_eq!(
+    name_clash([(ItemKind::Message, "User"), (ItemKind::Enum, "Role")]),
+    None
+  );
+}
+
+// What the rows leave to be said.
+
+#[test]
+fn every_mistake_of_a_field_is_reported() {
+  check(
+    &one("tag = «0», bytes, «string»", "Vec<u8>"),
+    &[
+      "a tag runs from 1 to 536870911",
+      "a layer has one leaf word, and this one has `bytes`",
+    ],
+  );
+}
+
+#[test]
+fn words_that_are_no_words() {
+  check(&one("tag = 1, «3»", "u32"), &["expected a word"]);
+  check(&one("tag = 1,«,» bytes", "Vec<u8>"), &["expected a word"]);
+  check(
+    &one("tag = 1, bytes «1», «bogus»", "Vec<u8>"),
+    &[
+      "expected `,` after a word and its value",
+      &format!("unknown word `bogus`. {RUST_WORDS}"),
+    ],
+  );
+  check(
+    &one("tag = 1, wire «=»", "u32"),
+    &["expected a value: a number, a string, a word or a path"],
+  );
+  check(
+    "struct S { #[«grost» = \"x\"] #[grost(tag = 1)] a: u32 }",
+    &["`grost` takes words in parentheses: `#[grost(..)]`"],
+  );
+  check(
+    "struct S<#[«grost»] T> {}",
+    &["`#[grost(..)]` stands on a type, a field or a variant"],
+  );
+  check(
+    "enum E { #[grost(number = 1)] A(#[«grost»] X) }",
+    &["`#[grost(..)]` stands on a type, a field or a variant"],
+  );
+  check(
+    "#[non_exhaustive] enum E { #[grost(unknown, «number» = 1)] U(u32) }",
+    &["the `unknown` variant has no number"],
+  );
+}
+
+#[test]
+fn words_nest_no_deeper_than_a_type() {
+  let words = format!("tag = 1, {}{}", "list(".repeat(40), ")".repeat(40));
+  let error = common::parse_src(&one(&words, "u32")).expect_err("too deep");
+  assert_eq!(error.to_string(), "the words nest too deeply");
+}
