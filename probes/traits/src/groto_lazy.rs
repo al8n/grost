@@ -35,16 +35,23 @@ fn walk<RB: Chunk, T: Shape<Groto>>(
     ListAt::Stream { stretch, tag } => {
       let mut r = Reader::new(stretch.buffer());
       while let Some(key) = r.key()? {
-        let start = r.pos();
-        r.skip(key)?;
-        match if key.tag == *tag {
+        let form = if key.tag == *tag {
           list_form::<Sing<T>>(key)
         } else {
           None
-        } {
-          Some(Form::Element) => f(Some((stretch.segment(start..r.pos()), Place::Single)))?,
-          Some(Form::NullElement) => f(None)?,
-          _ => {}
+        };
+        if form == Some(Form::NullElement) {
+          r.sub()?.end()?;
+          if !<Sing<T> as Marker>::NULLABLE {
+            return Err("null element");
+          }
+          f(None)?;
+          continue;
+        }
+        let start = r.pos();
+        r.skip(key)?;
+        if form == Some(Form::Element) {
+          f(Some((stretch.segment(start..r.pos()), Place::Single)))?
         }
       }
       Ok(())

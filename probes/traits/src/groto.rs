@@ -31,8 +31,11 @@ pub struct Key {
   pub wire: WireType,
   pub ext: u32,
 }
-/// The one extension code version 1 assigns: a null.
+/// An extension code: the field is cleared. No field here can be, so its record is an unknown
+/// field.
 pub const NULL: u32 = 1;
+/// An extension code: an element of a stream that is null.
+pub const NULL_ELEMENT: u32 = 2;
 /// How a record writes its field: what the classifier says beside the field.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Form {
@@ -42,19 +45,37 @@ pub enum Form {
   NullElement,
 }
 /// The classifier's part that every list field shares. `M` is the marker of one element of a
-/// stream.
+/// stream. A null element is one under every tag: whoever reads the field takes it, or refuses it.
 pub fn list_form<M: Wire<Groto>>(key: Key) -> Option<Form> {
   match key.wire {
     WireType::Packed => Some(Form::Packed),
-    WireType::Extended if M::NULLABLE && key.ext == NULL => Some(Form::NullElement),
-    w if Some(w) == stream_wire::<M>() => Some(Form::Element),
+    WireType::Extended if key.ext == NULL_ELEMENT => Some(Form::NullElement),
+    w if Some(w) == stream_wire(M::WIRE_TYPE) => Some(Form::Element),
     _ => None,
+  }
+}
+/// The part of a field that holds one value. A container that fills the field has one packed
+/// record, and a record of one of its elements is told apart, so that it can be refused.
+pub fn value_form<T: Shape<Groto>>(key: Key) -> Option<Form> {
+  match key.wire {
+    w if Some(w) == <<T as Shape<Groto>>::Value as Wire<Groto>>::WIRE_TYPE => Some(Form::Value),
+    WireType::Extended if key.ext == NULL_ELEMENT => Some(Form::NullElement),
+    w if Some(w) == stream_wire(<T as Shape<Groto>>::STREAM_ELEMENT) => Some(Form::Element),
+    _ => None,
+  }
+}
+/// What a field that holds one value says to the form of its record.
+pub fn one_value(form: Form) -> Result<(), DecodeError> {
+  match form {
+    Form::Value | Form::Packed => Ok(()),
+    Form::Element => Err("stream element"),
+    Form::NullElement => Err("null element"),
   }
 }
 /// The wire type of one element of a stream. A container is written under `Len` there, so `Packed`
 /// is always the whole field.
-pub fn stream_wire<M: Wire<Groto>>() -> Option<WireType> {
-  M::WIRE_TYPE.map(|w| {
+pub fn stream_wire(element: Option<WireType>) -> Option<WireType> {
+  element.map(|w| {
     if w == WireType::Packed {
       WireType::Len
     } else {
@@ -228,13 +249,13 @@ pub fn put_stream<M: Wire<Groto>, E: ?Sized, L: EachRef<E> + ?Sized>(
   cx: &mut WriteCx<'_, Groto>,
 ) -> Result<(), EncodeError> {
   let Some(list) = list else { return Ok(()) };
-  let wire = stream_wire::<M>().ok_or("element-only encoding in a stream")?;
+  let wire = stream_wire(M::WIRE_TYPE).ok_or("element-only encoding in a stream")?;
   let mut empty = true;
   list.each(|e: &E| -> Result<(), EncodeError> {
     empty = false;
     if !how.present(e) {
       put_key(b, tag, WireType::Extended);
-      b.extend_from_slice(&[NULL as u8, 0]);
+      b.extend_from_slice(&[NULL_ELEMENT as u8, 0]);
       return Ok(());
     }
     put_key(b, tag, wire);
@@ -305,7 +326,7 @@ impl<L> Fill<L> {
     }
     let item = if form == Form::NullElement {
       r.sub()?.end()?;
-      null().ok_or("null in a list that has none")?
+      null().ok_or("null element")?
     } else {
       one(r, cx)?
     };

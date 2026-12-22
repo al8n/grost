@@ -65,7 +65,7 @@ impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyValue<RB, F, T> {
   }
 }
 impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyShape<F, T> for LazyValue<RB, F, T> {
-  fn validate(&self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+  fn validate(&mut self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
     self.to_eager(cx).map(|_| ())
   }
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, F>) -> Result<T::Ref<'a>, DecodeError>
@@ -100,7 +100,7 @@ impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyPartialValue<RB, F, T> {
   }
 }
 impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyPartialShape<F, T> for LazyPartialValue<RB, F, T> {
-  fn validate(&self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+  fn validate(&mut self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
     self.to_eager(cx).map(|_| ())
   }
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, F>) -> Result<T::PartialRef<'a>, DecodeError>
@@ -145,9 +145,10 @@ impl<T: Selectable<Null = Never>> Selectable for Option<T> {
   }
 }
 impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
-  type Marker = <T as Shape<F>>::Marker;
+  type Value = <T as Shape<F>>::Value;
   type Single = NullMarker<<T as Shape<F>>::Single>;
   type Element = NullMarker<<T as Shape<F>>::Element>;
+  const STREAM_ELEMENT: Option<F::WireType> = T::STREAM_ELEMENT;
   type Ref<'a>
     = Option<T::Ref<'a>>
   where
@@ -262,9 +263,10 @@ impl<T: Selectable> Selectable for Box<T> {
   }
 }
 impl<F: Flavor, T: Shape<F>> Shape<F> for Box<T> {
-  type Marker = <T as Shape<F>>::Marker;
+  type Value = <T as Shape<F>>::Value;
   type Single = <T as Shape<F>>::Single;
   type Element = <T as Shape<F>>::Element;
+  const STREAM_ELEMENT: Option<F::WireType> = T::STREAM_ELEMENT;
   type Ref<'a>
     = Box<T::Ref<'a>>
   where
@@ -411,9 +413,10 @@ impl<T: Selectable> Selectable for Vec<T> {
   }
 }
 impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
-  type Marker = ListMarker<<T as Shape<F>>::Element>;
+  type Value = ListMarker<<T as Shape<F>>::Element>;
   type Single = ListMarker<<T as Shape<F>>::Element>;
   type Element = ListMarker<<T as Shape<F>>::Element>;
+  const STREAM_ELEMENT: Option<F::WireType> = <<T as Shape<F>>::Single as Wire<F>>::WIRE_TYPE;
   type Ref<'a>
     = T::ListRef<'a>
   where
@@ -483,14 +486,19 @@ impl<T: Selectable<Selector = bool, Null = Never, Partial = T> + Ord> Selectable
   }
 }
 impl<T> Keep<bool> for BTreeSet<T> {
-  fn keep(&mut self, _: &bool) {}
+  fn keep(&mut self, _: &bool) -> Result<(), Edited> {
+    Ok(())
+  }
 }
 impl<F: Flavor, T: Shape<F> + Selectable<Selector = bool, Null = Never, Partial = T> + Ord> Shape<F>
   for BTreeSet<T>
+where
+  <T as Shape<F>>::Element: KeyMarker,
 {
-  type Marker = SetMarker<<T as Shape<F>>::Element>;
+  type Value = SetMarker<<T as Shape<F>>::Element>;
   type Single = SetMarker<<T as Shape<F>>::Element>;
   type Element = SetMarker<<T as Shape<F>>::Element>;
+  const STREAM_ELEMENT: Option<F::WireType> = <<T as Shape<F>>::Single as Wire<F>>::WIRE_TYPE;
   type Ref<'a>
     = T::ListRef<'a>
   where
@@ -567,10 +575,13 @@ impl<K: Selectable<Null = Never> + Ord, V: Selectable> Selectable for BTreeMap<K
 }
 impl<F: Flavor, K: Shape<F> + Selectable<Null = Never> + Ord, V: Shape<F>> Shape<F>
   for BTreeMap<K, V>
+where
+  <K as Shape<F>>::Element: KeyMarker,
 {
-  type Marker = MapMarker<<K as Shape<F>>::Element, <V as Shape<F>>::Element>;
+  type Value = MapMarker<<K as Shape<F>>::Element, <V as Shape<F>>::Element>;
   type Single = MapMarker<<K as Shape<F>>::Element, <V as Shape<F>>::Element>;
   type Element = MapMarker<<K as Shape<F>>::Element, <V as Shape<F>>::Element>;
+  const STREAM_ELEMENT: Option<F::WireType> = Some(F::MAP);
   type Ref<'a>
     = Vec<(K::Ref<'a>, V::Ref<'a>)>
   where

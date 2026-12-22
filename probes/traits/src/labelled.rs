@@ -16,6 +16,7 @@ pub trait Leaf<F: Flavor>: Wire<F> + Sized {
     Self: 'a;
 }
 pub struct BytesMarker;
+impl sealed::Sealed for BytesMarker {}
 impl Marker for BytesMarker {
   type Selector = bool;
 }

@@ -91,9 +91,10 @@ impl Forward<Groto, ScalarMarker<u32, Fixed32>> for u32 {}
 /// The one leaf here whose encoding differs by place: a varint behind an identifier, four bytes in
 /// a packed list.
 impl Shape<Groto> for u32 {
-  type Marker = ScalarMarker<u32, Varint>;
+  type Value = ScalarMarker<u32, Varint>;
   type Single = ScalarMarker<u32, Varint>;
   type Element = ScalarMarker<u32, Fixed32>;
+  const STREAM_ELEMENT: Option<WireType> = None;
   type Ref<'a> = u32;
   type PartialRef<'a> = u32;
   type PartialRefValue<'a> = u32;
@@ -213,9 +214,10 @@ impl IntoOwnedShape<Groto, String> for &str {
   }
 }
 impl Shape<Groto> for String {
-  type Marker = StringMarker;
+  type Value = StringMarker;
   type Single = StringMarker;
   type Element = StringMarker;
+  const STREAM_ELEMENT: Option<WireType> = None;
   type Ref<'a> = &'a str;
   type PartialRef<'a> = &'a str;
   type PartialRefValue<'a> = &'a str;
@@ -579,5 +581,7 @@ impl<E: Slot> IntoOwnedList<Groto, E> for Numbers<'_, E> {
   }
 }
 impl<E> Keep<bool> for Numbers<'_, E> {
-  fn keep(&mut self, _: &bool) {}
+  fn keep(&mut self, _: &bool) -> Result<(), Edited> {
+    Ok(())
+  }
 }

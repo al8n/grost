@@ -54,7 +54,7 @@ where
     )
     .unwrap();
   let mut narrowed = all.clone();
-  Keep::keep(&mut narrowed, &sel);
+  Keep::keep(&mut narrowed, &sel).unwrap();
   assert_eq!(narrowed, po);
   assert_eq!(PartialPage::from(p.clone()), all);
   assert_eq!(Page::try_from(all).unwrap(), p);
@@ -83,12 +83,12 @@ where
 
   // Lazy: a handle on the value, and the same results. A list gives each element as it stands: a
   // number is four bytes in `items` and a varint in `feed`.
-  let lazy = <Page<T> as Shape<Groto>>::lazy(&value[..], Place::Single, &cx).unwrap();
+  let mut lazy = <Page<T> as Shape<Groto>>::lazy(&value[..], Place::Single, &cx).unwrap();
   assert_eq!(
     lazy.maybe().unwrap().is_some(),
     <T as Encode<Groto, <T as Shape<Groto>>::Single>>::present(&p.maybe)
   );
-  LazyShape::<Groto, Page<T>>::validate(&lazy, &mut cx).unwrap();
+  LazyShape::<Groto, Page<T>>::validate(&mut lazy, &mut cx).unwrap();
   assert_eq!(
     LazyShape::<Groto, Page<T>>::to_owned_shape(&lazy, &mut cx).unwrap(),
     p

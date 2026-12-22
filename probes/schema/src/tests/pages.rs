@@ -12,7 +12,7 @@ fn numbers() -> Page<Option<u32>> {
   }
 }
 const NUMBERS: [u8; 25] = [
-  0x0b, 10, 5, 0b01, 0x2c, 1, 0, 0, 0, 0, 0, 0, 0x10, 0xac, 2, 0x18, 7, 0x20, 0xac, 2, 0x27, 1, 0,
+  0x0b, 10, 5, 0b01, 0x2c, 1, 0, 0, 0, 0, 0, 0, 0x10, 0xac, 2, 0x18, 7, 0x20, 0xac, 2, 0x27, 2, 0,
   0x20, 1,
 ];
 
@@ -30,7 +30,7 @@ fn nullable_strings() {
   assert_eq!(
     wire,
     [
-      0x0b, 5, 5, 0b01, 1, b'a', 0, 0x1a, 1, b'q', 0x22, 1, b'b', 0x27, 1, 0
+      0x0b, 5, 5, 0b01, 1, b'a', 0, 0x1a, 1, b'q', 0x22, 1, b'b', 0x27, 2, 0
     ]
   );
   let mut text = String::new();
@@ -77,7 +77,7 @@ fn nullable_numbers() {
 fn either_delivery() {
   let ctx = groto::Context::default();
   let turned = [
-    0x08, 0xac, 2, 0x0f, 1, 0, 0x10, 0xac, 2, 0x18, 7, 0x23, 14, 7, 0b101, 0x2c, 1, 0, 0, 0, 0, 0,
+    0x08, 0xac, 2, 0x0f, 2, 0, 0x10, 0xac, 2, 0x18, 7, 0x23, 14, 7, 0b101, 0x2c, 1, 0, 0, 0, 0, 0,
     0, 1, 0, 0, 0,
   ];
   let t = page_groto::decode::<Option<u32>>(&turned, &ctx).unwrap();
@@ -166,17 +166,18 @@ const STRANGE: [&[u8]; 3] = [
   &[0x4a, 1, b'u'],
 ];
 type P = ObjectMarker<Page<Option<u32>>>;
+/// The body that goes out, without its length.
+fn forwarded(f: &impl Forward<Groto, P>) -> Vec<u8> {
+  page_groto::forward(f, &groto::Context::default())
+    .unwrap()
+    .split_off(1)
+}
 
 /// One classifier says what is unknown, when decoding and when forwarding.
 #[test]
 fn forwarding() {
   let ctx = groto::Context::default();
   let src = [&NUMBERS[..], &STRANGE.concat()[..]].concat();
-  fn forwarded(f: &impl Forward<Groto, P>) -> Vec<u8> {
-    page_groto::forward(f, &groto::Context::default())
-      .unwrap()
-      .split_off(1)
-  }
   let mut r = page_groto::decode::<Option<u32>>(&src, &ctx).unwrap();
   assert_eq!(forwarded(&r), src);
   assert_eq!(r.unknown_fields(), STRANGE);
@@ -202,7 +203,7 @@ fn records_between_two_elements() {
   let mixed = [
     &[0x20, 0xac, 2][..],
     STRANGE[0],
-    &[0x27, 1, 0],
+    &[0x27, 2, 0],
     &[0x18, 7],
     STRANGE[2],
     &[0x20, 1],
@@ -217,17 +218,92 @@ fn records_between_two_elements() {
   assert_eq!(r.unknown_fields(), [STRANGE[0], STRANGE[2]]);
 }
 
-/// A null under a list whose elements are never null is no element: it is an unknown field.
+/// A null element is one under every tag that the message knows, so a list that has no nulls
+/// refuses it. The code of a cleared field is another one, and here it is an unknown field.
 #[test]
 fn a_null_element_of_a_list_without_nulls() {
   let ctx = groto::Context::default();
-  let plain = [0x0b, 1, 0, 0x0f, 1, 0, 0x10, 1, 0x18, 7, 0x23, 1, 0];
+  let with = |code: u8| [0x0f, code, 0, 0x0b, 1, 0, 0x10, 1, 0x18, 7, 0x23, 1, 0];
   assert_eq!(
-    page_groto::decode::<u32>(&plain, &ctx)
-      .unwrap()
-      .unknown_fields(),
-    [&[0x0fu8, 1, 0][..]]
+    page_groto::decode::<u32>(&with(2), &ctx).err(),
+    Some("null element")
   );
+  let r = with(1);
+  let r = page_groto::decode::<u32>(&r, &ctx).unwrap();
+  assert_eq!(r.unknown_fields(), [&[0x0fu8, 1, 0][..]]);
+}
+
+/// A list that fills a type parameter comes in one piece. Were its elements skipped, the `Option`
+/// would hold a null, and nobody would know.
+#[test]
+fn a_stream_where_a_list_fills_a_parameter() {
+  let strings = [0x0b, 1, 0, 0x12, 1, b'a', 0x1b, 1, 0, 0x23, 1, 0];
+  refuse_a_stream::<Vec<String>>(&strings);
+  refuse_a_stream::<Option<Vec<String>>>(&strings);
+  refuse_a_stream::<Box<Vec<String>>>(&strings);
+  refuse_a_stream::<BTreeSet<u32>>(&[0x0b, 1, 0, 0x10, 1, 0x1b, 1, 0, 0x23, 1, 0]);
+  refuse_a_stream::<BTreeMap<String, u32>>(&[
+    0x0b, 1, 0, 0x12, 5, 0x0a, 1, b'a', 0x10, 1, 0x1b, 1, 0, 0x23, 1, 0,
+  ]);
+}
+/// Every decoder refuses it, and a lazy shape does when `maybe` is asked for.
+fn refuse_a_stream<T: Param<Scope, Groto>>(body: &[u8]) {
+  type G<T> = ObjectMarker<Page<T>>;
+  const WHY: Option<&str> = Some("stream element");
+  let ctx = groto::Context::default();
+  let mut cx = DecodeCx::<Groto> {
+    ctx: &ctx,
+    budget: 1 << 20,
+  };
+  let all = PageSelector::<<T as Selectable>::Selector>::ALL;
+  let value = [&[body.len() as u8][..], body].concat();
+  let owned = <Page<T> as Decode<'_, Groto, G<T>>>::decode(&mut Groto::reader(&value), &mut cx);
+  assert_eq!(owned.err(), WHY);
+  let owned = <PartialPage<T> as PartialDecode<'_, Groto, G<T>>>::partial_decode(
+    &mut Groto::reader(&value),
+    &all,
+    &mut cx,
+  );
+  assert_eq!(owned.err(), WHY);
+  assert_eq!(page_groto::decode::<T>(body, &ctx).err(), WHY);
+  assert_eq!(page_groto::partial_decode::<T>(body, &all, &ctx).err(), WHY);
+  let lazy = <Page<T> as Shape<Groto>>::lazy(&value[..], Place::Single, &cx).unwrap();
+  assert_eq!(lazy.maybe().err(), WHY);
+  let lazy = <Page<T> as Shape<Groto>>::lazy_partial(&value[..], Place::Single, all, &cx).unwrap();
+  assert_eq!(lazy.maybe().err(), WHY);
+}
+
+/// The same four lists, all packed and all empty.
+#[test]
+fn the_same_packed() {
+  let p = Page::<Vec<String>> {
+    items: vec![],
+    maybe: vec![],
+    first: vec![],
+    feed: vec![],
+  };
+  assert_eq!(
+    every_shape(p, sel(true, true, true, true)),
+    [0x0b, 1, 0, 0x13, 1, 0, 0x1b, 1, 0, 0x23, 1, 0]
+  );
+}
+
+/// An edited message refuses to be narrowed, and stays as it was. Narrowed first, it still forwards
+/// what it let go.
+#[test]
+fn an_edited_message_is_not_narrowed() {
+  let ctx = groto::Context::default();
+  let read = || page_groto::partial_decode::<Option<u32>>(&NUMBERS, &PageSelector::ALL, &ctx);
+  let fewer = sel(true, false, false, false);
+  let mut pr = read().unwrap();
+  pr.set_maybe(Some(9));
+  let before = pr.body(None, &ctx).unwrap();
+  assert_eq!(Keep::keep(&mut pr, &fewer), Err(Edited));
+  assert_eq!(pr.body(None, &ctx).unwrap(), before);
+  let mut pr = read().unwrap();
+  assert_eq!(Keep::keep(&mut pr, &fewer), Ok(()));
+  assert_eq!(pr.body(None, &ctx).unwrap(), NUMBERS[..12]);
+  assert_eq!(forwarded(&pr), NUMBERS);
 }
 
 /// `ProtobufMerge`: every record of a list adds, in the view and in a container.
@@ -306,7 +382,7 @@ fn refusals() {
     (&[0x0b, 1, 0, 0x0b, 1, 0][..], "a second packed record"),
     (&[0x0b, 1, 0, 0x08, 1][..], "a mix of packed and stream"),
     (&[0x08, 1, 0x0b, 1, 0][..], "a mix of packed and stream"),
-    (&[0x0f, 1, 1, 0][..], "bytes after the value"),
+    (&[0x0f, 2, 1, 0][..], "bytes after the value"),
   ];
   for (bad, why) in refused {
     let body = [bad, &[0x18, 7, 0x23, 1, 0]].concat();

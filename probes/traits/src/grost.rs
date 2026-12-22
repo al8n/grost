@@ -126,10 +126,16 @@ impl Selector for bool {
   }
 }
 
-pub trait Marker {
+pub(crate) mod sealed {
+  pub trait Sealed {}
+}
+/// A schema type. It is sealed: a user names markers and never writes one.
+pub trait Marker: sealed::Sealed {
   type Selector: Selector;
   const NULLABLE: bool = false;
 }
+/// What a map's key and a set's element may be: every leaf but a float.
+pub trait KeyMarker: Marker {}
 pub trait Wire<F: Flavor>: Marker {
   /// `None` for an encoding that lives only inside a packed container.
   const WIRE_TYPE: Option<F::WireType>;
@@ -145,6 +151,14 @@ pub struct NullMarker<M>(PhantomData<M>);
 pub struct ListMarker<M>(PhantomData<M>);
 pub struct SetMarker<M>(PhantomData<M>);
 pub struct MapMarker<K, V>(PhantomData<(K, V)>);
+
+impl<S, W> sealed::Sealed for ScalarMarker<S, W> {}
+impl sealed::Sealed for StringMarker {}
+impl<T> sealed::Sealed for ObjectMarker<T> {}
+impl<M> sealed::Sealed for NullMarker<M> {}
+impl<M> sealed::Sealed for ListMarker<M> {}
+impl<M> sealed::Sealed for SetMarker<M> {}
+impl<K, V> sealed::Sealed for MapMarker<K, V> {}
 
 impl<S, W> Marker for ScalarMarker<S, W> {
   type Selector = bool;
@@ -497,40 +511,40 @@ impl<R> EachRef<R> for Vec<R> {
   }
 }
 
+/// A borrowed message that was changed after it was decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Edited;
 /// Keeps only what `sel` selects. The caller has dropped a field whose sub-selection is empty.
 pub trait Keep<S> {
-  fn keep(&mut self, sel: &S);
+  fn keep(&mut self, sel: &S) -> Result<(), Edited>;
 }
 impl<S, R: Keep<S>> Keep<S> for Option<R> {
-  fn keep(&mut self, sel: &S) {
-    if let Some(r) = self {
-      r.keep(sel)
+  fn keep(&mut self, sel: &S) -> Result<(), Edited> {
+    match self {
+      Some(r) => r.keep(sel),
+      None => Ok(()),
     }
   }
 }
 impl<S, R: Keep<S>> Keep<S> for Box<R> {
-  fn keep(&mut self, sel: &S) {
+  fn keep(&mut self, sel: &S) -> Result<(), Edited> {
     (**self).keep(sel)
   }
 }
 impl<S, R: Keep<S>> Keep<S> for Vec<R> {
-  fn keep(&mut self, sel: &S) {
-    for r in self {
-      Keep::keep(r, sel)
-    }
+  fn keep(&mut self, sel: &S) -> Result<(), Edited> {
+    self.iter_mut().try_for_each(|r| Keep::keep(r, sel))
   }
 }
 /// An entry keeps its key whole.
 impl<S, K, V: Keep<S>> Keep<S> for (K, V) {
-  fn keep(&mut self, sel: &S) {
+  fn keep(&mut self, sel: &S) -> Result<(), Edited> {
     self.1.keep(sel)
   }
 }
 impl<S, K, V: Keep<S>> Keep<S> for BTreeMap<K, V> {
-  fn keep(&mut self, sel: &S) {
-    for v in self.values_mut() {
-      Keep::keep(v, sel)
-    }
+  fn keep(&mut self, sel: &S) -> Result<(), Edited> {
+    self.values_mut().try_for_each(|v| Keep::keep(v, sel))
   }
 }
 
@@ -627,7 +641,7 @@ pub enum Place {
   Element,
 }
 pub trait LazyShape<F: Flavor, T: Shape<F>> {
-  fn validate(&self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
+  fn validate(&mut self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, F>) -> Result<T::Ref<'a>, DecodeError>
   where
     T: 'a;
@@ -635,7 +649,7 @@ pub trait LazyShape<F: Flavor, T: Shape<F>> {
 }
 /// The same through the selector the handle carries.
 pub trait LazyPartialShape<F: Flavor, T: Shape<F>> {
-  fn validate(&self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
+  fn validate(&mut self, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, F>) -> Result<T::PartialRef<'a>, DecodeError>
   where
     T: 'a;
@@ -651,17 +665,21 @@ pub trait Shape<F: Flavor>:
   Selectable<
     Partial: PartialCodec<F, <Self as Shape<F>>::Element>
                + PartialCodec<F, <Self as Shape<F>>::Single>,
-    PartialValue: PartialCodec<F, <Self as Shape<F>>::Marker>,
+    PartialValue: PartialCodec<F, <Self as Shape<F>>::Value>,
   > + Codec<F, <Self as Shape<F>>::Element>
   + Codec<F, <Self as Shape<F>>::Single>
 {
   /// The schema type without its null.
-  type Marker: Wire<F, Selector = <Self as Selectable>::Selector>;
-  /// Behind an identifier of its own: at a field, or as one element of a stream. `Marker`, or
-  /// `NullMarker<Marker>` for `Option<T>`: its `present()` says whether there is a record at all.
+  type Value: Wire<F, Selector = <Self as Selectable>::Selector>;
+  /// Behind an identifier of its own: at a field, or as one element of a stream. `Value`, or
+  /// `NullMarker<Value>` for `Option<T>`: its `present()` says whether there is a record at all.
   type Single: Wire<F, Selector = <Self as Selectable>::Selector>;
   /// Inside a packed container: the packed encoding, and `NullMarker<..>` for `Option<T>`.
   type Element: Wire<F, Selector = <Self as Selectable>::Selector>;
+  /// `Some` for a container alone: the wire type of its elements behind an identifier of their own.
+  /// Where `Self` fills a type parameter, a reader refuses a record of this type. There is no
+  /// default, because a container that forgot this constant would lose such a list in silence.
+  const STREAM_ELEMENT: Option<F::WireType>;
 
   type Ref<'a>: Borrowed<F, Self::Element, Self> + Borrowed<F, Self::Single, Self>
   where
@@ -671,7 +689,7 @@ pub trait Shape<F: Flavor>:
     + Keep<<Self as Selectable>::Selector>
   where
     Self: 'a;
-  type PartialRefValue<'a>: Borrowed<F, Self::Marker, <Self as Selectable>::PartialValue>
+  type PartialRefValue<'a>: Borrowed<F, Self::Value, <Self as Selectable>::PartialValue>
     + Keep<<Self as Selectable>::Selector>
   where
     Self: 'a;
@@ -721,7 +739,7 @@ pub trait Shape<F: Flavor>:
   ) -> Result<Self::Ref<'a>, DecodeError>
   where
     Self: 'a;
-  /// One value of `Marker`, for a field; of `Single`, for a stream; of `Element`.
+  /// One value of `Value`, for a field; of `Single`, for a stream; of `Element`.
   fn decode_partial_ref<'a>(
     r: &mut F::Reader<'a>,
     sel: &<Self as Selectable>::Selector,
@@ -782,13 +800,13 @@ where
     >,
 {
 }
-/// The same under one flavor. `T!` has no null, so its `Single` is its `Marker`.
+/// The same under one flavor. `T!` has no null, so its `Single` is its `Value`.
 pub trait Param<S, F: Flavor>:
   Arg<S>
   + Shape<F>
   + Nullness<
     S,
-    NonNull: Shape<F, Marker = <Self as Shape<F>>::Marker, Single = <Self as Shape<F>>::Marker>,
+    NonNull: Shape<F, Value = <Self as Shape<F>>::Value, Single = <Self as Shape<F>>::Value>,
   >
 {
 }
@@ -797,6 +815,6 @@ where
   F: Flavor,
   T: Arg<S> + Shape<F> + Nullness<S>,
   <T as Nullness<S>>::NonNull:
-    Shape<F, Marker = <T as Shape<F>>::Marker, Single = <T as Shape<F>>::Marker>,
+    Shape<F, Value = <T as Shape<F>>::Value, Single = <T as Shape<F>>::Value>,
 {
 }

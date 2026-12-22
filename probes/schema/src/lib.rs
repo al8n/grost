@@ -23,6 +23,9 @@ impl Nullness<Scope> for String {
 impl Nullness<Scope> for Box<u32> {
   type NonNull = Self;
 }
+impl Nullness<Scope> for Box<Vec<String>> {
+  type NonNull = Self;
+}
 impl<A> Nullness<Scope> for Vec<A> {
   type NonNull = Self;
 }

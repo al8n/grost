@@ -4,7 +4,7 @@ use crate::{NonNull, Scope, page::*};
 use text::*;
 use traits::{grost::*, lazy_values, vec_lists};
 
-type Mark<T> = <T as Shape<Json>>::Marker;
+type Val<T> = <T as Shape<Json>>::Value;
 type Sing<T> = <T as Shape<Json>>::Single;
 type Items<T> = ListMarker<<T as Shape<Json>>::Element>;
 type Obj<T> = ObjectMarker<Page<T>>;
@@ -49,12 +49,12 @@ where
   VM: Wire<Json, Selector = <T as Selectable>::Selector>,
   I: PartialEncode<Json, Items<T>>,
   V: PartialEncode<Json, VM>,
-  N: PartialEncode<Json, Mark<T>>,
+  N: PartialEncode<Json, Val<T>>,
 {
   out.push('{');
   member::<Items<T>, I>("items", p.items, sel.map(|s| &s.items), out, cx)?;
   member::<VM, V>("maybe", p.maybe, sel.map(|s| &s.maybe), out, cx)?;
-  member::<Mark<T>, N>("first", p.first, sel.map(|s| &s.first), out, cx)?;
+  member::<Val<T>, N>("first", p.first, sel.map(|s| &s.first), out, cx)?;
   member::<Items<T>, I>("feed", p.feed, sel.map(|s| &s.feed), out, cx)?;
   out.push('}');
   Ok(())
@@ -75,11 +75,11 @@ macro_rules! shape_encode { ([$($g:tt)*] $ty:ty, $vm:ty, |$s:ident| $parts:expr)
 } }
 shape_encode!([T: Param<Scope, Json>] Page<T>, Sing<T>,
   |s| Parts { items: Some(&s.items), maybe: Some(&s.maybe), first: Some(&s.first), feed: Some(&s.feed) });
-shape_encode!([T: Param<Scope, Json>] PartialPage<T>, Mark<T>,
+shape_encode!([T: Param<Scope, Json>] PartialPage<T>, Val<T>,
   |s| Parts { items: s.items.as_ref(), maybe: s.maybe.as_ref(), first: s.first.as_ref(), feed: s.feed.as_ref() });
 shape_encode!(['a, T: Param<Scope, Json> + 'a] PageJsonRef<'a, T>, Sing<T>,
   |s| Parts { items: Some(&s.items), maybe: Some(&s.maybe), first: Some(&s.first), feed: Some(&s.feed) });
-shape_encode!(['a, T: Param<Scope, Json> + 'a] PartialPageJsonRef<'a, T>, Mark<T>,
+shape_encode!(['a, T: Param<Scope, Json> + 'a] PartialPageJsonRef<'a, T>, Val<T>,
   |s| Parts { items: s.items.as_ref(), maybe: s.maybe.as_ref(), first: s.first.as_ref(), feed: s.feed.as_ref() });
 
 pub struct PageJsonRef<'a, T: Param<Scope, Json> + 'a> {
@@ -123,7 +123,7 @@ impl<'de, T: Param<Scope, Json>> Decode<'de, Json, Obj<T>> for Page<T> {
       match name {
         "items" => items = Some(<Vec<T> as Decode<'de, Json, Items<T>>>::decode(r, cx)?),
         "maybe" => maybe = Some(<T as Decode<'de, Json, Sing<T>>>::decode(r, cx)?),
-        "first" => first = Some(<NonNull<T> as Decode<'de, Json, Mark<T>>>::decode(r, cx)?),
+        "first" => first = Some(<NonNull<T> as Decode<'de, Json, Val<T>>>::decode(r, cx)?),
         "feed" => feed = Some(<Vec<T> as Decode<'de, Json, Items<T>>>::decode(r, cx)?),
         _ => return Err("unknown member"),
       }
@@ -165,14 +165,14 @@ impl<'de, T: Param<Scope, Json>> PartialDecode<'de, Json, Obj<T>> for PartialPag
           p.maybe = Some(<<T as Selectable>::PartialValue as PartialDecode<
             'de,
             Json,
-            Mark<T>,
+            Val<T>,
           >>::partial_decode(r, &sel.maybe, cx)?)
         }
         "first" => {
           p.first = Some(<<T as Selectable>::PartialValue as PartialDecode<
             'de,
             Json,
-            Mark<T>,
+            Val<T>,
           >>::partial_decode(r, &sel.first, cx)?)
         }
         "feed" => {
@@ -186,7 +186,8 @@ impl<'de, T: Param<Scope, Json>> PartialDecode<'de, Json, Obj<T>> for PartialPag
       }
       Ok(())
     })?;
-    <Self as Keep<Sel<T>>>::keep(&mut p, sel); // there is no `skip_value` here, so it reads all and then lets go
+    // There is no `skip_value` here, so it reads all and then lets go.
+    <Self as Keep<Sel<T>>>::keep(&mut p, sel).map_err(|Edited| "edited")?;
     Ok(p)
   }
 }
@@ -244,7 +245,7 @@ fn read_partial_ref<'a, T: Param<Scope, Json> + 'a>(
     }
     Ok(())
   })?;
-  <PartialPageJsonRef<'a, T> as Keep<Sel<T>>>::keep(&mut p, sel);
+  <PartialPageJsonRef<'a, T> as Keep<Sel<T>>>::keep(&mut p, sel).map_err(|Edited| "edited")?;
   Ok(p)
 }
 impl<'a, T: Param<Scope, Json> + 'a> Forward<Json, Obj<T>> for PageJsonRef<'a, T> {}
@@ -305,17 +306,18 @@ impl<'a, T: Param<Scope, Json> + 'a> IntoOwnedShape<Json, PartialPage<T>>
   }
 }
 impl<'a, T: Param<Scope, Json> + 'a> Keep<Sel<T>> for PartialPageJsonRef<'a, T> {
-  fn keep(&mut self, sel: &Sel<T>) {
-    keep_field(&mut self.items, &sel.items);
-    keep_field(&mut self.maybe, &sel.maybe);
-    keep_field(&mut self.first, &sel.first);
-    keep_field(&mut self.feed, &sel.feed);
+  fn keep(&mut self, sel: &Sel<T>) -> Result<(), Edited> {
+    keep_field(&mut self.items, &sel.items)?;
+    keep_field(&mut self.maybe, &sel.maybe)?;
+    keep_field(&mut self.first, &sel.first)?;
+    keep_field(&mut self.feed, &sel.feed)
   }
 }
 impl<T: Param<Scope, Json>> Shape<Json> for Page<T> {
-  type Marker = Obj<T>;
+  type Value = Obj<T>;
   type Single = Obj<T>;
   type Element = Obj<T>;
+  const STREAM_ELEMENT: Option<()> = None;
   type Ref<'a>
     = PageJsonRef<'a, T>
   where

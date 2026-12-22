@@ -3,7 +3,7 @@ use crate::{NonNull, Scope, page::*};
 use core::marker::PhantomData;
 use traits::{grost::*, groto::*, groto_lazy::*, vec_lists};
 
-type Mark<T> = <T as Shape<Groto>>::Marker;
+type Val<T> = <T as Shape<Groto>>::Value;
 type Sing<T> = <T as Shape<Groto>>::Single;
 type Elem<T> = <T as Shape<Groto>>::Element;
 type Items<T> = ListMarker<Elem<T>>;
@@ -14,9 +14,7 @@ type Sel<T> = PageSelector<<T as Selectable>::Selector>;
 /// generic message matches the tag and then compares the wire type, because a pattern cannot hold a
 /// constant that depends on `T`.
 fn field_of<T: Shape<Groto>>(key: Key) -> Option<(PageIndex, Form)> {
-  let value = |f: PageIndex| {
-    (Some(key.wire) == <Mark<T> as Wire<Groto>>::WIRE_TYPE).then_some((f, Form::Value))
-  };
+  let value = |f: PageIndex| value_form::<T>(key).map(|form| (f, form));
   let list = |f: PageIndex| list_form::<Sing<T>>(key).map(|form| (f, form));
   match key.tag {
     1 => list(PageIndex::Items),
@@ -35,8 +33,8 @@ struct Parts<'f, I, V, N> {
   feed: Option<&'f I>,
 }
 /// The one encode. `maybe` is written under `VM`: `Single` in a full shape, where it can be a null,
-/// and `Marker` in a partial one. `E` is what the two lists hold, and `feed` writes it one record
-/// at a time.
+/// and `Value` in a partial one. `E` is what the two lists hold, and `feed` writes it one record at
+/// a time.
 fn encode_fields<T, VM, E, I, V, N>(
   p: Parts<'_, I, V, N>,
   sel: Option<&Sel<T>>,
@@ -49,12 +47,12 @@ where
   E: PartialEncode<Groto, Sing<T>>,
   I: PartialEncode<Groto, Items<T>> + EachRef<E>,
   V: PartialEncode<Groto, VM>,
-  N: PartialEncode<Groto, Mark<T>>,
+  N: PartialEncode<Groto, Val<T>>,
 {
   let Some(s) = sel else {
     put_field::<Items<T>, I>(b, 1, p.items, &Whole, cx)?;
     put_field::<VM, V>(b, 2, p.maybe, &Whole, cx)?;
-    put_field::<Mark<T>, N>(b, 3, p.first, &Whole, cx)?;
+    put_field::<Val<T>, N>(b, 3, p.first, &Whole, cx)?;
     return put_stream::<Sing<T>, E, I>(b, 4, p.feed, &Whole, cx);
   };
   put_field::<Items<T>, I>(
@@ -71,7 +69,7 @@ where
     &Select(&s.maybe),
     cx,
   )?;
-  put_field::<Mark<T>, N>(
+  put_field::<Val<T>, N>(
     b,
     3,
     p.first.filter(|_| !s.first.is_none()),
@@ -97,11 +95,11 @@ where
   E: Forward<Groto, Sing<T>>,
   I: Forward<Groto, Items<T>> + EachRef<E>,
   V: Forward<Groto, VM>,
-  N: Forward<Groto, Mark<T>>,
+  N: Forward<Groto, Val<T>>,
 {
   put_field::<Items<T>, I>(b, 1, p.items, &Forwarded, cx)?;
   put_field::<VM, V>(b, 2, p.maybe, &Forwarded, cx)?;
-  put_field::<Mark<T>, N>(b, 3, p.first, &Forwarded, cx)?;
+  put_field::<Val<T>, N>(b, 3, p.first, &Forwarded, cx)?;
   put_stream::<Sing<T>, E, I>(b, 4, p.feed, &Forwarded, cx)
 }
 fn put_body(out: &mut Out<'_>, body: &[u8]) {
@@ -130,10 +128,10 @@ macro_rules! shape_encode { ([$($g:tt)*] $ty:ty, $vm:ty, $e:ty, |$s:ident| $part
 } }
 shape_encode!([T: Param<Scope, Groto>] Page<T>, Sing<T>, T,
   |s| Parts { items: Some(&s.items), maybe: Some(&s.maybe), first: Some(&s.first), feed: Some(&s.feed) });
-shape_encode!([T: Param<Scope, Groto>] PartialPage<T>, Mark<T>, <T as Selectable>::Partial,
+shape_encode!([T: Param<Scope, Groto>] PartialPage<T>, Val<T>, <T as Selectable>::Partial,
   |s| Parts { items: s.items.as_ref(), maybe: s.maybe.as_ref(), first: s.first.as_ref(), feed: s.feed.as_ref() });
 shape_encode!(['a, T: Param<Scope, Groto> + 'a] PageRef<'a, T>, Sing<T>, <T as Shape<Groto>>::Ref<'a>, |s| s.parts());
-shape_encode!(['a, T: Param<Scope, Groto> + 'a] PartialPageRef<'a, T>, Mark<T>, <T as Shape<Groto>>::PartialRef<'a>, |s| s.parts());
+shape_encode!(['a, T: Param<Scope, Groto> + 'a] PartialPageRef<'a, T>, Val<T>, <T as Shape<Groto>>::PartialRef<'a>, |s| s.parts());
 
 // --- the owned decoders
 impl<'de, T: Param<Scope, Groto>> Decode<'de, Groto, Obj<T>> for Page<T> {
@@ -145,11 +143,13 @@ impl<'de, T: Param<Scope, Groto>> Decode<'de, Groto, Obj<T>> for Page<T> {
       let start = b.pos();
       let Some(key) = b.key()? else { break };
       match field_of::<T>(key) {
-        Some((PageIndex::Maybe, _)) => {
+        Some((PageIndex::Maybe, form)) => {
+          one_value(form)?;
           maybe = Some(<T as Decode<'de, Groto, Sing<T>>>::decode(&mut b, cx)?)
         }
-        Some((PageIndex::First, _)) => {
-          first = Some(<NonNull<T> as Decode<'de, Groto, Mark<T>>>::decode(
+        Some((PageIndex::First, form)) => {
+          one_value(form)?;
+          first = Some(<NonNull<T> as Decode<'de, Groto, Val<T>>>::decode(
             &mut b, cx,
           )?)
         }
@@ -200,16 +200,18 @@ impl<'de, T: Param<Scope, Groto>> PartialDecode<'de, Groto, Obj<T>> for PartialP
       let start = b.pos();
       let Some(key) = b.key()? else { break };
       match field_of::<T>(key).filter(|(f, _)| sel.contains(*f)) {
-        Some((PageIndex::Maybe, _)) => {
+        Some((PageIndex::Maybe, form)) => {
+          one_value(form)?;
           maybe = Some(
-            <PartValue<T> as PartialDecode<'de, Groto, Mark<T>>>::partial_decode(
+            <PartValue<T> as PartialDecode<'de, Groto, Val<T>>>::partial_decode(
               &mut b, &sel.maybe, cx,
             )?,
           )
         }
-        Some((PageIndex::First, _)) => {
+        Some((PageIndex::First, form)) => {
+          one_value(form)?;
           first = Some(
-            <PartValue<T> as PartialDecode<'de, Groto, Mark<T>>>::partial_decode(
+            <PartValue<T> as PartialDecode<'de, Groto, Val<T>>>::partial_decode(
               &mut b, &sel.first, cx,
             )?,
           )
@@ -386,9 +388,16 @@ fn check_unselected<T: Param<Scope, Groto>>(
   while let Some(key) = r.key()? {
     match field_of::<T>(key).filter(|(f, _)| held & bit(*f) == 0) {
       None => r.skip(key)?,
-      Some((_, Form::NullElement)) => r.sub()?.end()?,
+      Some((PageIndex::Maybe | PageIndex::First, form)) => {
+        one_value(form)?;
+        <T as Shape<Groto>>::decode_ref(&mut r, &mut cx)?;
+      }
       Some((_, Form::Packed)) => {
         <Vec<T> as Shape<Groto>>::decode_ref(&mut r, &mut cx)?;
+      }
+      Some((_, Form::NullElement)) => {
+        r.sub()?.end()?;
+        <T as Shape<Groto>>::absent_ref().ok_or("null element")?;
       }
       Some((_, Form::Value | Form::Element)) => {
         <T as Shape<Groto>>::decode_ref(&mut r, &mut cx)?;
@@ -430,7 +439,7 @@ impl<'a, T: Param<Scope, Groto> + 'a> Forward<Groto, Obj<T>> for PartialPageRef<
       <<T as Shape<Groto>>::PartialListRef<'a> as Forward<Groto, Items<T>>>::check(v, ctx)?
     }
     for v in [&self.maybe, &self.first].into_iter().flatten() {
-      <<T as Shape<Groto>>::PartialRefValue<'a> as Forward<Groto, Mark<T>>>::check(v, ctx)?
+      <<T as Shape<Groto>>::PartialRefValue<'a> as Forward<Groto, Val<T>>>::check(v, ctx)?
     }
     Ok(())
   }
@@ -449,7 +458,7 @@ impl<'a, T: Param<Scope, Groto> + 'a> Forward<Groto, Obj<T>> for PartialPageRef<
       return Ok(());
     }
     let mut b = Vec::new();
-    forward_fields::<T, Mark<T>, <T as Shape<Groto>>::PartialRef<'a>, _, _, _>(
+    forward_fields::<T, Val<T>, <T as Shape<Groto>>::PartialRef<'a>, _, _, _>(
       self.parts(),
       &mut b,
       cx,
@@ -504,17 +513,23 @@ impl<'a, T: Param<Scope, Groto> + 'a> IntoOwnedShape<Groto, PartialPage<T>>
   }
 }
 impl<'a, T: Param<Scope, Groto> + 'a> Keep<Sel<T>> for PartialPageRef<'a, T> {
-  fn keep(&mut self, sel: &Sel<T>) {
-    keep_field(&mut self.items, &sel.items);
-    keep_field(&mut self.maybe, &sel.maybe);
-    keep_field(&mut self.first, &sel.first);
-    keep_field(&mut self.feed, &sel.feed);
+  /// One bit cannot say which fields were edited, and the source still has their old values. So an
+  /// edited message refuses before anything changes.
+  fn keep(&mut self, sel: &Sel<T>) -> Result<(), Edited> {
+    if self.meta.dirty {
+      return Err(Edited);
+    }
+    keep_field(&mut self.items, &sel.items)?;
+    keep_field(&mut self.maybe, &sel.maybe)?;
+    keep_field(&mut self.first, &sel.first)?;
+    keep_field(&mut self.feed, &sel.feed)?;
     let kept = FIELDS
       .into_iter()
       .filter(|f| sel.contains(*f))
       .fold(0, |b, f| b | bit(f));
     self.meta.unselected |= self.held & !kept != 0; // the source still holds what the shape let go
     self.held &= kept;
+    Ok(())
   }
 }
 
@@ -532,7 +547,8 @@ struct At {
 enum Found {
   Value,
   Packed,
-  Stream,
+  /// Elements behind identifiers of their own, and the form of the first.
+  Stream(Form),
   Twice,
 }
 type Places = [Option<At>; 4];
@@ -553,15 +569,15 @@ fn places<T: Shape<Groto>>(body: &[u8]) -> Result<Places, DecodeError> {
     let (found, start) = match (*place, form) {
       (None, Form::Value) => (Found::Value, value),
       (None, Form::Packed) => (Found::Packed, value),
-      (None, Form::Element | Form::NullElement) => (Found::Stream, record),
+      (None, Form::Element | Form::NullElement) => (Found::Stream(form), record),
       (
         Some(At {
-          found: Found::Stream,
+          found: Found::Stream(first),
           start,
           ..
         }),
         Form::Element | Form::NullElement,
-      ) => (Found::Stream, start),
+      ) => (Found::Stream(first), start),
       (Some(_), _) => (Found::Twice, record),
     };
     *place = Some(At {
@@ -572,14 +588,14 @@ fn places<T: Shape<Groto>>(body: &[u8]) -> Result<Places, DecodeError> {
   }
 }
 fn value_at<RB: Chunk>(body: &RB, at: Option<At>) -> Result<Option<RB>, DecodeError> {
-  match at {
-    None => Ok(None),
-    Some(At {
-      found: Found::Value,
-      start,
-      end,
-    }) => Ok(Some(body.segment(start..end))),
-    Some(_) => Err("duplicate field"),
+  let Some(At { found, start, end }) = at else {
+    return Ok(None);
+  };
+  match found {
+    Found::Value => Ok(Some(body.segment(start..end))),
+    // A field that holds one value takes no element.
+    Found::Stream(first) => Err(one_value(first).err().unwrap_or("duplicate field")),
+    Found::Packed | Found::Twice => Err("duplicate field"),
   }
 }
 fn list_at<RB: Chunk>(
@@ -593,7 +609,7 @@ fn list_at<RB: Chunk>(
   let bytes = body.segment(start..end);
   match found {
     Found::Packed => Ok(Some(ListAt::Packed(bytes))),
-    Found::Stream => Ok(Some(ListAt::Stream {
+    Found::Stream(_) => Ok(Some(ListAt::Stream {
       stretch: bytes,
       tag,
     })),
@@ -698,7 +714,7 @@ impl<RB: Chunk, T: Param<Scope, Groto>> LazyPartialPageRef<RB, T> {
   }
 }
 impl<RB: Chunk, T: Param<Scope, Groto>> LazyShape<Groto, Page<T>> for LazyPageRef<RB, T> {
-  fn validate(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
+  fn validate(&mut self, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
     read_ref::<T>(Reader::new(self.body.buffer()), cx).map(|_| ())
   }
   fn to_eager<'a>(&'a self, cx: &mut DecodeCx<'_, Groto>) -> Result<PageRef<'a, T>, DecodeError>
@@ -715,7 +731,7 @@ impl<RB: Chunk, T: Param<Scope, Groto>> LazyShape<Groto, Page<T>> for LazyPageRe
 impl<RB: Chunk, T: Param<Scope, Groto>> LazyPartialShape<Groto, Page<T>>
   for LazyPartialPageRef<RB, T>
 {
-  fn validate(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
+  fn validate(&mut self, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
     read_partial_ref::<T>(Reader::new(self.body.buffer()), &self.sel, cx).map(|_| ())
   }
   fn to_eager<'a>(
@@ -747,8 +763,12 @@ fn read_ref<'a, T: Param<Scope, Groto> + 'a>(
     let start = b.pos();
     let Some(key) = b.key()? else { break };
     match field_of::<T>(key) {
-      Some((PageIndex::Maybe, _)) => maybe = Some(<T as Shape<Groto>>::decode_ref(&mut b, cx)?),
-      Some((PageIndex::First, _)) => {
+      Some((PageIndex::Maybe, form)) => {
+        one_value(form)?;
+        maybe = Some(<T as Shape<Groto>>::decode_ref(&mut b, cx)?)
+      }
+      Some((PageIndex::First, form)) => {
+        one_value(form)?;
         first = Some(<NonNull<T> as Shape<Groto>>::decode_ref(&mut b, cx)?)
       }
       Some((f, form)) => {
@@ -803,12 +823,14 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
     let Some(key) = b.key()? else { break };
     let field = field_of::<T>(key);
     match field.filter(|(f, _)| sel.contains(*f)) {
-      Some((PageIndex::Maybe, _)) => {
+      Some((PageIndex::Maybe, form)) => {
+        one_value(form)?;
         maybe = Some(<T as Shape<Groto>>::decode_partial_ref(
           &mut b, &sel.maybe, cx,
         )?)
       }
-      Some((PageIndex::First, _)) => {
+      Some((PageIndex::First, form)) => {
+        one_value(form)?;
         first = Some(<T as Shape<Groto>>::decode_partial_ref(
           &mut b, &sel.first, cx,
         )?)
@@ -857,9 +879,10 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
   })
 }
 impl<T: Param<Scope, Groto>> Shape<Groto> for Page<T> {
-  type Marker = Obj<T>;
+  type Value = Obj<T>;
   type Single = Obj<T>;
   type Element = Obj<T>;
+  const STREAM_ELEMENT: Option<WireType> = None;
   type Ref<'a>
     = PageRef<'a, T>
   where

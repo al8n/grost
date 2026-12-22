@@ -285,7 +285,9 @@ impl Encode<Json, StringMarker> for JsonStr<'_> {
 leaf_partial_encode!(Json, StringMarker, JsonStr<'_>);
 impl Forward<Json, StringMarker> for JsonStr<'_> {}
 impl Keep<bool> for JsonStr<'_> {
-  fn keep(&mut self, _: &bool) {}
+  fn keep(&mut self, _: &bool) -> Result<(), Edited> {
+    Ok(())
+  }
 }
 /// The texts here need no escape.
 impl Encode<Json, StringMarker> for String {
@@ -312,9 +314,10 @@ impl IntoOwnedShape<Json, String> for JsonStr<'_> {
 macro_rules! json_leaf {
   ($l:lifetime, $ty:ty, $m:ty, $ref:ty, |$r:ident| $read:expr) => {
     impl Shape<Json> for $ty {
-      type Marker = $m;
+      type Value = $m;
       type Single = $m;
       type Element = $m;
+      const STREAM_ELEMENT: Option<()> = None;
       type Ref<$l> = $ref;
       type PartialRef<$l> = $ref;
       type PartialRefValue<$l> = $ref;
