@@ -17,8 +17,11 @@ use packvec::buf::UninitSlice;
 
 use crate::error::{EncodeError, NoRoom};
 
+mod tail;
 #[cfg(test)]
 mod tests;
+
+pub use tail::Tail;
 
 /// Output memory, filled from the front. It may be uninitialised.
 ///
@@ -237,5 +240,43 @@ impl<'b> Window<'b> {
     // in the slice really is in an initialized state". They are the same `pos` bytes, and the
     // invariant says it of each. The index checks that there are so many.
     unsafe { memory.as_uninit_slice_mut()[..pos].assume_init_mut() }
+  }
+}
+
+impl Window<'_> {
+  /// Runs `f` over a window on the room behind the contents of `buf`, and lengthens `buf` by what was
+  /// written.
+  ///
+  /// The window has at least `room` bytes, or all that `buf` can have when it cannot grow so far.
+  /// Nothing else depends on `room`. When `f` fails or panics, `buf` keeps its length.
+  ///
+  /// It makes room as `Vec::reserve` does, so many appends to one buffer take linear time.
+  ///
+  /// # Errors
+  ///
+  /// As for [`fill`](Self::fill).
+  ///
+  /// # Panics
+  ///
+  /// Where `Vec::reserve` does: when the buffer would have to hold more than `isize::MAX` bytes.
+  #[allow(
+    unsafe_code,
+    reason = "lengthens the buffer by what `fill` found written"
+  )]
+  pub fn append<B: Tail + ?Sized, E: From<EncodeError>>(
+    buf: &mut B,
+    room: usize,
+    f: impl FnOnce(&mut Window<'_>) -> Result<(), E>,
+  ) -> Result<(), E> {
+    buf.reserve(room);
+    let written = Window::fill(buf.spare_mut(), f)?.len();
+    // SAFETY: `grow` asks for `written` initialised bytes at the front of what `spare_mut` lends, and
+    // for a buffer that nothing has touched since.
+    // - `fill` compared the address and the number of the bytes that it gave back with the memory that
+    //   `spare_mut` lent. So they are the first `written` bytes of that memory, or `written` is 0.
+    // - What a window gives back is initialised.
+    // - `buf` was borrowed from `spare_mut` until the line above.
+    unsafe { buf.grow(written) };
+    Ok(())
   }
 }
