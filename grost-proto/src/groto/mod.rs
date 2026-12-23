@@ -14,6 +14,8 @@ mod reader;
 pub mod selector;
 pub mod stream;
 
+use core::marker::PhantomData;
+
 use crate::shape::Encodable;
 
 pub use entry::read_entry;
@@ -33,8 +35,23 @@ pub type SingleOf<T> = <T as Encodable<Groto>>::Single;
 /// How it is written at a field, without its null.
 pub type ValueOf<T> = <T as Encodable<Groto>>::Value;
 
+/// What a borrowed message keeps beside its fields: the lifetime of its input.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Meta<'a>(PhantomData<&'a [u8]>);
+
+impl Meta<'_> {
+  /// Of a message that was just read.
+  #[inline]
+  pub const fn new() -> Self {
+    Self(PhantomData)
+  }
+}
+
 /// What the code of [`enum_leaf!`](crate::enum_leaf) calls. It is no interface of its own.
 #[doc(hidden)]
 pub mod __private {
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub use std::vec::Vec;
+
   pub use super::leaf::{enum_decode, enum_encode, enum_encoded_len};
 }

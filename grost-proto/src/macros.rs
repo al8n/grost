@@ -9,7 +9,8 @@
 ///
 /// `[T: OwnedArg<Scope>]` stands there for a message with a type parameter.
 ///
-/// The derive calls it, and the two are released in one step. So it can change in any release.
+/// A schema compiler calls it, from a file that somebody commits. So its grammar changes with a
+/// breaking release alone.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! message_parts {
@@ -77,7 +78,8 @@ macro_rules! message_parts {
 /// `as_deref`. A derive would ask for `T: Debug` where the shape has a type parameter, though whatever
 /// borrows has it, and would print `__meta`.
 ///
-/// The derive calls it, and the two are released in one step. So it can change in any release.
+/// A schema compiler calls it, from a file that somebody commits. So its grammar changes with a
+/// breaking release alone.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! borrowed_shape {

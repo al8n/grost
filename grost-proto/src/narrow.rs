@@ -26,6 +26,14 @@ pub fn keep_field<V: Keep<S>, S: Selector>(
   }
 }
 
+/// Lets go of a value that has no parts, where `want` does not want it. It is for a value under a label,
+/// whose type has no [`Keep`].
+pub fn keep_leaf<V>(field: &mut Option<V>, want: Want<'_, ()>) {
+  if want == Want::None {
+    *field = None;
+  }
+}
+
 /// One field of a message that is completed: what is there, or what a missing one stands for. `name`
 /// says which field it is, such as `User.admin`, where the value is incomplete without it.
 ///

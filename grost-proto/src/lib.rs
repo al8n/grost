@@ -35,6 +35,8 @@ pub mod selector;
 pub mod shape;
 pub mod window;
 
+mod macros;
+
 #[cfg(doctest)]
 mod refusals;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]

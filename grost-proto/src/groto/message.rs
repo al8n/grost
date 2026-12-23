@@ -382,29 +382,35 @@ fn two_bodies(r: &Reader<'_>) -> DecodeError {
   DecodeError::new(DecodeErrorKind::DuplicateField, r.offset())
 }
 
-/// Writes the value codecs of a shape under the marker of its message, from its body codecs: the length
-/// in front, and one level deeper when it is read.
+/// Writes what follows from the body codecs of a message under groto.
 ///
 /// ```ignore
 /// grost_proto::groto_codec! {
-///   write [] User as User;
-///   read ['de] 'de User as User;
-///   write [] UserRef<'_> as User;
-///   write [T: Param<Scope, Groto>] PartialPage<T> as Page<T>;
-///   read_part ['de, T: Param<Scope, Groto>] 'de PartialPage<T> as Page<T>;
-///   write ['a, 'b] Event<'a, 'b> as Event<'a, 'b>;
+///   message [] User;
+///   shapes [] 'a User = PartialUser, UserRef<'a>, PartialUserRef<'a>;
+/// }
+/// grost_proto::groto_codec! {
+///   message [T: EncodeParam<Scope, Groto>] Page<T>;
+///   shapes [T: Param<Scope, Groto>] 'a Page<T> = PartialPage<T>, PageRef<'a, T>, PartialPageRef<'a, T>;
+/// }
+/// grost_proto::groto_codec! {
+///   message ['a, 'b] Event<'a, 'b>;
 ///   read ['de: 'a + 'b, 'a, 'b] 'de Event<'a, 'b> as Event<'a, 'b>;
 /// }
 /// ```
 ///
-/// Each line has the generics of its impls, for a reader the lifetime of the input, the shape, and the
-/// message.
+/// Each line has the generics of its impls first. The value codecs stand under the marker of the message:
+/// the length in front of the body, and deeper by what the message counts when it is read.
 ///
 /// | Line | From | It writes |
 /// |---|---|---|
-/// | `write` | [`Body`](crate::groto::Body) and [`PartialBody`](crate::groto::PartialBody) | [`Encode`](crate::codec::Encode) and [`PartialEncode`](crate::codec::PartialEncode) |
-/// | `read` | [`DecodeBody`](crate::groto::DecodeBody) | [`Decode`](crate::codec::Decode) |
-/// | `read_part` | [`PartialDecodeBody`](crate::groto::PartialDecodeBody) | [`PartialDecode`](crate::codec::PartialDecode) |
+/// | `message` | the message | `Encodable`, and what `write` does |
+/// | `shapes` | the lifetime of the input, the message, and its three other shapes | `Shape`, which says that it merges, and what the lines below do for all of them |
+/// | `write` | `Body` and `PartialBody` | `Encode` and `PartialEncode` |
+/// | `read` | the lifetime of the input, and `DecodeBody` | `Decode` |
+/// | `read_part` | the same, and `PartialDecodeBody` | `PartialDecode` |
+///
+/// The last three are there for a type with one shape.
 ///
 /// A schema compiler calls it, from a file that somebody commits. So its grammar changes with a
 /// breaking release alone.
@@ -412,7 +418,131 @@ fn two_bodies(r: &Reader<'_>) -> DecodeError {
 #[macro_export]
 macro_rules! groto_codec {
   () => {};
+  (message [$($generics:tt)*] $message:ty; $($rest:tt)*) => {
+    impl<$($generics)*> $crate::shape::Encodable<$crate::groto::Groto> for $message {
+      type Value = $crate::marker::ObjectMarker<Self>;
+      type Single = $crate::marker::ObjectMarker<Self>;
+      type Element = $crate::marker::ObjectMarker<Self>;
+      const STREAM_ELEMENT: ::core::option::Option<$crate::groto::WireType> =
+        ::core::option::Option::None;
+    }
+
+    $crate::groto_codec! { write [$($generics)*] $message as $message; $($rest)* }
+  };
+  (
+    shapes [$($generics:tt)*] $a:lifetime
+      $message:ty = $part:ty, $lent:ty, $lent_part:ty;
+    $($rest:tt)*
+  ) => {
+    impl<$($generics)*> $crate::shape::Shape<$crate::groto::Groto> for $message {
+      const MERGES: ::core::primitive::bool = true;
+
+      type Ref<$a>
+        = $lent
+      where
+        Self: $a;
+      type PartialRef<$a>
+        = $lent_part
+      where
+        Self: $a;
+      type PartialRefValue<$a>
+        = $lent_part
+      where
+        Self: $a;
+      type ListRef<$a>
+        = $crate::groto::__private::Vec<$lent>
+      where
+        Self: $a;
+      type NullListRef<$a>
+        = $crate::groto::__private::Vec<::core::option::Option<$lent>>
+      where
+        Self: $a;
+      type PartialListRef<$a>
+        = $crate::groto::__private::Vec<$lent_part>
+      where
+        Self: $a;
+      type NullPartialListRef<$a>
+        = $crate::groto::__private::Vec<::core::option::Option<$lent_part>>
+      where
+        Self: $a;
+
+      #[inline]
+      fn decode_ref<$a>(
+        r: &mut $crate::groto::Reader<$a>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+      ) -> ::core::result::Result<$lent, $crate::error::DecodeError>
+      where
+        Self: $a,
+      {
+        cx.nested(r, <$lent as $crate::groto::DecodeBody<$a>>::decode_body)
+      }
+
+      #[inline]
+      fn decode_ref_element<$a>(
+        r: &mut $crate::groto::Reader<$a>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+      ) -> ::core::result::Result<$lent, $crate::error::DecodeError>
+      where
+        Self: $a,
+      {
+        cx.nested(r, <$lent as $crate::groto::DecodeBody<$a>>::decode_body)
+      }
+
+      #[inline]
+      fn decode_partial_ref<$a>(
+        r: &mut $crate::groto::Reader<$a>,
+        sel: &<Self as $crate::shape::Selectable>::Selector,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+      ) -> ::core::result::Result<$lent_part, $crate::error::DecodeError>
+      where
+        Self: $a,
+      {
+        cx.nested(r, |r, cx| {
+          <$lent_part as $crate::groto::PartialDecodeBody<$a, _>>::partial_decode_body(r, sel, cx)
+        })
+      }
+
+      #[inline]
+      fn decode_partial_ref_single<$a>(
+        r: &mut $crate::groto::Reader<$a>,
+        sel: &<Self as $crate::shape::Selectable>::Selector,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+      ) -> ::core::result::Result<$lent_part, $crate::error::DecodeError>
+      where
+        Self: $a,
+      {
+        cx.nested(r, |r, cx| {
+          <$lent_part as $crate::groto::PartialDecodeBody<$a, _>>::partial_decode_body(r, sel, cx)
+        })
+      }
+
+      #[inline]
+      fn decode_partial_ref_element<$a>(
+        r: &mut $crate::groto::Reader<$a>,
+        sel: &<Self as $crate::shape::Selectable>::Selector,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+      ) -> ::core::result::Result<$lent_part, $crate::error::DecodeError>
+      where
+        Self: $a,
+      {
+        cx.nested(r, |r, cx| {
+          <$lent_part as $crate::groto::PartialDecodeBody<$a, _>>::partial_decode_body(r, sel, cx)
+        })
+      }
+    }
+
+    $crate::groto_codec! {
+      read [$a, $($generics)*] $a $message as $message;
+      write [$($generics)*] $part as $message;
+      read_part [$a, $($generics)*] $a $part as $message;
+      write [$a, $($generics)*] $lent as $message;
+      write [$a, $($generics)*] $lent_part as $message;
+      $($rest)*
+    }
+  };
   (write [$($generics:tt)*] $shape:ty as $message:ty; $($rest:tt)*) => {
+    // `shapes` gives the lifetime of the input to each of these, and an impl can name it once alone.
+    #[allow(single_use_lifetimes)]
     impl<$($generics)*>
       $crate::codec::Encode<$crate::groto::Groto, $crate::marker::ObjectMarker<$message>> for $shape
     {
@@ -432,6 +562,7 @@ macro_rules! groto_codec {
       }
     }
 
+    #[allow(single_use_lifetimes)]
     impl<$($generics)*>
       $crate::codec::PartialEncode<$crate::groto::Groto, $crate::marker::ObjectMarker<$message>>
       for $shape
@@ -459,6 +590,7 @@ macro_rules! groto_codec {
     $crate::groto_codec! { $($rest)* }
   };
   (read [$($generics:tt)*] $de:lifetime $shape:ty as $message:ty; $($rest:tt)*) => {
+    #[allow(single_use_lifetimes)]
     impl<$($generics)*>
       $crate::codec::Decode<$de, $crate::groto::Groto, $crate::marker::ObjectMarker<$message>>
       for $shape
@@ -482,6 +614,7 @@ macro_rules! groto_codec {
     $crate::groto_codec! { $($rest)* }
   };
   (read_part [$($generics:tt)*] $de:lifetime $shape:ty as $message:ty; $($rest:tt)*) => {
+    #[allow(single_use_lifetimes)]
     impl<$($generics)*>
       $crate::codec::PartialDecode<$de, $crate::groto::Groto, $crate::marker::ObjectMarker<$message>>
       for $shape
