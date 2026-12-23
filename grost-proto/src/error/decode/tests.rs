@@ -101,6 +101,10 @@ fn error_text() {
       "the type of the field refuses the value: zero, at byte 7",
     ),
     (
+      DecodeErrorKind::InvalidSelector,
+      "a selector breaks a rule of its form, at byte 7",
+    ),
+    (
       DecodeErrorKind::DepthLimit,
       "messages are nested more deeply than the limit allows, at byte 7",
     ),

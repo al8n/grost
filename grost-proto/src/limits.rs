@@ -44,6 +44,7 @@ impl Limits {
   ///
   /// That outermost message does not count. So with a limit of 100 a chain of 101 messages is read,
   /// and one of 102 is refused. A union or an interface around a message counts as one with it.
+  /// Selectors that stand inside each other are counted in the same way.
   #[inline]
   #[must_use]
   pub const fn with_depth(self, depth: u32) -> Self {
@@ -52,7 +53,8 @@ impl Limits {
 
   /// Sets how many bytes all containers together may take in memory, and the texts and bytes that
   /// are copied. An element of one byte in the input can take many more than that here. A partial
-  /// value that is completed is counted too, by how much it grows.
+  /// value that is completed is counted too, by how much it grows, and so is a selector: each one that
+  /// stands inside another, and the report of what is not known.
   ///
   /// Each room is counted before it is made, so a message can be refused though its elements alone
   /// would fit. A list whose length nobody knew ahead makes a room twice as large when one is full.

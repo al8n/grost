@@ -11,6 +11,7 @@ mod message;
 mod numbers;
 mod out;
 mod reader;
+pub mod selector;
 pub mod stream;
 
 pub use entry::read_entry;

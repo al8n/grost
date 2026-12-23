@@ -102,8 +102,30 @@ fn first_pass<'c, T: Body + ?Sized>(
   (len, sizes)
 }
 
-/// The second pass. `out` is new, and has room for `len` bytes, or for less where the memory of the
-/// caller does.
+/// Runs `write` over `out`, and checks that it writes `len` bytes. `out` is new, and has room for so
+/// many, or for less where the memory of the caller does.
+pub(super) fn exactly(
+  len: usize,
+  out: &mut Out<'_>,
+  write: impl FnOnce(&mut Out<'_>) -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
+  match write(out) {
+    // Bytes past the promised size have no room because the promise was too small, and not because the
+    // memory is.
+    Err(EncodeError::NoRoom(refused))
+      if out
+        .mark()
+        .checked_add(refused.requested())
+        .is_none_or(|end| end > len) =>
+    {
+      Err(EncodeError::SizeMismatch)
+    }
+    Ok(()) if out.mark() != len => Err(EncodeError::SizeMismatch),
+    written => written,
+  }
+}
+
+/// The second pass, over an `out` as [`exactly`] wants it.
 fn second_pass<T: Body + ?Sized>(
   message: &T,
   len: usize,
@@ -111,26 +133,8 @@ fn second_pass<T: Body + ?Sized>(
   out: &mut Out<'_>,
 ) -> Result<(), EncodeError> {
   let mut cx = WriteCx::after(sizes)?;
-  match message.encode_body(out, &mut cx) {
-    Ok(()) => {}
-    // Bytes past the promised size have no room because the message said too little, and not because
-    // the memory is small.
-    Err(EncodeError::NoRoom(refused))
-      if out
-        .mark()
-        .checked_add(refused.requested())
-        .is_none_or(|end| end > len) =>
-    {
-      return Err(EncodeError::SizeMismatch);
-    }
-    Err(error) => return Err(error),
-  }
-  cx.finish()?;
-  if out.mark() == len {
-    Ok(())
-  } else {
-    Err(EncodeError::SizeMismatch)
-  }
+  exactly(len, out, |out| message.encode_body(out, &mut cx))?;
+  cx.finish()
 }
 
 /// How many bytes the message takes.

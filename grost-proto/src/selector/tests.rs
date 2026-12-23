@@ -227,7 +227,7 @@ fn a_message_without_fields() {
 #[test]
 fn sizes() {
   const POINTER: usize = size_of::<usize>();
-  let inner = if cfg!(any(feature = "std", feature = "alloc")) {
+  let inner = if cfg!(feature = "std") || cfg!(feature = "alloc") {
     POINTER
   } else {
     1

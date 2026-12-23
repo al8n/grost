@@ -19,11 +19,110 @@
 ///
 /// Nobody has to say which field is a leaf.
 ///
+/// With the word `tagged` in front of `pub` it writes the wire form too. Leave it out for a message
+/// whose tags nobody declared: a place is only a position in the source there, so nobody may send it.
+///
 /// A schema compiler calls it, from a file that somebody commits. So its grammar changes with a
 /// breaking release alone.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! message_selector {
+  (
+    $(#[$meta:meta])*
+    tagged $vis:vis $name:ident [$($s:ident)?] $index:ident $bytes:literal { $($fields:tt)* }
+  ) => {
+    $crate::message_selector! {
+      $(#[$meta])*
+      $vis $name [$($s)?] $index $bytes { $($fields)* }
+    }
+    $crate::message_selector! {
+      @wire $name [$($s)?] $index { $($fields)* }
+    }
+  };
+  (
+    @wire $name:ident [$($s:ident)?] $index:ident {
+      $($field:ident $want:ident $set:ident: $part:ty = $variant:ident $place:literal),* $(,)?
+    }
+  ) => {
+    impl<$($s: $crate::groto::selector::WireSelector)?> $crate::groto::selector::WireSelector
+      for $name<$($s)?>
+    {
+      #[inline]
+      fn encoded_len(&self) -> ::core::primitive::usize {
+        $crate::groto::selector::message_len(self)
+      }
+
+      #[inline]
+      fn write(
+        &self,
+        out: &mut $crate::groto::Out<'_>,
+      ) -> ::core::result::Result<(), $crate::error::EncodeError> {
+        $crate::groto::selector::write_message(self, out)
+      }
+
+      #[inline]
+      fn says_nothing(&self) -> ::core::primitive::bool {
+        $crate::groto::selector::message_says_nothing(self)
+      }
+
+      #[inline]
+      fn read(
+        r: &mut $crate::groto::Reader<'_>,
+        unknown: &mut $crate::groto::selector::Unknown,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+      ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
+        $crate::groto::selector::read_message(r, unknown, cx)
+      }
+    }
+
+    impl<$($s: $crate::groto::selector::WireSelector)?> $crate::groto::selector::Fields
+      for $name<$($s)?>
+    {
+      const NOTHING: Self = Self::NONE;
+
+      #[inline]
+      fn places(&self) -> impl ::core::iter::Iterator<Item = ::core::primitive::u32> {
+        self.__places.iter()
+      }
+
+      fn each<V: $crate::groto::selector::Visit>(
+        &self,
+        visit: &mut V,
+      ) -> ::core::result::Result<(), V::Stop> {
+        $(visit.field(self.$want())?;)*
+        let _ = visit;
+        ::core::result::Result::Ok(())
+      }
+
+      fn insert_place(&mut self, place: ::core::primitive::u32) -> ::core::primitive::bool {
+        $(if place == $place {
+          self.insert($index::$variant);
+          return true;
+        })*
+        let _ = place;
+        false
+      }
+
+      // A part in which nothing is known is held as it is: the field stays wanted.
+      fn read_part(
+        &mut self,
+        place: ::core::primitive::u32,
+        r: &mut $crate::groto::Reader<'_>,
+        unknown: &mut $crate::groto::selector::Unknown,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+      ) -> ::core::result::Result<::core::primitive::bool, $crate::error::DecodeError> {
+        $(if place == $place {
+          let part = <$part as $crate::groto::selector::WireSelector>::read_own(r, unknown, cx)?;
+          self.__places = self.__named().with($place);
+          self.$field = <<$part as $crate::selector::Selector>::Held
+            as $crate::selector::Held<$part>>::hold(part);
+          return ::core::result::Result::Ok(true);
+        })*
+        let _ = (place, r, unknown, cx);
+        ::core::result::Result::Ok(false)
+      }
+    }
+  };
   (
     $(#[$meta:meta])*
     $vis:vis $name:ident [$($s:ident)?] $index:ident $bytes:literal {

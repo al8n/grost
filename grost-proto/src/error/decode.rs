@@ -105,7 +105,12 @@ pub enum DecodeErrorKind {
   /// The Rust type of a field takes no such value, though the schema allows it.
   #[error("the type of the field refuses the value: {}", .0.reason())]
   Rejected(Rejected),
-  /// Messages stand inside each other more deeply than the limit allows.
+  /// A selector breaks a rule of its form that has no other name: a part that is nothing or
+  /// everything, a second row that is empty or speaks of too many fields, a part of a leaf, types where
+  /// a message is, or bytes behind the end.
+  #[error("a selector breaks a rule of its form")]
+  InvalidSelector,
+  /// Messages stand inside each other more deeply than the limit allows, or selectors do.
   #[error("messages are nested more deeply than the limit allows")]
   DepthLimit,
   /// The elements of containers need more memory than the limit allows.

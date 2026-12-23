@@ -13,7 +13,7 @@ use grost_proto::{
   codec::{Decode, Encode},
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{CompleteError, DecodeError, DecodeErrorKind, Edited, Incomplete},
-  groto::{Body, Context, Groto, Out, Reader, encoding::Fixed32},
+  groto::{Body, Context, Groto, Out, Reader, encoding::Fixed32, selector::decode},
   limits::{Budget, Limits},
   marker::{MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker, Wire},
   shape::{Encodable, Keep, Never, OwnedShape, Selectable, Shape},
@@ -528,4 +528,51 @@ fn a_message_in_a_vector_is_one_allocation() {
   let message = Text(&[0x12, 0x02, b'h', b'i']);
   let (bytes, (times, _)) = counted(|| grost_proto::groto::to_vec(&message, &context));
   assert_eq!((bytes.unwrap().as_slice(), times), (message.0, 1));
+}
+
+grost_proto::message_selector! {
+  /// Of a message whose fourth and fifth fields hold others of its kind.
+  tagged CommentSelector [] CommentIndex 1 {
+    id want_id set_id: () = Id 0,
+    text want_text set_text: () = Text 1,
+    marks want_marks set_marks: () = Marks 2,
+    replies want_replies set_replies: CommentSelector = Replies 3,
+    quoted want_quoted set_quoted: CommentSelector = Quoted 4,
+  }
+}
+
+/// A selector that is known whole takes no memory for a report. Otherwise the report is one buffer, and
+/// each byte of it is charged once.
+#[test]
+fn what_a_report_costs() {
+  let read = |input: &[u8], memory| decode::<CommentSelector>(input, &within(memory));
+  let refused = |at| Some(DecodeError::new(DecodeErrorKind::MemoryLimit, at));
+
+  // Two fields, and one with a selector of its own, which stands behind a pointer.
+  const SIZE: usize = size_of::<CommentSelector>();
+  let (known, allocated) = counted(|| read(&[0x4d, 0x04, 0x04], SIZE).unwrap());
+  assert!(known.1.is_none());
+  assert_eq!(allocated, (1, SIZE));
+
+  // The places 0 to 999,999, by their names.
+  let mut million = vec![0xff; 142_858];
+  million[0] = 0xfe;
+  million[142_857] = 0x03;
+  let ((sel, unknown), allocated) = counted(|| read(&million, million.len()).unwrap());
+  assert!(sel.contains(CommentIndex::Quoted) && sel != CommentSelector::ALL);
+  assert_eq!(unknown.as_bytes().len(), million.len());
+  assert_eq!(allocated, (1, million.len()));
+  assert_eq!(read(&million, million.len() - 1).err(), refused(0));
+
+  // A row that nobody knows, below as many levels as there can be.
+  let mut deep = [0x41, 0x01].repeat(100);
+  deep.extend([0xc0]);
+  deep.extend([0x80; 299_998]);
+  deep.push(0x01);
+  let cost = 100 * SIZE + 300_200;
+  assert_eq!(deep.len(), 300_200);
+  let (_, unknown) = read(&deep, cost).unwrap();
+  assert_eq!(unknown.as_bytes(), deep);
+  // The rows of the outermost selector go in last.
+  assert_eq!(read(&deep, cost - 1).err(), refused(0));
 }
