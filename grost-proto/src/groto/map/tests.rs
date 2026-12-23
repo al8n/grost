@@ -253,7 +253,7 @@ fn a_key_that_comes_twice_before_a_wrong_value() {
 #[test]
 fn a_flag_that_is_off() {
   fn with<T: Shape<Groto>>(off: Flags, bytes: &[u8]) -> Result<T, DecodeErrorKind> {
-    let common = Common::default().with_flags(Flags::all().difference(off));
+    let common = Common::default().without_flag(off);
     let context = Context::default().with_common(common);
     <T as Decode<'_, Groto, Single<T>>>::decode(
       &mut Reader::new(bytes),
@@ -321,7 +321,7 @@ impl<'de> Decode<'de, Groto, StringMarker> for Caseless {
 #[test]
 fn which_of_two_equal_keys_stays() {
   type U32 = ScalarMarker<u32, Fixed32>;
-  let common = Common::default().with_flags(Flags::empty());
+  let common = Common::default().without_flag(Flags::all());
   let context = Context::default().with_common(common);
 
   let bytes = [0x05, 0x02, 1, b'A', 1, b'a'];

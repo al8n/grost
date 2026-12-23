@@ -108,12 +108,20 @@ impl Common {
     self.flags
   }
 
-  /// Sets all policies with two values. To turn one off, give the others:
-  /// `Flags::all().difference(..)`.
+  /// Sets this flag, or these. Every other one stays as it is.
   #[inline]
   #[must_use]
-  pub const fn with_flags(mut self, flags: Flags) -> Self {
-    self.flags = flags;
+  pub const fn with_flag(mut self, flag: Flags) -> Self {
+    self.flags = self.flags.union(flag);
+    self
+  }
+
+  /// Turns this flag off, or these. Every other one stays as it is, and so does each that a later
+  /// version adds.
+  #[inline]
+  #[must_use]
+  pub const fn without_flag(mut self, flag: Flags) -> Self {
+    self.flags = self.flags.difference(flag);
     self
   }
 }

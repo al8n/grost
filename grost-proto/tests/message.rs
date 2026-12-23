@@ -251,7 +251,7 @@ fn a_key_and_an_element_that_come_twice() {
 
 #[test]
 fn flags_that_are_off() {
-  let lenient = Common::default().with_flags(Flags::empty());
+  let lenient = Common::default().without_flag(Flags::all());
   let (body, _) = around(5, "2a 05 0a 01 61 10 01 2a 05 0a 01 61 10 02");
   check(owned(&body, lenient), 5, Ok("2a 05 0a 01 61 10 02"));
   let (body, _) = around(6, "30 01 30 01");

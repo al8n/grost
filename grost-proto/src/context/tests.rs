@@ -114,8 +114,13 @@ fn the_policies() {
 
   let lenient = common
     .with_duplicates(DuplicateFieldPolicy::LastWins)
-    .with_flags(Flags::all().difference(Flags::ERR_ON_DUPLICATED_KEYS));
+    .without_flag(Flags::ERR_ON_DUPLICATED_KEYS);
   assert_eq!(lenient.duplicates(), DuplicateFieldPolicy::LastWins);
   assert_eq!(lenient.flags(), Flags::ERR_ON_DUPLICATED_MAP_KEYS);
   assert_eq!(lenient.limits(), common.limits());
+
+  let neither = lenient.without_flag(Flags::ERR_ON_DUPLICATED_MAP_KEYS);
+  assert_eq!(neither.flags(), Flags::empty());
+  let one = neither.with_flag(Flags::ERR_ON_DUPLICATED_KEYS);
+  assert_eq!(one.flags(), Flags::ERR_ON_DUPLICATED_KEYS);
 }
