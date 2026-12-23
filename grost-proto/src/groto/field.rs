@@ -238,8 +238,8 @@ pub fn map_form(key: Key) -> Option<Form> {
 /// What a record is to a field with one value, by the type of the field, which can be a type
 /// parameter. `None`: unknown.
 ///
-/// Where a container fills the parameter, an element of it is no unknown record, but one that
-/// [`one_value`] refuses. If it were skipped, the container would be gone without an error.
+/// Where a container fills the parameter, an element of it is no unknown record: a field with one
+/// value refuses it. If it were skipped, the container would be gone without an error.
 #[inline]
 pub fn value_form<T: Encodable<Groto> + ?Sized>(key: Key) -> Option<Form> {
   let value = <<T as Encodable<Groto>>::Value as Wire<Groto>>::WIRE_TYPE;
