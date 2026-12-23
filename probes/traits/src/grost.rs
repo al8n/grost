@@ -90,6 +90,22 @@ pub trait Flavor: 'static + Copy + Default + Debug {
     KM: Wire<Self>,
     VM: Wire<Self>,
     S: Entries<'de, Self>;
+
+  /// Reads a list whose elements are records of their own, `M` each, from the first of them to the
+  /// end of the message around it. The sink is the one of a packed list. A flavor without streams
+  /// never gets here.
+  #[cfg(feature = "later")]
+  fn read_stream<'de, M, S>(
+    _: Self::Record<'de>,
+    _: &mut S,
+    _: &mut DecodeCx<'_, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    M: Wire<Self>,
+    S: Elements<'de, Self>,
+  {
+    Err("stream element")
+  }
 }
 
 pub struct SizeCx<'c, F: Flavor> {
@@ -899,6 +915,45 @@ pub trait Shape<F: Flavor>:
     sel: <Self as Selectable>::Selector,
     cx: &DecodeCx<'_, F>,
   ) -> Result<Self::LazyPartial<RB>, DecodeError>;
+
+  /// This, and the three below, would let a list that fills a type parameter come as a stream. The
+  /// loop of the message calls one of them when it meets the first element. The list fetches the
+  /// others, so nothing has to hold it half full.
+  ///
+  /// A container that says nothing here refuses such a stream, as each does without them.
+  #[cfg(feature = "later")]
+  fn decode_stream<'de>(_: F::Record<'de>, _: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+    Err("stream element")
+  }
+  #[cfg(feature = "later")]
+  fn partial_decode_stream<'de>(
+    _: F::Record<'de>,
+    _: &<Self as Selectable>::Selector,
+    _: &mut DecodeCx<'_, F>,
+  ) -> Result<<Self as OwnedShape>::PartialValue, DecodeError> {
+    Err("stream element")
+  }
+  #[cfg(feature = "later")]
+  fn decode_ref_stream<'a>(
+    _: F::Record<'a>,
+    _: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    Err("stream element")
+  }
+  #[cfg(feature = "later")]
+  fn decode_partial_ref_stream<'a>(
+    _: F::Record<'a>,
+    _: &<Self as Selectable>::Selector,
+    _: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRefValue<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    Err("stream element")
+  }
 }
 
 /// The sink that keeps nothing: each element of a list of `T`, or each entry of a map of `(K, V)`,

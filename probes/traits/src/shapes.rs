@@ -284,6 +284,13 @@ impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
   where
     Self: 'a;
   lazy_values!(F);
+  #[cfg(feature = "later")]
+  fn decode_stream<'de>(
+    records: F::Record<'de>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
+    T::decode_stream(records, cx).map(Some)
+  }
   fn absent_ref<'a>() -> Option<Self::Ref<'a>>
   where
     Self: 'a,
@@ -597,6 +604,23 @@ impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
   vec_lists!();
   lazy_values!(F);
   one_form!();
+  #[cfg(feature = "later")]
+  fn decode_stream<'de>(
+    records: F::Record<'de>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
+    let mut out = Vec::new();
+    let mut sink = Each {
+      size: size_of::<T>(),
+      null: || T::absent(),
+      one: |r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>| {
+        <T as Decode<'de, F, <T as Encodable<F>>::Single>>::decode(r, cx)
+      },
+      put: Push(&mut out),
+    };
+    F::read_stream::<<T as Encodable<F>>::Single, _>(records, &mut sink, cx)?;
+    Ok(out)
+  }
   fn check_form(
     r: &mut F::Reader<'_>,
     _: Place,

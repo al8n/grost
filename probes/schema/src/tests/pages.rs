@@ -391,6 +391,31 @@ fn refuse_a_stream<T: Param<Scope, Groto>>(body: &[u8]) {
   assert_eq!(lazy.maybe().err(), WHY);
 }
 
+/// A later version could let such a list come as a stream, by functions of `Shape` that have a body.
+/// `Ring` was written before them. It compiles as it stands, and refuses what a `Vec` reads.
+#[cfg(feature = "later")]
+#[test]
+fn what_a_later_version_could_add() {
+  let ctx = groto::Context::default();
+  let mut cx = DecodeCx::<Groto>::new(&ctx, 1 << 20);
+  // Two strings and a null under tag 2, and a record of tag 3 between them.
+  let body = [0x18, 7, 0x12, 1, b'a', 0x18, 7, 0x12, 0, 0x17, 2, 0];
+  let records = groto::Record {
+    body: &body,
+    start: 2,
+    end: 5,
+    tag: 2,
+  };
+  type Texts = Vec<Option<String>>;
+  let texts = vec![Some(String::from("a")), Some(String::new()), None];
+  let read = <Texts as Shape<Groto>>::decode_stream(records, &mut cx);
+  assert_eq!(read, Ok(texts.clone()));
+  let read = <Option<Texts> as Shape<Groto>>::decode_stream(records, &mut cx);
+  assert_eq!(read, Ok(Some(texts)));
+  let read = <Ring<Option<String>> as Shape<Groto>>::decode_stream(records, &mut cx);
+  assert_eq!(read.err(), Some("stream element"));
+}
+
 /// The same four lists, all packed and all empty.
 #[test]
 fn the_same_packed() {

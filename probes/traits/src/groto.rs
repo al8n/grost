@@ -600,6 +600,35 @@ impl Flavor for Groto {
     out.buf.extend_from_slice(&body);
     Ok(())
   }
+  /// Other records may stand between two elements.
+  #[cfg(feature = "later")]
+  fn read_stream<'de, M, S>(
+    first: Record<'de>,
+    sink: &mut S,
+    cx: &mut DecodeCx<'_, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    M: Wire<Self>,
+    S: Elements<'de, Self>,
+  {
+    let mut r = Reader {
+      buf: first.body,
+      pos: first.start,
+    };
+    sink.begin(None, cx)?;
+    while let Some(key) = r.key()? {
+      match list_form::<M>(key).filter(|_| key.tag == first.tag) {
+        None | Some(Form::Value) => r.skip(key)?,
+        Some(Form::Element) => sink.value(&mut r, cx)?,
+        Some(Form::NullElement) => {
+          r.sub()?.end()?;
+          sink.null()?
+        }
+        Some(Form::Packed) => return Err("a mix of packed and stream"),
+      }
+    }
+    Ok(())
+  }
   /// Two cursors: one skips the key column to find the bitmap, then both walk together.
   fn read_map<'de, KM, VM, S>(
     r: &mut Reader<'de>,

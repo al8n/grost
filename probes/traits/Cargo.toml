@@ -10,6 +10,11 @@ publish = false
 [lib]
 name = "traits"
 
+[features]
+# Functions that a later version could add to `Shape` and to `Flavor`. Each has a body, so a type that
+# was written before them has to compile with them too.
+later = []
+
 [dependencies]
 numbers = { package = "numbers-probe", path = "../numbers" }
 places = { package = "places-probe", path = "../places" }

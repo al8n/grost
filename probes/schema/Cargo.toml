@@ -10,6 +10,9 @@ publish = false
 [lib]
 name = "schema"
 
+[features]
+later = ["traits/later"]
+
 [dependencies]
 clock = { package = "clock-probe", path = "../clock" }
 ids = { package = "ids-probe", path = "../ids" }
