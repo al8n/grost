@@ -18,7 +18,7 @@ use crate::{
   error::DecodeErrorKind,
   groto::{
     Context,
-    encoding::{Fixed8, Varint},
+    encoding::{Fixed8, Fixed32, Varint},
   },
   marker::{MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker},
   numbers::Numbers,
@@ -283,6 +283,67 @@ fn a_flag_that_is_off() {
     with::<Set>(Flags::ERR_ON_DUPLICATED_MAP_KEYS, &twice),
     Err(DuplicateElement)
   );
+}
+
+/// A text whose order, and so whose equality, does not look at the case.
+#[derive(Debug)]
+struct Caseless(String);
+
+impl Ord for Caseless {
+  fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+    let lower = |text: &str| text.to_ascii_lowercase();
+    lower(&self.0).cmp(&lower(&other.0))
+  }
+}
+
+impl PartialOrd for Caseless {
+  fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl PartialEq for Caseless {
+  fn eq(&self, other: &Self) -> bool {
+    self.cmp(other).is_eq()
+  }
+}
+
+impl Eq for Caseless {}
+
+impl<'de> Decode<'de, Groto, StringMarker> for Caseless {
+  fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    <String as Decode<'de, Groto, StringMarker>>::decode(r, cx).map(Self)
+  }
+}
+
+/// Of two keys, or two elements, that are equal, the first one stays, as in every container of std.
+/// A key that comes twice gets the later value.
+#[test]
+fn which_of_two_equal_keys_stays() {
+  type U32 = ScalarMarker<u32, Fixed32>;
+  let common = Common::default().with_flags(Flags::empty());
+  let context = Context::default().with_common(common);
+
+  let bytes = [0x05, 0x02, 1, b'A', 1, b'a'];
+  let set = <BTreeSet<Caseless> as Decode<'_, Groto, SetMarker<StringMarker>>>::decode(
+    &mut Reader::new(&bytes),
+    &mut DecodeCx::new(&context),
+  )
+  .unwrap();
+  let texts: Vec<_> = set.iter().map(|key| key.0.as_str()).collect();
+  assert_eq!(texts, ["A"]);
+
+  let bytes = [0x0d, 0x02, 1, b'A', 1, b'a', 1, 0, 0, 0, 2, 0, 0, 0];
+  let map = <BTreeMap<Caseless, u32> as Decode<'_, Groto, MapMarker<StringMarker, U32>>>::decode(
+    &mut Reader::new(&bytes),
+    &mut DecodeCx::new(&context),
+  )
+  .unwrap();
+  let entries: Vec<_> = map
+    .iter()
+    .map(|(key, value)| (key.0.as_str(), *value))
+    .collect();
+  assert_eq!(entries, [("A", 2)]);
 }
 
 /// A tree pays for its nodes, at the header. The entries of a borrowed map are a list, and pay for
