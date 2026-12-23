@@ -25,6 +25,7 @@ use lengths::Lengths;
 /// A container is either one packed record or any number of elements, each in a record of its own.
 /// So for a container, two elements are no repeat under any policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum DuplicateFieldPolicy {
   /// It is an error.
   #[default]
