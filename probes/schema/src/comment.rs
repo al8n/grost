@@ -21,9 +21,9 @@ type Quoted = Option<Box<Comment>>;
 pub struct PartialComment {
   pub id: Option<u32>,
   pub text: Option<String>,
-  pub marks: Option<<Marks as Selectable>::PartialValue>,
-  pub replies: Option<<Replies as Selectable>::PartialValue>,
-  pub quoted: Option<<Quoted as Selectable>::PartialValue>,
+  pub marks: Option<<Marks as OwnedShape>::PartialValue>,
+  pub replies: Option<<Replies as OwnedShape>::PartialValue>,
+  pub quoted: Option<<Quoted as OwnedShape>::PartialValue>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -96,6 +96,8 @@ impl CommentSelector {
 impl Selectable for Comment {
   type Selector = CommentSelector;
   type Null = Never;
+}
+impl OwnedShape for Comment {
   type Partial = PartialComment;
   type PartialValue = PartialComment;
   fn absent() -> Option<Self> {
@@ -117,11 +119,11 @@ impl Selectable for Comment {
     Ok(Comment {
       id: p.id.ok_or("Comment.id")?,
       text: p.text.ok_or("Comment.text")?,
-      marks: <Marks as Selectable>::complete_value(p.marks.ok_or("Comment.marks")?)?,
-      replies: <Replies as Selectable>::complete_value(p.replies.ok_or("Comment.replies")?)?,
+      marks: <Marks as OwnedShape>::complete_value(p.marks.ok_or("Comment.marks")?)?,
+      replies: <Replies as OwnedShape>::complete_value(p.replies.ok_or("Comment.replies")?)?,
       quoted: match p.quoted {
-        Some(v) => <Quoted as Selectable>::complete_value(v)?,
-        None => <Quoted as Selectable>::absent().ok_or("Comment.quoted")?,
+        Some(v) => <Quoted as OwnedShape>::complete_value(v)?,
+        None => <Quoted as OwnedShape>::absent().ok_or("Comment.quoted")?,
       },
     })
   }
@@ -148,9 +150,9 @@ impl Keep<CommentSelector> for PartialComment {
 
 // --- the binary flavor
 type Obj = ObjectMarker<Comment>;
-type Val<T> = <T as Shape<Groto>>::Value;
-type Sing<T> = <T as Shape<Groto>>::Single;
-type Elem<T> = <T as Shape<Groto>>::Element;
+type Val<T> = <T as Encodable<Groto>>::Value;
+type Sing<T> = <T as Encodable<Groto>>::Single;
+type Elem<T> = <T as Encodable<Groto>>::Element;
 
 fn field_of(key: Key) -> Option<(CommentIndex, Form)> {
   match key.tag {
@@ -261,7 +263,7 @@ impl<'de> Decode<'de, Groto, Obj> for Comment {
           cx,
           |r, cx| <Replies as Decode<'de, Groto, Sing<Replies>>>::decode(r, cx),
           |r, cx| <Comment as Decode<'de, Groto, Sing<Comment>>>::decode(r, cx),
-          || <Comment as Selectable>::absent(),
+          || <Comment as OwnedShape>::absent(),
         )?,
         Some((CommentIndex::Quoted, form)) => {
           one_value(form)?;
@@ -279,7 +281,7 @@ impl<'de> Decode<'de, Groto, Obj> for Comment {
       replies: replies.list.ok_or("Comment.replies")?,
       quoted: match quoted {
         Some(v) => v,
-        None => <Quoted as Selectable>::absent().ok_or("Comment.quoted")?,
+        None => <Quoted as OwnedShape>::absent().ok_or("Comment.quoted")?,
       },
     })
   }
@@ -290,8 +292,8 @@ impl<'de> PartialDecode<'de, Groto, Obj> for PartialComment {
     sel: &CommentSelector,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
-    type Pv<T> = <T as Selectable>::PartialValue;
-    type Part<T> = <T as Selectable>::Partial;
+    type Pv<T> = <T as OwnedShape>::PartialValue;
+    type Part<T> = <T as OwnedShape>::Partial;
     let mut b = r.sub()?;
     let (in_replies, in_quoted) = (sel.replies.get(), sel.quoted.get());
     let (mut marks, mut replies) = (Fill::<Pv<Marks>>::default(), Fill::<Pv<Replies>>::default());
@@ -576,7 +578,7 @@ impl<'a> IntoOwnedShape<Groto, Comment> for CommentRef<'a> {
 }
 impl<'a> IntoOwnedShape<Groto, PartialComment> for PartialCommentRef<'a> {
   fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<PartialComment, DecodeError> {
-    type Pv<T> = <T as Selectable>::PartialValue;
+    type Pv<T> = <T as OwnedShape>::PartialValue;
     let marks = match &self.marks {
       Some(v) => {
         Some(<Numbers<'a, u32> as IntoOwnedShape<Groto, Pv<Marks>>>::to_owned_shape(v, cx)?)
@@ -835,11 +837,13 @@ fn read_partial_ref<'a>(
     meta: Meta::new(b.since(0), unknown, unselected, below),
   })
 }
-impl Shape<Groto> for Comment {
+impl Encodable<Groto> for Comment {
   type Value = Obj;
   type Single = Obj;
   type Element = Obj;
   const STREAM_ELEMENT: Option<WireType> = None;
+}
+impl Shape<Groto> for Comment {
   fn check_form(
     r: &mut Reader<'_>,
     _: Place,

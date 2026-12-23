@@ -3,9 +3,9 @@ use crate::{NonNull, Scope, page::*};
 use core::{marker::PhantomData, mem};
 use traits::{body_codec, grost::*, groto::*, groto_lazy::*, vec_lists};
 
-type Val<T> = <T as Shape<Groto>>::Value;
-type Sing<T> = <T as Shape<Groto>>::Single;
-type Elem<T> = <T as Shape<Groto>>::Element;
+type Val<T> = <T as Encodable<Groto>>::Value;
+type Sing<T> = <T as Encodable<Groto>>::Single;
+type Elem<T> = <T as Encodable<Groto>>::Element;
 type Items<T> = ListMarker<Elem<T>>;
 type Obj<T> = ObjectMarker<Page<T>>;
 type Sel<T> = PageSelector<<T as Selectable>::Selector>;
@@ -13,7 +13,7 @@ type Sel<T> = PageSelector<<T as Selectable>::Selector>;
 /// The one classifier: the decode loops, the check, the rescan and `unknown_fields` all ask it. A
 /// generic message matches the tag and then compares the wire type, because a pattern cannot hold a
 /// constant that depends on `T`.
-fn field_of<T: Shape<Groto>>(key: Key) -> Option<(PageIndex, Form)> {
+fn field_of<T: Encodable<Groto>>(key: Key) -> Option<(PageIndex, Form)> {
   let value = |f: PageIndex| value_form::<T>(key).map(|form| (f, form));
   let list = |f: PageIndex| list_form::<Sing<T>>(key).map(|form| (f, form));
   match key.tag {
@@ -42,7 +42,7 @@ fn encode_fields<T, VM, E, I, V, N>(
   cx: &mut WriteCx<'_, Groto>,
 ) -> Result<(), EncodeError>
 where
-  T: Shape<Groto>,
+  T: Encodable<Groto>,
   VM: Wire<Groto, Selector = <T as Selectable>::Selector>,
   E: PartialEncode<Groto, Sing<T>>,
   I: PartialEncode<Groto, Items<T>> + EachRef<E>,
@@ -90,7 +90,7 @@ fn forward_fields<T, VM, E, I, V, N>(
   cx: &mut WriteCx<'_, Groto>,
 ) -> Result<(), EncodeError>
 where
-  T: Shape<Groto>,
+  T: Encodable<Groto>,
   VM: Wire<Groto>,
   E: Forward<Groto, Sing<T>>,
   I: Forward<Groto, Items<T>> + EachRef<E>,
@@ -103,13 +103,14 @@ where
   put_stream::<Sing<T>, E, I>(b, 4, p.feed, &Forwarded, cx)
 }
 
-body_codec!([T: Param<Scope, Groto>] Page<T>, Obj<T>, |s, sel, b, cx| {
+// A page is written whatever `T` borrows. Its other shapes, and its decoders, ask for all of `T`.
+body_codec!([T: EncodeParam<Scope, Groto>] Page<T>, Obj<T>, |s, sel, b, cx| {
   let p = Parts { items: Some(&s.items), maybe: Some(&s.maybe), first: Some(&s.first), feed: Some(&s.feed) };
   encode_fields::<T, Sing<T>, T, _, _, _>(p, sel, b, cx)
 });
 body_codec!([T: Param<Scope, Groto>] PartialPage<T>, Obj<T>, |s, sel, b, cx| {
   let p = Parts { items: s.items.as_ref(), maybe: s.maybe.as_ref(), first: s.first.as_ref(), feed: s.feed.as_ref() };
-  encode_fields::<T, Val<T>, <T as Selectable>::Partial, _, _, _>(p, sel, b, cx)
+  encode_fields::<T, Val<T>, <T as OwnedShape>::Partial, _, _, _>(p, sel, b, cx)
 });
 body_codec!(['a, T: Param<Scope, Groto> + 'a] PageRef<'a, T>, Obj<T>, |s, sel, b, cx| {
   encode_fields::<T, Sing<T>, <T as Shape<Groto>>::Ref<'a>, _, _, _>(s.parts(), sel, b, cx)
@@ -150,7 +151,7 @@ impl<'de, T: Param<Scope, Groto>> Decode<'de, Groto, Obj<T>> for Page<T> {
             cx,
             |r, cx| <Vec<T> as Decode<'de, Groto, Items<T>>>::decode(r, cx),
             |r, cx| <T as Decode<'de, Groto, Sing<T>>>::decode(r, cx),
-            || <T as Selectable>::absent(),
+            || <T as OwnedShape>::absent(),
           )?
         }
         None => b.skip(key)?,
@@ -160,7 +161,7 @@ impl<'de, T: Param<Scope, Groto>> Decode<'de, Groto, Obj<T>> for Page<T> {
       items: items.list.ok_or("Page.items")?,
       maybe: match maybe {
         Some(v) => v,
-        None => <T as Selectable>::absent().ok_or("Page.maybe")?,
+        None => <T as OwnedShape>::absent().ok_or("Page.maybe")?,
       },
       first: first.ok_or("Page.first")?,
       feed: feed.list.ok_or("Page.feed")?,
@@ -173,8 +174,8 @@ impl<'de, T: Param<Scope, Groto>> PartialDecode<'de, Groto, Obj<T>> for PartialP
     sel: &Sel<T>,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
-    type Part<T> = <T as Selectable>::Partial;
-    type PartValue<T> = <T as Selectable>::PartialValue;
+    type Part<T> = <T as OwnedShape>::Partial;
+    type PartValue<T> = <T as OwnedShape>::PartialValue;
     let mut b = r.sub()?;
     let (mut items, mut feed) = (
       Fill::<Vec<Part<T>>>::default(),
@@ -442,8 +443,8 @@ impl<'a, T: Param<Scope, Groto> + 'a> IntoOwnedShape<Groto, PartialPage<T>>
   for PartialPageRef<'a, T>
 {
   fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<PartialPage<T>, DecodeError> {
-    type Pv<T> = <T as Selectable>::PartialValue;
-    type Pl<T> = Vec<<T as Selectable>::Partial>;
+    type Pv<T> = <T as OwnedShape>::PartialValue;
+    type Pl<T> = Vec<<T as OwnedShape>::Partial>;
     let list = |v: &Option<<T as Shape<Groto>>::PartialListRef<'a>>,
                 cx: &mut DecodeCx<'_, Groto>| {
       v.as_ref()
@@ -695,11 +696,13 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
     meta: Meta::new(b.since(0), unknown, unselected, below),
   })
 }
-impl<T: Param<Scope, Groto>> Shape<Groto> for Page<T> {
+impl<T: EncodeParam<Scope, Groto>> Encodable<Groto> for Page<T> {
   type Value = Obj<T>;
   type Single = Obj<T>;
   type Element = Obj<T>;
   const STREAM_ELEMENT: Option<WireType> = None;
+}
+impl<T: Param<Scope, Groto>> Shape<Groto> for Page<T> {
   fn check_form(
     r: &mut Reader<'_>,
     _: Place,

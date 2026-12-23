@@ -16,7 +16,7 @@ pub struct Tree<T: Nullness<Scope>> {
   pub next: Option<Box<Tree<T>>>,
 }
 #[derive(Clone, Debug, PartialEq)]
-pub struct PartialTree<T: Selectable> {
+pub struct PartialTree<T: OwnedShape> {
   pub value: Option<T::PartialValue>,
   pub kids: Option<Vec<PartialTree<T>>>,
   pub next: Option<Box<PartialTree<T>>>,
@@ -79,6 +79,8 @@ impl<T: Nullness<Scope>> Nullness<Scope> for Tree<T> {
 impl<T: Arg<Scope>> Selectable for Tree<T> {
   type Selector = TreeSelector<T::Selector>;
   type Null = Never;
+}
+impl<T: OwnedArg<Scope>> OwnedShape for Tree<T> {
   type Partial = PartialTree<T>;
   type PartialValue = PartialTree<T>;
   fn absent() -> Option<Self> {
@@ -100,9 +102,9 @@ impl<T: Arg<Scope>> Selectable for Tree<T> {
         Some(v) => T::complete_value(v)?,
         None => T::absent().ok_or("Tree.value")?,
       },
-      kids: <Vec<Tree<T>> as Selectable>::complete_value(p.kids.ok_or("Tree.kids")?)?,
+      kids: <Vec<Tree<T>> as OwnedShape>::complete_value(p.kids.ok_or("Tree.kids")?)?,
       next: match p.next {
-        Some(v) => <Option<Box<Tree<T>>> as Selectable>::complete_value(v)?,
+        Some(v) => <Option<Box<Tree<T>>> as OwnedShape>::complete_value(v)?,
         None => None,
       },
     })
@@ -118,7 +120,7 @@ impl<T: Arg<Scope>> Message for Tree<T> {
     sel.contains(field)
   }
 }
-impl<T: Selectable> Keep<TreeSelector<T::Selector>> for PartialTree<T> {
+impl<T: OwnedShape> Keep<TreeSelector<T::Selector>> for PartialTree<T> {
   fn keep(&mut self, sel: &TreeSelector<T::Selector>) -> Result<(), Edited> {
     keep_field(&mut self.value, &sel.value)?;
     keep_field(&mut self.kids, &*sel.kids.get())?;
@@ -127,13 +129,13 @@ impl<T: Selectable> Keep<TreeSelector<T::Selector>> for PartialTree<T> {
 }
 
 // --- the binary flavor
-type Val<T> = <T as Shape<Groto>>::Value;
-type Sing<T> = <T as Shape<Groto>>::Single;
+type Val<T> = <T as Encodable<Groto>>::Value;
+type Sing<T> = <T as Encodable<Groto>>::Single;
 type Obj<T> = ObjectMarker<Tree<T>>;
 type Kids<T> = ListMarker<Obj<T>>;
 type Sel<T> = TreeSelector<<T as Selectable>::Selector>;
 
-fn field_of<T: Param<Scope, Groto>>(key: Key) -> Option<(TreeIndex, Form)> {
+fn field_of<T: EncodeParam<Scope, Groto>>(key: Key) -> Option<(TreeIndex, Form)> {
   match key.tag {
     1 => value_form::<T>(key).map(|form| (TreeIndex::Value, form)),
     2 => list_form::<Obj<T>>(key).map(|form| (TreeIndex::Kids, form)),
@@ -157,7 +159,7 @@ fn encode_fields<T, VM, V, N>(
   cx: &mut WriteCx<'_, Groto>,
 ) -> Result<(), EncodeError>
 where
-  T: Param<Scope, Groto>,
+  T: EncodeParam<Scope, Groto>,
   VM: Wire<Groto, Selector = <T as Selectable>::Selector>,
   V: PartialEncode<Groto, VM>,
   N: PartialEncode<Groto, Obj<T>>,
@@ -174,7 +176,7 @@ fn forward_fields<T, VM, V, N>(
   cx: &mut WriteCx<'_, Groto>,
 ) -> Result<(), EncodeError>
 where
-  T: Param<Scope, Groto>,
+  T: EncodeParam<Scope, Groto>,
   VM: Wire<Groto>,
   V: Forward<Groto, VM>,
   N: Forward<Groto, Obj<T>>,
@@ -183,13 +185,13 @@ where
   put_field::<Kids<T>, Vec<N>>(b, 2, p.kids, &Forwarded, cx)?;
   put_field::<Obj<T>, Box<N>>(b, 3, p.next, &Forwarded, cx)
 }
-body_codec!([T: Param<Scope, Groto>] Tree<T>, Obj<T>, |s, sel, b, cx| {
+body_codec!([T: EncodeParam<Scope, Groto>] Tree<T>, Obj<T>, |s, sel, b, cx| {
   let p = Parts { value: Some(&s.value), kids: Some(&s.kids), next: s.next.as_ref() };
   encode_fields::<T, Sing<T>, T, Tree<T>>(p, sel, b, cx)
 });
 body_codec!([T: Param<Scope, Groto>] PartialTree<T>, Obj<T>, |s, sel, b, cx| {
   let p = Parts { value: s.value.as_ref(), kids: s.kids.as_ref(), next: s.next.as_ref() };
-  encode_fields::<T, Val<T>, <T as Selectable>::PartialValue, PartialTree<T>>(p, sel, b, cx)
+  encode_fields::<T, Val<T>, <T as OwnedShape>::PartialValue, PartialTree<T>>(p, sel, b, cx)
 });
 body_codec!(['a, T: Param<Scope, Groto> + 'a] TreeRef<'a, T>, Obj<T>, |s, sel, b, cx| {
   encode_fields::<T, Sing<T>, <T as Shape<Groto>>::Ref<'a>, TreeRef<'a, T>>(s.parts(), sel, b, cx)
@@ -232,7 +234,7 @@ impl<'de, T: Param<Scope, Groto>> Decode<'de, Groto, Obj<T>> for Tree<T> {
     Ok(Tree {
       value: match value {
         Some(v) => v,
-        None => <T as Selectable>::absent().ok_or("Tree.value")?,
+        None => <T as OwnedShape>::absent().ok_or("Tree.value")?,
       },
       kids: kids.list.ok_or("Tree.kids")?,
       next,
@@ -255,7 +257,7 @@ impl<'de, T: Param<Scope, Groto>> PartialDecode<'de, Groto, Obj<T>> for PartialT
       match field_of::<T>(key).filter(|(f, _)| sel.contains(*f)) {
         Some((TreeIndex::Value, form)) => {
           one_value(form)?;
-          value = Some(<<T as Selectable>::PartialValue as PartialDecode<
+          value = Some(<<T as OwnedShape>::PartialValue as PartialDecode<
             'de,
             Groto,
             Val<T>,
@@ -484,7 +486,7 @@ impl<'a, T: Param<Scope, Groto> + 'a> IntoOwnedShape<Groto, PartialTree<T>>
       Some(v) => Some(
         <<T as Shape<Groto>>::PartialRefValue<'a> as IntoOwnedShape<
           Groto,
-          <T as Selectable>::PartialValue,
+          <T as OwnedShape>::PartialValue,
         >>::to_owned_shape(v, cx)?,
       ),
       None => None,
@@ -709,11 +711,13 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
     meta: Meta::new(b.since(0), unknown, unselected, below),
   })
 }
-impl<T: Param<Scope, Groto>> Shape<Groto> for Tree<T> {
+impl<T: EncodeParam<Scope, Groto>> Encodable<Groto> for Tree<T> {
   type Value = Obj<T>;
   type Single = Obj<T>;
   type Element = Obj<T>;
   const STREAM_ELEMENT: Option<WireType> = None;
+}
+impl<T: Param<Scope, Groto>> Shape<Groto> for Tree<T> {
   fn check_form(
     r: &mut Reader<'_>,
     _: Place,

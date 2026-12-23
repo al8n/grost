@@ -4,8 +4,8 @@
 use crate::{grost::*, groto::*};
 use core::marker::PhantomData;
 
-type Sing<T> = <T as Shape<Groto>>::Single;
-type Elem<T> = <T as Shape<Groto>>::Element;
+type Sing<T> = <T as Encodable<Groto>>::Single;
+type Elem<T> = <T as Encodable<Groto>>::Element;
 
 pub enum ListAt<RB> {
   Packed(RB),

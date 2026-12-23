@@ -57,15 +57,21 @@ pub fn list_form<M: Wire<Groto>>(key: Key) -> Option<Form> {
     _ => None,
   }
 }
-/// The part of a field that holds one value. A container that fills the field has one packed
-/// record, and a record of one of its elements is told apart, so that it can be refused.
-pub fn value_form<T: Shape<Groto>>(key: Key) -> Option<Form> {
+/// The part of a field whose marker a label names, so that nothing is asked of its type.
+pub fn leaf_form<M: Wire<Groto>>(key: Key) -> Option<Form> {
   match key.wire {
-    w if Some(w) == <<T as Shape<Groto>>::Value as Wire<Groto>>::WIRE_TYPE => Some(Form::Value),
+    w if Some(w) == M::WIRE_TYPE => Some(Form::Value),
     WireType::Extended if key.ext == NULL_ELEMENT => Some(Form::NullElement),
-    w if Some(w) == stream_wire(<T as Shape<Groto>>::STREAM_ELEMENT) => Some(Form::Element),
     _ => None,
   }
+}
+/// The part of a field that holds one value. A container that fills the field has one packed
+/// record, and a record of one of its elements is told apart, so that it can be refused.
+pub fn value_form<T: Encodable<Groto>>(key: Key) -> Option<Form> {
+  leaf_form::<<T as Encodable<Groto>>::Value>(key).or_else(|| {
+    let element = stream_wire(<T as Encodable<Groto>>::STREAM_ELEMENT);
+    (Some(key.wire) == element).then_some(Form::Element)
+  })
 }
 /// What a field that holds one value says to the form of its record.
 pub fn one_value(form: Form) -> Result<(), DecodeError> {
@@ -743,7 +749,7 @@ pub fn check_list<T: Shape<Groto>>(
     Form::Value | Form::Element => <T as Shape<Groto>>::check_form(r, Place::Single, cx),
     Form::NullElement => {
       r.sub()?.end()?;
-      nullable::<Groto, <T as Shape<Groto>>::Single>()
+      nullable::<Groto, <T as Encodable<Groto>>::Single>()
     }
   }
 }

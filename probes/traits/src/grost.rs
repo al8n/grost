@@ -345,6 +345,13 @@ pub trait Forward<F: Flavor, M: Wire<F>>: Encode<F, M> {
     self.encode(out, cx)
   }
 }
+/// Reads a value. One that borrows keeps what the input lends: then `'de` outlives what is
+/// borrowed.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` cannot be read as `{M}` under `{F}`",
+  note = "a reference is read where the input can lend what it points to: `&str`, and `&[u8]` under the label `bytes`",
+  note = "every other reference points to a value that no input holds, so a type with such a field is written and not read"
+)]
 pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
   /// What a null element becomes. `None` for every type that has no null.
   fn null() -> Option<Self> {
@@ -688,11 +695,21 @@ impl<S, K, V: Keep<S>> Keep<S> for BTreeMap<K, V> {
 // --- the flavor-free facts of a Rust type
 pub enum Never {}
 pub enum Maybe {}
-/// What a Rust type is under every flavor: its selector, whether it has a null, its owned shapes.
-pub trait Selectable: Sized {
+/// What every type says of itself, a borrow too: what is selected of it, and whether it has a null.
+pub trait Selectable {
   type Selector: Selector;
-  /// `Maybe` for `Option<T>` and a pointer to one, `Never` for the rest.
+  /// `Maybe` for `Option<T>` and for a pointer or a reference to one, `Never` for the rest.
   type Null;
+}
+/// The owned shapes of a type: the type itself, the same with some of its fields, and the way from
+/// one to the other. They are the same under every flavor. A borrow has none of it, because nothing
+/// can be turned back into a borrow.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` has no partial form",
+  note = "a reference, or a type with a lifetime parameter, has one form, its own. It is written, whole or in part, and read where the input can lend what it holds",
+  note = "derive the type with owned fields, and it has a partial form, a borrowed one that reads without a copy, and a lazy one"
+)]
+pub trait OwnedShape: Selectable + Sized {
   /// The partial shape as an element, its null kept.
   type Partial: Keep<Self::Selector>;
   /// The partial shape at a field, never an `Option`.
@@ -712,8 +729,9 @@ pub trait Message: Selectable {
 }
 
 // --- sets of bounds, each with one blanket impl
-pub trait Codec<F: Flavor, M: Wire<F>>: PartialEncode<F, M> + for<'de> Decode<'de, F, M> {}
-impl<F: Flavor, M: Wire<F>, T: PartialEncode<F, M> + for<'de> Decode<'de, F, M>> Codec<F, M> for T {}
+/// Reads from an input of any lifetime, so it keeps nothing of it.
+pub trait DecodeOwned<F: Flavor, M: Wire<F>>: for<'de> Decode<'de, F, M> {}
+impl<F: Flavor, M: Wire<F>, T: for<'de> Decode<'de, F, M>> DecodeOwned<F, M> for T {}
 pub trait PartialCodec<F: Flavor, M: Wire<F>>:
   PartialEncode<F, M> + for<'de> PartialDecode<'de, F, M>
 {
@@ -796,18 +814,20 @@ pub trait LazyPartialShape<F: Flavor, T: Shape<F>> {
   fn to_owned_shape(
     &self,
     cx: &mut DecodeCx<'_, F>,
-  ) -> Result<<T as Selectable>::Partial, DecodeError>;
+  ) -> Result<<T as OwnedShape>::Partial, DecodeError>;
 }
 
-// --- the shapes of a Rust type under one flavor
-/// Every bound that generic code needs is written here, once.
-pub trait Shape<F: Flavor>:
-  Selectable<
-    Partial: PartialCodec<F, <Self as Shape<F>>::Element>
-               + PartialCodec<F, <Self as Shape<F>>::Single>,
-    PartialValue: PartialCodec<F, <Self as Shape<F>>::Value>,
-  > + Codec<F, <Self as Shape<F>>::Element>
-  + Codec<F, <Self as Shape<F>>::Single>
+// --- a Rust type under one flavor
+/// How a flavor writes a type that stands without a label: its schema type, in each of the places
+/// where a value can stand. A borrow has it too, so a function that only writes asks for this.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` has no encoding of its own under `{F}`",
+  note = "a type of another crate is written through a label at its field, such as `as = ..`, or through a newtype"
+)]
+pub trait Encodable<F: Flavor>:
+  Selectable
+  + PartialEncode<F, <Self as Encodable<F>>::Element>
+  + PartialEncode<F, <Self as Encodable<F>>::Single>
 {
   /// The schema type without its null.
   type Value: Wire<F, Selector = <Self as Selectable>::Selector>;
@@ -820,16 +840,32 @@ pub trait Shape<F: Flavor>:
   /// Where `Self` fills a type parameter, a reader refuses a record of this type. There is no
   /// default, because a container that forgot this constant would lose such a list in silence.
   const STREAM_ELEMENT: Option<F::WireType>;
-
+}
+/// The shapes of a type that borrow from an input, eager and lazy. Every bound that generic code
+/// needs for reading is written here, once.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` has no borrowed and no lazy form under `{F}`",
+  note = "a reference, or a type with a lifetime parameter, has one form, its own. It is written, whole or in part, and read where the input can lend what it holds",
+  note = "derive the type with owned fields, and it has a partial form, a borrowed one that reads without a copy, and a lazy one"
+)]
+pub trait Shape<F: Flavor>:
+  OwnedShape<
+    Partial: PartialCodec<F, <Self as Encodable<F>>::Element>
+               + PartialCodec<F, <Self as Encodable<F>>::Single>,
+    PartialValue: PartialCodec<F, <Self as Encodable<F>>::Value>,
+  > + Encodable<F>
+  + DecodeOwned<F, <Self as Encodable<F>>::Element>
+  + DecodeOwned<F, <Self as Encodable<F>>::Single>
+{
   type Ref<'a>: Borrowed<F, Self::Element, Self> + Borrowed<F, Self::Single, Self>
   where
     Self: 'a;
-  type PartialRef<'a>: Borrowed<F, Self::Element, <Self as Selectable>::Partial>
-    + Borrowed<F, Self::Single, <Self as Selectable>::Partial>
+  type PartialRef<'a>: Borrowed<F, Self::Element, <Self as OwnedShape>::Partial>
+    + Borrowed<F, Self::Single, <Self as OwnedShape>::Partial>
     + Keep<<Self as Selectable>::Selector>
   where
     Self: 'a;
-  type PartialRefValue<'a>: Borrowed<F, Self::Value, <Self as Selectable>::PartialValue>
+  type PartialRefValue<'a>: Borrowed<F, Self::Value, <Self as OwnedShape>::PartialValue>
     + Keep<<Self as Selectable>::Selector>
   where
     Self: 'a;
@@ -842,7 +878,7 @@ pub trait Shape<F: Flavor>:
   type NullListRef<'a>: BorrowedList<'a, F, NullMarker<Self::Element>, Option<Self>, Option<Self::Ref<'a>>>
   where
     Self: 'a;
-  type PartialListRef<'a>: BorrowedList<'a, F, Self::Element, <Self as Selectable>::Partial, Self::PartialRef<'a>>
+  type PartialListRef<'a>: BorrowedList<'a, F, Self::Element, <Self as OwnedShape>::Partial, Self::PartialRef<'a>>
     + Keep<<Self as Selectable>::Selector>
   where
     Self: 'a;
@@ -850,7 +886,7 @@ pub trait Shape<F: Flavor>:
       'a,
       F,
       NullMarker<Self::Element>,
-      Option<<Self as Selectable>::Partial>,
+      Option<<Self as OwnedShape>::Partial>,
       Option<Self::PartialRef<'a>>,
     > + Keep<<Self as Selectable>::Selector>
   where
@@ -943,7 +979,7 @@ impl<'de, F: Flavor, T: Shape<F>> Elements<'de, F> for Discard<T> {
     T::check_form(r, Place::Element, cx)
   }
   fn null(&mut self) -> Result<(), DecodeError> {
-    nullable::<F, <T as Shape<F>>::Element>()
+    nullable::<F, <T as Encodable<F>>::Element>()
   }
 }
 impl<'de, F: Flavor, K: Shape<F>, V: Shape<F>> Entries<'de, F> for Discard<(K, V)> {
@@ -957,7 +993,7 @@ impl<'de, F: Flavor, K: Shape<F>, V: Shape<F>> Entries<'de, F> for Discard<(K, V
     V::check_form(r, Place::Element, cx)
   }
   fn null(&mut self) -> Result<(), DecodeError> {
-    nullable::<F, <V as Shape<F>>::Element>()
+    nullable::<F, <V as Encodable<F>>::Element>()
   }
 }
 /// A null where `M` stands.
@@ -969,45 +1005,62 @@ pub fn nullable<F: Flavor, M: Wire<F>>() -> Result<(), DecodeError> {
   }
 }
 
-/// A type argument in a tree's scope `S`, under every flavor: `T!` differs from `T` in its null
-/// alone.
+/// A type argument in a tree's scope `S`, a borrow too: `T!` differs from `T` in its null alone.
 pub trait Arg<S>:
   Selectable
-  + Nullness<
-    S,
-    NonNull: Selectable<
-      Selector = <Self as Selectable>::Selector,
-      Null = Never,
-      PartialValue = <Self as Selectable>::PartialValue,
-    >,
-  >
+  + Nullness<S, NonNull: Selectable<Selector = <Self as Selectable>::Selector, Null = Never>>
 {
 }
 impl<S, T> Arg<S> for T
 where
   T: Selectable + Nullness<S>,
-  <T as Nullness<S>>::NonNull: Selectable<
-      Selector = <T as Selectable>::Selector,
-      Null = Never,
-      PartialValue = <T as Selectable>::PartialValue,
-    >,
+  <T as Nullness<S>>::NonNull: Selectable<Selector = <T as Selectable>::Selector, Null = Never>,
 {
 }
-/// The same under one flavor. `T!` has no null, so its `Single` is its `Value`.
-pub trait Param<S, F: Flavor>:
+/// One that owns what it holds, so there is a partial shape. `T!` has the same partial value.
+pub trait OwnedArg<S>:
   Arg<S>
-  + Shape<F>
+  + OwnedShape
+  + Nullness<S, NonNull: OwnedShape<PartialValue = <Self as OwnedShape>::PartialValue>>
+{
+}
+impl<S, T> OwnedArg<S> for T
+where
+  T: Arg<S> + OwnedShape + Nullness<S>,
+  <T as Nullness<S>>::NonNull: OwnedShape<PartialValue = <T as OwnedShape>::PartialValue>,
+{
+}
+/// One that a flavor can write. `T!` has no null, so its `Single` is its `Value`.
+pub trait EncodeParam<S, F: Flavor>:
+  Arg<S>
+  + Encodable<F>
   + Nullness<
     S,
-    NonNull: Shape<F, Value = <Self as Shape<F>>::Value, Single = <Self as Shape<F>>::Value>,
+    NonNull: Encodable<
+      F,
+      Value = <Self as Encodable<F>>::Value,
+      Single = <Self as Encodable<F>>::Value,
+    >,
   >
+{
+}
+impl<S, F, T> EncodeParam<S, F> for T
+where
+  F: Flavor,
+  T: Arg<S> + Encodable<F> + Nullness<S>,
+  <T as Nullness<S>>::NonNull:
+    Encodable<F, Value = <T as Encodable<F>>::Value, Single = <T as Encodable<F>>::Value>,
+{
+}
+/// One that has every shape there.
+pub trait Param<S, F: Flavor>:
+  OwnedArg<S> + EncodeParam<S, F> + Shape<F> + Nullness<S, NonNull: Shape<F>>
 {
 }
 impl<S, F, T> Param<S, F> for T
 where
   F: Flavor,
-  T: Arg<S> + Shape<F> + Nullness<S>,
-  <T as Nullness<S>>::NonNull:
-    Shape<F, Value = <T as Shape<F>>::Value, Single = <T as Shape<F>>::Value>,
+  T: OwnedArg<S> + EncodeParam<S, F> + Shape<F> + Nullness<S>,
+  <T as Nullness<S>>::NonNull: Shape<F>,
 {
 }

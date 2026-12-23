@@ -61,14 +61,14 @@ pub enum AMessageInASet {}
 /// is not equal to itself.
 ///
 /// ```
-/// use traits::{grost::{KeyMarker, Shape}, groto::Groto};
-/// fn key<K: Shape<Groto>>() where <K as Shape<Groto>>::Element: KeyMarker {}
+/// use traits::{grost::{Encodable, KeyMarker}, groto::Groto};
+/// fn key<K: Encodable<Groto>>() where <K as Encodable<Groto>>::Element: KeyMarker {}
 /// key::<u32>();
 /// ```
 ///
 /// ```compile_fail,E0277
-/// use traits::{grost::{KeyMarker, Shape}, groto::Groto};
-/// fn key<K: Shape<Groto>>() where <K as Shape<Groto>>::Element: KeyMarker {}
+/// use traits::{grost::{Encodable, KeyMarker}, groto::Groto};
+/// fn key<K: Encodable<Groto>>() where <K as Encodable<Groto>>::Element: KeyMarker {}
 /// key::<f32>();
 /// ```
 pub enum AFloatAsAKey {}

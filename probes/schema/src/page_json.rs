@@ -4,14 +4,14 @@ use crate::{NonNull, Scope, page::*};
 use text::*;
 use traits::{grost::*, lazy_values, vec_lists};
 
-type Val<T> = <T as Shape<Json>>::Value;
-type Sing<T> = <T as Shape<Json>>::Single;
-type Items<T> = ListMarker<<T as Shape<Json>>::Element>;
+type Val<T> = <T as Encodable<Json>>::Value;
+type Sing<T> = <T as Encodable<Json>>::Single;
+type Items<T> = ListMarker<<T as Encodable<Json>>::Element>;
 type Obj<T> = ObjectMarker<Page<T>>;
 type Sel<T> = PageSelector<<T as Selectable>::Selector>;
 
 /// One member. A null field is left out, so `present` is asked first.
-fn member<M: Wire<Json>, V: PartialEncode<Json, M>>(
+pub(crate) fn member<M: Wire<Json>, V: PartialEncode<Json, M>>(
   name: &str,
   v: Option<&V>,
   sel: Option<&M::Selector>,
@@ -45,7 +45,7 @@ fn write<T, VM, I, V, N>(
   cx: &mut WriteCx<'_, Json>,
 ) -> Result<(), EncodeError>
 where
-  T: Shape<Json>,
+  T: Encodable<Json>,
   VM: Wire<Json, Selector = <T as Selectable>::Selector>,
   I: PartialEncode<Json, Items<T>>,
   V: PartialEncode<Json, VM>,
@@ -73,7 +73,7 @@ macro_rules! shape_encode { ([$($g:tt)*] $ty:ty, $vm:ty, |$s:ident| $parts:expr)
     fn partial_encode(&self, sel: &Sel<T>, out: &mut String, cx: &mut WriteCx<'_, Json>) -> Result<(), EncodeError> { let $s = self; write::<T, $vm, _, _, _>($parts, Some(sel), out, cx) }
   }
 } }
-shape_encode!([T: Param<Scope, Json>] Page<T>, Sing<T>,
+shape_encode!([T: EncodeParam<Scope, Json>] Page<T>, Sing<T>,
   |s| Parts { items: Some(&s.items), maybe: Some(&s.maybe), first: Some(&s.first), feed: Some(&s.feed) });
 shape_encode!([T: Param<Scope, Json>] PartialPage<T>, Val<T>,
   |s| Parts { items: s.items.as_ref(), maybe: s.maybe.as_ref(), first: s.first.as_ref(), feed: s.feed.as_ref() });
@@ -133,7 +133,7 @@ impl<'de, T: Param<Scope, Json>> Decode<'de, Json, Obj<T>> for Page<T> {
       items: items.ok_or("items")?,
       maybe: match maybe {
         Some(v) => v,
-        None => <T as Selectable>::absent().ok_or("maybe")?,
+        None => <T as OwnedShape>::absent().ok_or("maybe")?,
       },
       first: first.ok_or("first")?,
       feed: feed.ok_or("feed")?,
@@ -155,28 +155,28 @@ impl<'de, T: Param<Scope, Json>> PartialDecode<'de, Json, Obj<T>> for PartialPag
     members(r, |name, r| {
       match name {
         "items" => {
-          p.items = Some(<Vec<<T as Selectable>::Partial> as PartialDecode<
+          p.items = Some(<Vec<<T as OwnedShape>::Partial> as PartialDecode<
             'de,
             Json,
             Items<T>,
           >>::partial_decode(r, &sel.items, cx)?)
         }
         "maybe" => {
-          p.maybe = Some(<<T as Selectable>::PartialValue as PartialDecode<
+          p.maybe = Some(<<T as OwnedShape>::PartialValue as PartialDecode<
             'de,
             Json,
             Val<T>,
           >>::partial_decode(r, &sel.maybe, cx)?)
         }
         "first" => {
-          p.first = Some(<<T as Selectable>::PartialValue as PartialDecode<
+          p.first = Some(<<T as OwnedShape>::PartialValue as PartialDecode<
             'de,
             Json,
             Val<T>,
           >>::partial_decode(r, &sel.first, cx)?)
         }
         "feed" => {
-          p.feed = Some(<Vec<<T as Selectable>::Partial> as PartialDecode<
+          p.feed = Some(<Vec<<T as OwnedShape>::Partial> as PartialDecode<
             'de,
             Json,
             Items<T>,
@@ -276,8 +276,8 @@ impl<'a, T: Param<Scope, Json> + 'a> IntoOwnedShape<Json, PartialPage<T>>
   for PartialPageJsonRef<'a, T>
 {
   fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Json>) -> Result<PartialPage<T>, DecodeError> {
-    type Pv<T> = <T as Selectable>::PartialValue;
-    type Pl<T> = Vec<<T as Selectable>::Partial>;
+    type Pv<T> = <T as OwnedShape>::PartialValue;
+    type Pl<T> = Vec<<T as OwnedShape>::Partial>;
     let list = |v: &Option<<T as Shape<Json>>::PartialListRef<'a>>, cx: &mut DecodeCx<'_, Json>| {
       v.as_ref()
         .map(|v| {
@@ -313,11 +313,13 @@ impl<'a, T: Param<Scope, Json> + 'a> Keep<Sel<T>> for PartialPageJsonRef<'a, T> 
     keep_field(&mut self.feed, &sel.feed)
   }
 }
-impl<T: Param<Scope, Json>> Shape<Json> for Page<T> {
+impl<T: EncodeParam<Scope, Json>> Encodable<Json> for Page<T> {
   type Value = Obj<T>;
   type Single = Obj<T>;
   type Element = Obj<T>;
   const STREAM_ELEMENT: Option<()> = None;
+}
+impl<T: Param<Scope, Json>> Shape<Json> for Page<T> {
   fn check_form(
     r: &mut Reader<'_>,
     _: Place,

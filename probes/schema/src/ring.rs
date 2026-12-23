@@ -113,19 +113,21 @@ impl<S, R: Keep<S>> Keep<S> for Ring<R> {
 impl<T: Selectable> Selectable for Ring<T> {
   type Selector = T::Selector;
   type Null = Never;
+}
+impl<T: OwnedShape> OwnedShape for Ring<T> {
   type Partial = Ring<T::Partial>;
   type PartialValue = Ring<T::Partial>;
   fn absent() -> Option<Self> {
     None
   }
   fn into_partial(self) -> Self::Partial {
-    Ring(<Vec<T> as Selectable>::into_partial(self.0))
+    Ring(<Vec<T> as OwnedShape>::into_partial(self.0))
   }
   fn into_partial_value(self) -> Option<Self::PartialValue> {
     Some(self.into_partial())
   }
   fn complete(partial: Self::Partial) -> Result<Self, Incomplete> {
-    <Vec<T> as Selectable>::complete(partial.0).map(Ring)
+    <Vec<T> as OwnedShape>::complete(partial.0).map(Ring)
   }
   fn complete_value(partial: Self::PartialValue) -> Result<Self, Incomplete> {
     Self::complete(partial)
@@ -133,11 +135,13 @@ impl<T: Selectable> Selectable for Ring<T> {
 }
 /// Under every flavor, from here: the flavor lays the list out, and the element names the borrowed
 /// list.
+impl<F: Flavor, T: Encodable<F>> Encodable<F> for Ring<T> {
+  type Value = ListMarker<<T as Encodable<F>>::Element>;
+  type Single = ListMarker<<T as Encodable<F>>::Element>;
+  type Element = ListMarker<<T as Encodable<F>>::Element>;
+  const STREAM_ELEMENT: Option<F::WireType> = <<T as Encodable<F>>::Single as Wire<F>>::WIRE_TYPE;
+}
 impl<F: Flavor, T: Shape<F>> Shape<F> for Ring<T> {
-  type Value = ListMarker<<T as Shape<F>>::Element>;
-  type Single = ListMarker<<T as Shape<F>>::Element>;
-  type Element = ListMarker<<T as Shape<F>>::Element>;
-  const STREAM_ELEMENT: Option<F::WireType> = <<T as Shape<F>>::Single as Wire<F>>::WIRE_TYPE;
   type Ref<'a>
     = RingRef<<T as Shape<F>>::ListRef<'a>>
   where

@@ -4,8 +4,8 @@
 //! A probe: nothing in it ships.
 use core::str::FromStr;
 use traits::{
-  grost::*, lazy_values, leaf_partial_decode, leaf_partial_encode, number_shape,
-  numbers::NumberItem, vec_lists,
+  grost::*, labelled::BytesMarker, lazy_values, leaf_partial_decode, leaf_partial_encode,
+  number_shape, numbers::NumberItem, vec_lists,
 };
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -304,7 +304,7 @@ impl Keep<bool> for JsonStr<'_> {
   }
 }
 /// The texts here need no escape.
-impl Encode<Json, StringMarker> for String {
+impl Encode<Json, StringMarker> for str {
   fn encoded_len(&self, _: &mut SizeCx<'_, Json>) -> usize {
     self.len() + 2
   }
@@ -312,11 +312,30 @@ impl Encode<Json, StringMarker> for String {
     <JsonStr<'_> as Encode<Json, StringMarker>>::encode(&JsonStr(self), out, cx)
   }
 }
+impl Encode<Json, StringMarker> for String {
+  fn encoded_len(&self, cx: &mut SizeCx<'_, Json>) -> usize {
+    <str as Encode<Json, StringMarker>>::encoded_len(self, cx)
+  }
+  fn encode(&self, out: &mut String, cx: &mut WriteCx<'_, Json>) -> Result<(), EncodeError> {
+    <str as Encode<Json, StringMarker>>::encode(self, out, cx)
+  }
+}
+/// An input can lend a text only where it stands without an escape.
+impl<'de: 'a, 'a> Decode<'de, Json, StringMarker> for &'a str {
+  fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Json>) -> Result<Self, DecodeError> {
+    let raw = r.raw_str()?;
+    if raw.contains('\\') {
+      return Err("an escape in a borrowed text");
+    }
+    Ok(raw)
+  }
+}
 impl<'de> Decode<'de, Json, StringMarker> for String {
   fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Json>) -> Result<Self, DecodeError> {
     r.raw_str().map(String::from)
   }
 }
+leaf_partial_encode!(Json, StringMarker, str);
 leaf_partial_encode!(Json, StringMarker, String);
 leaf_partial_decode!(Json, StringMarker, String);
 impl IntoOwnedShape<Json, String> for JsonStr<'_> {
@@ -325,13 +344,40 @@ impl IntoOwnedShape<Json, String> for JsonStr<'_> {
   }
 }
 
+// Bytes are written in hexadecimal digits, so no input can lend them.
+impl Wire<Json> for BytesMarker {
+  const WIRE_TYPE: Option<()> = Some(());
+}
+impl Encode<Json, BytesMarker> for [u8] {
+  fn encoded_len(&self, _: &mut SizeCx<'_, Json>) -> usize {
+    2 * self.len() + 2
+  }
+  fn encode(&self, out: &mut String, _: &mut WriteCx<'_, Json>) -> Result<(), EncodeError> {
+    out.push('"');
+    for byte in self {
+      out.push_str(&format!("{byte:02x}"));
+    }
+    out.push('"');
+    Ok(())
+  }
+}
+leaf_partial_encode!(Json, BytesMarker, [u8]);
+
+impl Encodable<Json> for str {
+  type Value = StringMarker;
+  type Single = StringMarker;
+  type Element = StringMarker;
+  const STREAM_ELEMENT: Option<()> = None;
+}
 macro_rules! json_leaf {
   ($l:lifetime, $ty:ty, $m:ty, $ref:ty, |$r:ident| $read:expr) => {
-    impl Shape<Json> for $ty {
+    impl Encodable<Json> for $ty {
       type Value = $m;
       type Single = $m;
       type Element = $m;
       const STREAM_ELEMENT: Option<()> = None;
+    }
+    impl Shape<Json> for $ty {
       type Ref<$l> = $ref;
       type PartialRef<$l> = $ref;
       type PartialRefValue<$l> = $ref;

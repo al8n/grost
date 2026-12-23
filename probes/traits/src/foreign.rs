@@ -244,9 +244,9 @@ macro_rules! leaf {
     $crate::number_shape!(
       $f,
       $ty,
-      <<$ty as $crate::foreign::Proxy>::Repr as $crate::grost::Shape<$f>>::Value,
-      <<$ty as $crate::foreign::Proxy>::Repr as $crate::grost::Shape<$f>>::Single,
-      <<$ty as $crate::foreign::Proxy>::Repr as $crate::grost::Shape<$f>>::Element
+      <<$ty as $crate::foreign::Proxy>::Repr as $crate::grost::Encodable<$f>>::Value,
+      <<$ty as $crate::foreign::Proxy>::Repr as $crate::grost::Encodable<$f>>::Single,
+      <<$ty as $crate::foreign::Proxy>::Repr as $crate::grost::Encodable<$f>>::Element
     );
   };
   ($ty:ty: $($f:ty),+ $(,)?) => {

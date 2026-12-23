@@ -183,6 +183,28 @@ macro_rules! list_codec { ($ty:ident) => {
   };
 } }
 list_codec!(Vec);
+// A slice is written as a list.
+impl<F: Flavor, M: Wire<F>, E: Encode<F, M>> Encode<F, ListMarker<M>> for [E] {
+  fn encoded_len(&self, cx: &mut SizeCx<'_, F>) -> usize {
+    F::list_len::<M, E, _, _>(self.iter(), &Whole, cx)
+  }
+  fn encode(&self, out: &mut F::Writer<'_>, cx: &mut WriteCx<'_, F>) -> Result<(), EncodeError> {
+    F::write_list::<M, E, _, _>(self.iter(), &Whole, out, cx)
+  }
+}
+impl<F: Flavor, M: Wire<F>, E: PartialEncode<F, M>> PartialEncode<F, ListMarker<M>> for [E] {
+  fn partial_encoded_len(&self, sel: &M::Selector, cx: &mut SizeCx<'_, F>) -> usize {
+    F::list_len::<M, E, _, _>(self.iter(), &Select(sel), cx)
+  }
+  fn partial_encode(
+    &self,
+    sel: &M::Selector,
+    out: &mut F::Writer<'_>,
+    cx: &mut WriteCx<'_, F>,
+  ) -> Result<(), EncodeError> {
+    F::write_list::<M, E, _, _>(self.iter(), &Select(sel), out, cx)
+  }
+}
 /// From any borrowed list of elements that become `T`: a `Vec` of them, or a view of numbers. It is
 /// written over every list type, which this crate alone may do.
 impl<F: Flavor, T, L: IntoOwnedList<F, T>> IntoOwnedShape<F, Vec<T>> for L {

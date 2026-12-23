@@ -36,10 +36,10 @@ fn sent<M: Wire<Groto>>(shape: &impl Forward<Groto, M>) -> Result<Vec<u8>, Encod
 fn six_shapes<M>(value: &M, body: &[u8], sel: &<M as Selectable>::Selector)
 where
   M: Shape<Groto> + PartialEq + Debug,
-  <M as Selectable>::Partial: PartialEq + Debug,
+  <M as OwnedShape>::Partial: PartialEq + Debug,
 {
-  type One<M> = <M as Shape<Groto>>::Single;
-  type Part<M> = <M as Selectable>::Partial;
+  type One<M> = <M as Encodable<Groto>>::Single;
+  type Part<M> = <M as OwnedShape>::Partial;
   let ctx = groto::Context::default();
   let mut cx = DecodeCx::<Groto>::new(&ctx, 1 << 20);
   let bytes = [&[body.len() as u8][..], body].concat();
@@ -91,7 +91,7 @@ where
   let mut narrowed = whole();
   Keep::keep(&mut narrowed, sel).unwrap();
   assert_eq!(narrowed, owned);
-  assert_eq!(<M as Selectable>::complete(whole()).unwrap(), *value);
+  assert_eq!(<M as OwnedShape>::complete(whole()).unwrap(), *value);
 }
 /// What a shape writes, as one value under the marker `M`.
 fn written<M: Wire<Groto>, T: Encode<Groto, M>>(value: &T) -> Vec<u8> {
@@ -109,8 +109,8 @@ fn every_shape<T>(p: Page<T>, sel: PageSelector<<T as Selectable>::Selector>) ->
 where
   T: Param<Scope, Groto> + Param<Scope, Json> + PartialEq + Debug + Clone,
   NonNull<T>: PartialEq + Debug + Clone,
-  <T as Selectable>::Partial: PartialEq + Debug + Clone,
-  <T as Selectable>::PartialValue: PartialEq + Debug + Clone,
+  <T as OwnedShape>::Partial: PartialEq + Debug + Clone,
+  <T as OwnedShape>::PartialValue: PartialEq + Debug + Clone,
 {
   let ctx = groto::Context::default();
   type G<T> = ObjectMarker<Page<T>>;
@@ -176,7 +176,7 @@ where
   let mut lazy = <Page<T> as Shape<Groto>>::lazy(&value[..], Place::Single, &cx).unwrap();
   assert_eq!(
     lazy.maybe().unwrap().is_some(),
-    <T as Encode<Groto, <T as Shape<Groto>>::Single>>::present(&p.maybe)
+    <T as Encode<Groto, <T as Encodable<Groto>>::Single>>::present(&p.maybe)
   );
   LazyShape::<Groto, Page<T>>::validate(&mut lazy, &mut cx).unwrap();
   assert_eq!(
@@ -193,7 +193,7 @@ where
         let mut cx = DecodeCx::<Groto>::new(&ctx, 1 << 20);
         got.push(match e {
           Some(v) => LazyShape::<Groto, T>::to_owned_shape(&v, &mut cx)?,
-          None => <T as Selectable>::absent().ok_or("null")?,
+          None => <T as OwnedShape>::absent().ok_or("null")?,
         });
         Ok(())
       })
@@ -215,13 +215,13 @@ where
     let (Some(list), Some(owned)) = (list, owned) else {
       continue;
     };
-    let mut got: Vec<<T as Selectable>::Partial> = Vec::new();
+    let mut got: Vec<<T as OwnedShape>::Partial> = Vec::new();
     list
       .each(|e| {
         let mut cx = DecodeCx::<Groto>::new(&ctx, 1 << 20);
         got.push(match e {
           Some(v) => LazyPartialShape::<Groto, T>::to_owned_shape(&v, &mut cx)?,
-          None => <T as Selectable>::into_partial(<T as Selectable>::absent().ok_or("null")?),
+          None => <T as OwnedShape>::into_partial(<T as OwnedShape>::absent().ok_or("null")?),
         });
         Ok(())
       })

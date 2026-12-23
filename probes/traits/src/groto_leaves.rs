@@ -185,7 +185,7 @@ impl Encode<Groto, StringMarker> for String {
     self.as_str().encode(out, cx)
   }
 }
-impl<'de> Decode<'de, Groto, StringMarker> for &'de str {
+impl<'de: 'a, 'a> Decode<'de, Groto, StringMarker> for &'a str {
   fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
     let mut s = r.sub()?;
     core::str::from_utf8(s.rest()).map_err(|_| "utf-8")
@@ -204,6 +204,15 @@ impl IntoOwnedShape<Groto, String> for &str {
     Ok(String::from(*self))
   }
 }
+macro_rules! text { ($($ty:ty),*) => {$(
+  impl Encodable<Groto> for $ty {
+    type Value = StringMarker;
+    type Single = StringMarker;
+    type Element = StringMarker;
+    const STREAM_ELEMENT: Option<WireType> = None;
+  }
+)*} }
+text!(str, String);
 impl Shape<Groto> for String {
   fn check_form(
     r: &mut Reader<'_>,
@@ -212,10 +221,6 @@ impl Shape<Groto> for String {
   ) -> Result<(), DecodeError> {
     <&str as Decode<'_, Groto, StringMarker>>::decode(r, cx).map(|_| ())
   }
-  type Value = StringMarker;
-  type Single = StringMarker;
-  type Element = StringMarker;
-  const STREAM_ELEMENT: Option<WireType> = None;
   type Ref<'a> = &'a str;
   type PartialRef<'a> = &'a str;
   type PartialRefValue<'a> = &'a str;

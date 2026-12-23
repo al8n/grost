@@ -55,15 +55,16 @@ pub struct OptionsRef<'a> {
 }
 
 // One private alias for each projection, so that a wrong option is reported once.
-type AMarker = <<Id as Shape<Groto>>::Single as WithWire<Fixed64>>::Out;
-type BMarker = <<UserId as Shape<Groto>>::Single as WithWire<Fixed64>>::Out;
-type CMarker = ListMarker<<<Id as Shape<Groto>>::Element as WithPacked<Varint>>::Out>;
-type DMarker = <<Ids as Shape<Groto>>::Single as Repacked<Varint>>::Out;
-type EMarker = <<Option<u64> as Shape<Groto>>::Single as WithWire<Fixed64>>::Out;
-type FMarker = <<<UnixMillis as Proxy>::Repr as Shape<Groto>>::Single as WithWire<Fixed64>>::Out;
-type GItem = <<UnixMillis as Proxy>::Repr as Shape<Groto>>::Element;
+type AMarker = <<Id as Encodable<Groto>>::Single as WithWire<Fixed64>>::Out;
+type BMarker = <<UserId as Encodable<Groto>>::Single as WithWire<Fixed64>>::Out;
+type CMarker = ListMarker<<<Id as Encodable<Groto>>::Element as WithPacked<Varint>>::Out>;
+type DMarker = <<Ids as Encodable<Groto>>::Single as Repacked<Varint>>::Out;
+type EMarker = <<Option<u64> as Encodable<Groto>>::Single as WithWire<Fixed64>>::Out;
+type FMarker =
+  <<<UnixMillis as Proxy>::Repr as Encodable<Groto>>::Single as WithWire<Fixed64>>::Out;
+type GItem = <<UnixMillis as Proxy>::Repr as Encodable<Groto>>::Element;
 type GMarker = ListMarker<ListMarker<GItem>>;
-type HMarker = ListMarker<<<UserId as Shape<Groto>>::Element as WithPacked<Varint>>::Out>;
+type HMarker = ListMarker<<<UserId as Encodable<Groto>>::Element as WithPacked<Varint>>::Out>;
 
 // A concrete message knows each identifier whole. An encoding that no field can have fails here,
 // when the message is compiled.

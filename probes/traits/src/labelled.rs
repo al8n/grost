@@ -50,14 +50,19 @@ impl Encode<Groto, BytesMarker> for [u8] {
 }
 leaf_partial_encode!(Groto, BytesMarker, [u8]);
 impl Forward<Groto, BytesMarker> for &[u8] {}
+impl<'de: 'a, 'a> Decode<'de, Groto, BytesMarker> for &'a [u8] {
+  fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    <BytesMarker as Leaf<Groto>>::decode_ref(r, cx)
+  }
+}
 // beside `impl<F, M, E: Encode<F, M>> Encode<F, ListMarker<M>> for Vec<E>`: another marker, so no
 // overlap
 impl Encode<Groto, BytesMarker> for Vec<u8> {
   fn encoded_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
-    self.as_slice().encoded_len(cx)
+    <[u8] as Encode<Groto, BytesMarker>>::encoded_len(self, cx)
   }
   fn encode(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
-    self.as_slice().encode(out, cx)
+    <[u8] as Encode<Groto, BytesMarker>>::encode(self, out, cx)
   }
 }
 impl<'de> Decode<'de, Groto, BytesMarker> for Vec<u8> {

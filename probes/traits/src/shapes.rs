@@ -52,17 +52,19 @@ macro_rules! lazy_values {
     }
   };
 }
-/// `Shape<$f>` for a number: it is itself wherever it stands, and its lists are the flavor's own.
-/// The three markers are those of a value, of one behind an identifier, and of one in a packed
+/// What a number is under `$f`: it is itself wherever it stands, and its lists are the flavor's
+/// own. The three markers are those of a value, of one behind an identifier, and of one in a packed
 /// list.
 #[macro_export]
 macro_rules! number_shape {
   ($f:ty, $ty:ty, $value:ty, $single:ty, $element:ty) => {
-    impl $crate::grost::Shape<$f> for $ty {
+    impl $crate::grost::Encodable<$f> for $ty {
       type Value = $value;
       type Single = $single;
       type Element = $element;
       const STREAM_ELEMENT: Option<<$f as $crate::grost::Flavor>::WireType> = None;
+    }
+    impl $crate::grost::Shape<$f> for $ty {
       type Ref<'a> = $ty;
       type PartialRef<'a> = $ty;
       type PartialRefValue<'a> = $ty;
@@ -216,9 +218,9 @@ impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyPartialShape<F, T> for LazyPartialVa
   fn to_owned_shape(
     &self,
     cx: &mut DecodeCx<'_, F>,
-  ) -> Result<<T as Selectable>::Partial, DecodeError> {
+  ) -> Result<<T as OwnedShape>::Partial, DecodeError> {
     let r = self.to_eager(cx)?;
-    <T::PartialRef<'_> as IntoOwnedShape<F, <T as Selectable>::Partial>>::to_owned_shape(&r, cx)
+    <T::PartialRef<'_> as IntoOwnedShape<F, <T as OwnedShape>::Partial>>::to_owned_shape(&r, cx)
   }
 }
 
@@ -226,6 +228,8 @@ impl<RB: Chunk, F: Flavor, T: Shape<F>> LazyPartialShape<F, T> for LazyPartialVa
 impl<T: Selectable<Null = Never>> Selectable for Option<T> {
   type Selector = T::Selector;
   type Null = Maybe;
+}
+impl<T: OwnedShape + Selectable<Null = Never>> OwnedShape for Option<T> {
   type Partial = Option<T::Partial>;
   type PartialValue = T::PartialValue;
   fn absent() -> Option<Self> {
@@ -244,11 +248,13 @@ impl<T: Selectable<Null = Never>> Selectable for Option<T> {
     T::complete_value(partial).map(Some)
   }
 }
-impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
-  type Value = <T as Shape<F>>::Value;
-  type Single = NullMarker<<T as Shape<F>>::Single>;
-  type Element = NullMarker<<T as Shape<F>>::Element>;
+impl<F: Flavor, T: Encodable<F> + Selectable<Null = Never>> Encodable<F> for Option<T> {
+  type Value = <T as Encodable<F>>::Value;
+  type Single = NullMarker<<T as Encodable<F>>::Single>;
+  type Element = NullMarker<<T as Encodable<F>>::Element>;
   const STREAM_ELEMENT: Option<F::WireType> = T::STREAM_ELEMENT;
+}
+impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
   type Ref<'a>
     = Option<T::Ref<'a>>
   where
@@ -347,10 +353,23 @@ impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
   }
 }
 
-// --- pointers
-impl<T: Selectable> Selectable for Box<T> {
-  type Selector = T::Selector;
-  type Null = T::Null;
+// --- pointers and references
+/// What points to a `T` says what `T` says, and is written as `T` is. A reference stops here.
+macro_rules! points_to { ($($ty:ty),*) => {$(
+  impl<T: Selectable + ?Sized> Selectable for $ty {
+    type Selector = T::Selector;
+    type Null = T::Null;
+  }
+  impl<F: Flavor, T: Encodable<F> + ?Sized> Encodable<F> for $ty {
+    type Value = <T as Encodable<F>>::Value;
+    type Single = <T as Encodable<F>>::Single;
+    type Element = <T as Encodable<F>>::Element;
+    const STREAM_ELEMENT: Option<F::WireType> = <T as Encodable<F>>::STREAM_ELEMENT;
+  }
+)*} }
+points_to!(&T, Box<T>, Rc<T>, Arc<T>);
+
+impl<T: OwnedShape> OwnedShape for Box<T> {
   type Partial = Box<T::Partial>;
   type PartialValue = Box<T::PartialValue>;
   fn absent() -> Option<Self> {
@@ -372,14 +391,12 @@ impl<T: Selectable> Selectable for Box<T> {
 /// `Rc` and `Arc` cannot give away what they point to, so `T` and its partial shapes have to be
 /// `Clone`. They keep their pointer in the owned partial shape.
 macro_rules! shared_pointer { ($($ptr:ident),*) => {$(
-  impl<T> Selectable for $ptr<T>
+  impl<T> OwnedShape for $ptr<T>
   where
-    T: Selectable + Clone,
+    T: OwnedShape + Clone,
     T::Partial: Clone,
     T::PartialValue: Clone,
   {
-    type Selector = T::Selector;
-    type Null = T::Null;
     type Partial = $ptr<T::Partial>;
     type PartialValue = $ptr<T::PartialValue>;
     fn absent() -> Option<Self> { T::absent().map($ptr::new) }
@@ -391,16 +408,12 @@ macro_rules! shared_pointer { ($($ptr:ident),*) => {$(
 )*} }
 shared_pointer!(Rc, Arc);
 
-/// A pointer to a `T` is what `T` is, and every pointer borrows as a `Box`.
+/// Every pointer borrows as a `Box`.
 macro_rules! pointer_shape { ($ptr:ident [$($bound:tt)*]) => {
 impl<F: Flavor, T: Shape<F>> Shape<F> for $ptr<T>
 where
   $($bound)*
 {
-  type Value = <T as Shape<F>>::Value;
-  type Single = <T as Shape<F>>::Single;
-  type Element = <T as Shape<F>>::Element;
-  const STREAM_ELEMENT: Option<F::WireType> = T::STREAM_ELEMENT;
   type Ref<'a>
     = Box<T::Ref<'a>>
   where
@@ -485,8 +498,8 @@ where
 }
 } }
 pointer_shape!(Box []);
-pointer_shape!(Rc [T: Clone, <T as Selectable>::Partial: Clone, <T as Selectable>::PartialValue: Clone]);
-pointer_shape!(Arc [T: Clone, <T as Selectable>::Partial: Clone, <T as Selectable>::PartialValue: Clone]);
+pointer_shape!(Rc [T: Clone, <T as OwnedShape>::Partial: Clone, <T as OwnedShape>::PartialValue: Clone]);
+pointer_shape!(Arc [T: Clone, <T as OwnedShape>::Partial: Clone, <T as OwnedShape>::PartialValue: Clone]);
 
 /// A container's value has one form, wherever it stands: the four other decoders are the first two.
 macro_rules! one_form {
@@ -535,10 +548,21 @@ macro_rules! one_form {
   };
 }
 
-// --- Vec<T>
-impl<T: Selectable> Selectable for Vec<T> {
-  type Selector = T::Selector;
-  type Null = Never;
+// --- Vec<T>, and [T], which is written and never read
+macro_rules! list { ($($ty:ty),*) => {$(
+  impl<T: Selectable> Selectable for $ty {
+    type Selector = T::Selector;
+    type Null = Never;
+  }
+  impl<F: Flavor, T: Encodable<F>> Encodable<F> for $ty {
+    type Value = ListMarker<<T as Encodable<F>>::Element>;
+    type Single = ListMarker<<T as Encodable<F>>::Element>;
+    type Element = ListMarker<<T as Encodable<F>>::Element>;
+    const STREAM_ELEMENT: Option<F::WireType> = <<T as Encodable<F>>::Single as Wire<F>>::WIRE_TYPE;
+  }
+)*} }
+list!(Vec<T>, [T]);
+impl<T: OwnedShape> OwnedShape for Vec<T> {
   type Partial = Vec<T::Partial>;
   type PartialValue = Vec<T::Partial>;
   fn absent() -> Option<Self> {
@@ -558,10 +582,6 @@ impl<T: Selectable> Selectable for Vec<T> {
   }
 }
 impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
-  type Value = ListMarker<<T as Shape<F>>::Element>;
-  type Single = ListMarker<<T as Shape<F>>::Element>;
-  type Element = ListMarker<<T as Shape<F>>::Element>;
-  const STREAM_ELEMENT: Option<F::WireType> = <<T as Shape<F>>::Single as Wire<F>>::WIRE_TYPE;
   type Ref<'a>
     = T::ListRef<'a>
   where
@@ -582,7 +602,7 @@ impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
     _: Place,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<(), DecodeError> {
-    F::read_list::<<T as Shape<F>>::Element, _>(r, &mut Discard::<T>::new(), cx)
+    F::read_list::<<T as Encodable<F>>::Element, _>(r, &mut Discard::<T>::new(), cx)
   }
   fn decode_ref<'a>(
     r: &mut F::Reader<'a>,
@@ -591,7 +611,7 @@ impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
   where
     Self: 'a,
   {
-    <T::ListRef<'a> as ReadList<'a, F, <T as Shape<F>>::Element, T::Ref<'a>>>::read(
+    <T::ListRef<'a> as ReadList<'a, F, <T as Encodable<F>>::Element, T::Ref<'a>>>::read(
       r,
       || T::absent_ref(),
       |r, cx| T::decode_ref_element(r, cx),
@@ -606,7 +626,7 @@ impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
   where
     Self: 'a,
   {
-    <T::PartialListRef<'a> as ReadList<'a, F, <T as Shape<F>>::Element, T::PartialRef<'a>>>::read(
+    <T::PartialListRef<'a> as ReadList<'a, F, <T as Encodable<F>>::Element, T::PartialRef<'a>>>::read(
       r,
       || T::absent_partial_ref(),
       |r, cx| T::decode_partial_ref_element(r, sel, cx),
@@ -616,9 +636,14 @@ impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
 }
 
 // --- BTreeSet<T>: a member is a leaf, never null and never partial
-impl<T: Selectable<Selector = bool, Null = Never, Partial = T> + Ord> Selectable for BTreeSet<T> {
+impl<T: Selectable<Selector = bool, Null = Never>> Selectable for BTreeSet<T> {
   type Selector = bool;
   type Null = Never;
+}
+impl<T> OwnedShape for BTreeSet<T>
+where
+  T: OwnedShape<Partial = T> + Selectable<Selector = bool, Null = Never> + Ord,
+{
   type Partial = Self;
   type PartialValue = Self;
   fn absent() -> Option<Self> {
@@ -642,15 +667,21 @@ impl<T> Keep<bool> for BTreeSet<T> {
     Ok(())
   }
 }
-impl<F: Flavor, T: Shape<F> + Selectable<Selector = bool, Null = Never, Partial = T> + Ord> Shape<F>
-  for BTreeSet<T>
+impl<F: Flavor, T> Encodable<F> for BTreeSet<T>
 where
-  <T as Shape<F>>::Element: KeyMarker,
+  T: Encodable<F> + Selectable<Selector = bool, Null = Never>,
+  <T as Encodable<F>>::Element: KeyMarker,
 {
-  type Value = SetMarker<<T as Shape<F>>::Element>;
-  type Single = SetMarker<<T as Shape<F>>::Element>;
-  type Element = SetMarker<<T as Shape<F>>::Element>;
-  const STREAM_ELEMENT: Option<F::WireType> = <<T as Shape<F>>::Single as Wire<F>>::WIRE_TYPE;
+  type Value = SetMarker<<T as Encodable<F>>::Element>;
+  type Single = SetMarker<<T as Encodable<F>>::Element>;
+  type Element = SetMarker<<T as Encodable<F>>::Element>;
+  const STREAM_ELEMENT: Option<F::WireType> = <<T as Encodable<F>>::Single as Wire<F>>::WIRE_TYPE;
+}
+impl<F: Flavor, T> Shape<F> for BTreeSet<T>
+where
+  T: Shape<F> + OwnedShape<Partial = T> + Selectable<Selector = bool, Null = Never> + Ord,
+  <T as Encodable<F>>::Element: KeyMarker,
+{
   type Ref<'a>
     = T::ListRef<'a>
   where
@@ -671,7 +702,7 @@ where
     _: Place,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<(), DecodeError> {
-    F::read_list::<<T as Shape<F>>::Element, _>(r, &mut Discard::<T>::new(), cx)
+    F::read_list::<<T as Encodable<F>>::Element, _>(r, &mut Discard::<T>::new(), cx)
   }
   fn decode_ref<'a>(
     r: &mut F::Reader<'a>,
@@ -680,7 +711,7 @@ where
   where
     Self: 'a,
   {
-    <T::ListRef<'a> as ReadList<'a, F, <T as Shape<F>>::Element, T::Ref<'a>>>::read(
+    <T::ListRef<'a> as ReadList<'a, F, <T as Encodable<F>>::Element, T::Ref<'a>>>::read(
       r,
       || T::absent_ref(),
       |r, cx| T::decode_ref_element(r, cx),
@@ -695,7 +726,7 @@ where
   where
     Self: 'a,
   {
-    <T::PartialListRef<'a> as ReadList<'a, F, <T as Shape<F>>::Element, T::PartialRef<'a>>>::read(
+    <T::PartialListRef<'a> as ReadList<'a, F, <T as Encodable<F>>::Element, T::PartialRef<'a>>>::read(
       r,
       || T::absent_partial_ref(),
       |r, cx| T::decode_partial_ref_element(r, &true, cx),
@@ -705,9 +736,11 @@ where
 }
 
 // --- BTreeMap<K, V>: a key is never null and never partial
-impl<K: Selectable<Null = Never> + Ord, V: Selectable> Selectable for BTreeMap<K, V> {
+impl<K: Selectable<Null = Never>, V: Selectable> Selectable for BTreeMap<K, V> {
   type Selector = V::Selector;
   type Null = Never;
+}
+impl<K: OwnedShape + Selectable<Null = Never> + Ord, V: OwnedShape> OwnedShape for BTreeMap<K, V> {
   type Partial = BTreeMap<K, V::Partial>;
   type PartialValue = BTreeMap<K, V::Partial>;
   fn absent() -> Option<Self> {
@@ -732,15 +765,21 @@ impl<K: Selectable<Null = Never> + Ord, V: Selectable> Selectable for BTreeMap<K
     Self::complete(partial)
   }
 }
+impl<F: Flavor, K: Encodable<F> + Selectable<Null = Never>, V: Encodable<F>> Encodable<F>
+  for BTreeMap<K, V>
+where
+  <K as Encodable<F>>::Element: KeyMarker,
+{
+  type Value = MapMarker<<K as Encodable<F>>::Element, <V as Encodable<F>>::Element>;
+  type Single = MapMarker<<K as Encodable<F>>::Element, <V as Encodable<F>>::Element>;
+  type Element = MapMarker<<K as Encodable<F>>::Element, <V as Encodable<F>>::Element>;
+  const STREAM_ELEMENT: Option<F::WireType> = Some(F::MAP);
+}
 impl<F: Flavor, K: Shape<F> + Selectable<Null = Never> + Ord, V: Shape<F>> Shape<F>
   for BTreeMap<K, V>
 where
-  <K as Shape<F>>::Element: KeyMarker,
+  <K as Encodable<F>>::Element: KeyMarker,
 {
-  type Value = MapMarker<<K as Shape<F>>::Element, <V as Shape<F>>::Element>;
-  type Single = MapMarker<<K as Shape<F>>::Element, <V as Shape<F>>::Element>;
-  type Element = MapMarker<<K as Shape<F>>::Element, <V as Shape<F>>::Element>;
-  const STREAM_ELEMENT: Option<F::WireType> = Some(F::MAP);
   type Ref<'a>
     = Vec<(K::Ref<'a>, V::Ref<'a>)>
   where
@@ -762,7 +801,7 @@ where
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<(), DecodeError> {
     let mut sink = Discard::<(K, V)>::new();
-    F::read_map::<<K as Shape<F>>::Element, <V as Shape<F>>::Element, _>(r, &mut sink, cx)
+    F::read_map::<<K as Encodable<F>>::Element, <V as Encodable<F>>::Element, _>(r, &mut sink, cx)
   }
   fn decode_ref<'a>(
     r: &mut F::Reader<'a>,
@@ -783,7 +822,7 @@ where
         Ok(())
       },
     };
-    F::read_map::<<K as Shape<F>>::Element, <V as Shape<F>>::Element, _>(r, &mut sink, cx)?;
+    F::read_map::<<K as Encodable<F>>::Element, <V as Encodable<F>>::Element, _>(r, &mut sink, cx)?;
     Ok(out)
   }
   fn decode_partial_ref<'a>(
@@ -808,7 +847,7 @@ where
         Ok(())
       },
     };
-    F::read_map::<<K as Shape<F>>::Element, <V as Shape<F>>::Element, _>(r, &mut sink, cx)?;
+    F::read_map::<<K as Encodable<F>>::Element, <V as Encodable<F>>::Element, _>(r, &mut sink, cx)?;
     Ok(out)
   }
 }

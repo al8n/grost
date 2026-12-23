@@ -8,6 +8,8 @@ macro_rules! whole_leaf {
     impl $crate::grost::Selectable for $ty {
       type Selector = bool;
       type Null = $crate::grost::Never;
+    }
+    impl $crate::grost::OwnedShape for $ty {
       type Partial = Self;
       type PartialValue = Self;
       fn absent() -> Option<Self> {
@@ -59,6 +61,10 @@ numbers!(u32, u64, i64, f32);
 keys!(u32, u64, i64);
 
 whole_leaf!(String);
+impl Selectable for str {
+  type Selector = bool;
+  type Null = Never;
+}
 impl KeyMarker for StringMarker {}
 impl Keep<bool> for &str {
   fn keep(&mut self, _: &bool) -> Result<(), Edited> {

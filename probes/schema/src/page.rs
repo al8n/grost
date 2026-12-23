@@ -13,7 +13,7 @@ pub struct Page<T: Nullness<Scope>> {
 }
 /// One type under every flavor. `maybe: T` and `first: T!` have the same partial value.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PartialPage<T: Selectable> {
+pub struct PartialPage<T: OwnedShape> {
   pub items: Option<Vec<T::Partial>>,
   pub maybe: Option<T::PartialValue>,
   pub first: Option<T::PartialValue>,
@@ -90,6 +90,8 @@ impl<S: Selector> PageSelector<S> {
 impl<T: Arg<Scope>> Selectable for Page<T> {
   type Selector = PageSelector<T::Selector>;
   type Null = Never;
+}
+impl<T: OwnedArg<Scope>> OwnedShape for Page<T> {
   type Partial = PartialPage<T>;
   type PartialValue = PartialPage<T>;
   fn absent() -> Option<Self> {
@@ -108,28 +110,28 @@ impl<T: Arg<Scope>> Selectable for Page<T> {
   }
   fn complete(p: PartialPage<T>) -> Result<Self, Incomplete> {
     Ok(Page {
-      items: <Vec<T> as Selectable>::complete(p.items.ok_or("Page.items")?)?,
+      items: <Vec<T> as OwnedShape>::complete(p.items.ok_or("Page.items")?)?,
       maybe: match p.maybe {
         Some(v) => T::complete_value(v)?,
         None => T::absent().ok_or("Page.maybe")?,
       },
-      first: <NonNull<T> as Selectable>::complete_value(p.first.ok_or("Page.first")?)?,
-      feed: <Vec<T> as Selectable>::complete(p.feed.ok_or("Page.feed")?)?,
+      first: <NonNull<T> as OwnedShape>::complete_value(p.first.ok_or("Page.first")?)?,
+      feed: <Vec<T> as OwnedShape>::complete(p.feed.ok_or("Page.feed")?)?,
     })
   }
   fn complete_value(p: PartialPage<T>) -> Result<Self, Incomplete> {
     Self::complete(p)
   }
 }
-impl<T: Arg<Scope>> From<Page<T>> for PartialPage<T> {
+impl<T: OwnedArg<Scope>> From<Page<T>> for PartialPage<T> {
   fn from(p: Page<T>) -> Self {
     p.into_partial()
   }
 }
-impl<T: Arg<Scope>> TryFrom<PartialPage<T>> for Page<T> {
+impl<T: OwnedArg<Scope>> TryFrom<PartialPage<T>> for Page<T> {
   type Error = Incomplete;
   fn try_from(p: PartialPage<T>) -> Result<Self, Incomplete> {
-    <Self as Selectable>::complete(p)
+    <Self as OwnedShape>::complete(p)
   }
 }
 impl<T: Arg<Scope>> Message for Page<T> {
@@ -140,7 +142,7 @@ impl<T: Arg<Scope>> Message for Page<T> {
   }
 }
 
-impl<T: Selectable> Keep<PageSelector<T::Selector>> for PartialPage<T> {
+impl<T: OwnedShape> Keep<PageSelector<T::Selector>> for PartialPage<T> {
   fn keep(&mut self, sel: &PageSelector<T::Selector>) -> Result<(), Edited> {
     keep_field(&mut self.items, &sel.items)?;
     keep_field(&mut self.maybe, &sel.maybe)?;
