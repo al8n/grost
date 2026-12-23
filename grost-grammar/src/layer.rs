@@ -55,6 +55,14 @@ pub struct Layer<S> {
 }
 
 impl<S> Layer<S> {
+  /// The layer of what is bytes by its place, at `span`.
+  pub(crate) const fn bytes(span: S) -> Self {
+    Self {
+      inside: Inside::Leaf(Spanned::new(LeafWord::Bytes, span)),
+      options: Options::none(),
+    }
+  }
+
   /// What the words say the layer is.
   pub const fn inside(&self) -> &Inside<S> {
     &self.inside
@@ -584,7 +592,13 @@ impl<S: Clone> Reader<'_, S> {
   }
 
   fn sort_wire<'e>(&mut self, entry: &'e Entry<S>, sorted: &mut Sorted<'e, S>) {
-    if !self.binary(entry) {
+    // `fixed128` and `fixed256` say what an array is, as `bytes` does, and nothing about the binary
+    // form.
+    let label = matches!(
+      entry.value(),
+      Value::Word(value) if matches!(value.value().as_str(), "fixed128" | "fixed256")
+    );
+    if !label && !self.binary(entry) {
       return;
     }
     let Value::Word(value) = entry.value() else {

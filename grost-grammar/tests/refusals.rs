@@ -386,7 +386,6 @@ fn row_28_a_binary_word_without_a_binary_flavor() {
     |word: &str| format!("`{word}` describes the binary form, and this type has no binary flavor");
   for (words, ty, word) in [
     ("«wire» = fixed64", "u64", "wire"),
-    ("«wire» = fixed256", "[u8; 32]", "wire"),
     ("list(«packed» = varint)", "Vec<u64>", "packed"),
     ("«stream»", "Vec<u64>", "stream"),
     ("«keep_source»", "Vec<Vec<u8>>", "keep_source"),
@@ -584,6 +583,7 @@ fn row_52_an_unknown_variant_of_another_type() {
     ("repr = i32", "u32", "i32"),
     ("", "u8", "u32"),
     ("", "u64", "u32"),
+    ("repr = i32", "::core::primitive::u32", "i32"),
   ] {
     check(
       &format!(
@@ -1304,6 +1304,7 @@ fn row_20_stream_of_one_value() {
 fn row_61_through_a_null() {
   for (words, ty) in [
     ("«keep_source»", "Vec<Option<u32>>"),
+    ("«keep_source»", "Vec<::core::primitive::u32>"),
     (
       "«keep_source», list(nullable(wire = fixed256))",
       "Vec<Option<[u8; 32]>>",

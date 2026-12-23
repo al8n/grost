@@ -8,10 +8,10 @@ use syn::Ident;
 use crate::{
   entry::{Entry, Spanned, Value},
   field::{self, FieldCx, FieldModel, Flavors, Front, SkippedField, inline_capacity},
-  layer::TypeShape,
+  layer::{Layer, TypeShape},
   places::{Carrier, Number, Numbered, Places, check},
   refusal::{Opened, Place, Refusal, RefusalKind, Takes, TypeWordFault},
-  rust::Lending,
+  rust::{Lending, primitive_name},
 };
 
 /// What an item is.
@@ -1100,7 +1100,7 @@ fn primitive_integer(ty: &syn::Type) -> Option<String> {
     syn::Type::Paren(inner) => primitive_integer(&inner.elem),
     syn::Type::Group(inner) => primitive_integer(&inner.elem),
     syn::Type::Path(path) if path.qself.is_none() => {
-      let name = path.path.get_ident()?.to_string();
+      let name = primitive_name(&path.path)?;
       INTEGERS.contains(&name.as_str()).then_some(name)
     }
     _ => None,
@@ -1241,8 +1241,13 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
       let read = variants(&items, &item, &options, &mut out);
       if kind == ItemKind::Union {
         for variant in &items {
-          for ty in &variant.types {
-            if let Some(span) = lending.look::<Span>(ty, None, false) {
+          let unknown = is_unknown(variant);
+          for (index, ty) in variant.types.iter().enumerate() {
+            // What stands second in the `unknown` variant is bytes by its place, so an input can
+            // lend it.
+            let bytes =
+              (unknown && index == 1).then(|| Layer::bytes(syn::spanned::Spanned::span(ty)));
+            if let Some(span) = lending.look(ty, bytes.as_ref(), false) {
               out.add(RefusalKind::BorrowsWithoutLifetime(name.clone()), &span);
             }
           }

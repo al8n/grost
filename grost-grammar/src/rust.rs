@@ -456,18 +456,11 @@ fn shape(ty: &Type, params: &[String]) -> Shape {
           Shape::Cow(lifetime.ident == "static", Box::new(held))
         }
         ("String", _) if last.arguments.is_none() => Shape::Text,
-        (name, _)
-          if last.arguments.is_none()
-            && path.leading_colon.is_none()
-            && path.segments.len() == 1 =>
-        {
-          match name {
-            "str" => Shape::Text,
-            _ if NUMBERS.contains(&name) => Shape::Number,
-            _ => Shape::Other,
-          }
-        }
-        (name, _) => container(name, &last.arguments, params),
+        (name, _) => match primitive_name(path).as_deref() {
+          Some("str") => Shape::Text,
+          Some(primitive) if NUMBERS.contains(&primitive) => Shape::Number,
+          _ => container(name, &last.arguments, params),
+        },
       }
     }),
     _ => Shape::Other,
@@ -809,7 +802,26 @@ fn is_name(ty: &Type, name: &str) -> bool {
     Type::Group(inner) => is_name(&inner.elem, name),
     Type::Path(TypePath {
       qself: None, path, ..
-    }) => path.is_ident(name),
+    }) => primitive_name(path).as_deref() == Some(name),
     _ => false,
   }
+}
+
+/// The name that `path` gives, without arguments: a single name, or a primitive under its full name,
+/// `core::primitive::u32` or `std::primitive::u32`, which generated code writes.
+pub(crate) fn primitive_name(path: &syn::Path) -> Option<String> {
+  let segments: Vec<&syn::PathSegment> = path.segments.iter().collect();
+  let last = match segments.as_slice() {
+    [only] if path.leading_colon.is_none() => *only,
+    [root, module, last]
+      if (root.ident == "core" || root.ident == "std")
+        && module.ident == "primitive"
+        && root.arguments.is_none()
+        && module.arguments.is_none() =>
+    {
+      *last
+    }
+    _ => return None,
+  };
+  last.arguments.is_none().then(|| plain(&last.ident))
 }

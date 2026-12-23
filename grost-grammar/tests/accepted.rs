@@ -462,6 +462,8 @@ fn what_an_input_can_lend() {
   read_as(", list(bytes)", "SmallVec<[&'a [u8]; 4]>", &["a"]);
   read_as(", map(value(bytes))", "HashMap<&'a str, &'a [u8]>", &["a"]);
   read_as("", "Lines<'a>", &["a"]);
+  read_as("", "&'a ::core::primitive::str", &["a"]);
+  read_as(", bytes", "&'a [::core::primitive::u8]", &["a"]);
 }
 
 #[test]
@@ -749,5 +751,43 @@ fn what_the_words_leave_to_the_compiler() {
   ] {
     let src = format!("struct S{generics} {{ #[grost(tag = 1, {words})] a: {ty} }}");
     model(&src);
+  }
+}
+
+#[test]
+fn the_bytes_of_an_unknown_member_can_be_lent() {
+  let src = |member: &str, bytes: &str| {
+    format!(
+      "#[non_exhaustive] enum M<'a> {{ #[grost(number = 1)] E({member}), \
+       #[grost(unknown)] U(u32, {bytes}) }}"
+    )
+  };
+  let lent = src("Event<'a>", "&'a [u8]");
+  let (borrows, unreadable, found) = borrowed(&lent);
+  assert!(borrows.is_some(), "{lent}");
+  assert_eq!((unreadable, found), (None, vec!["a".to_owned()]), "{lent}");
+  // The first `&` is the one that stops the reading.
+  for unread in [src("Event<'a>", "&'a [u32]"), src("&'a [u8]", "&'a [u8]")] {
+    let at = unread.find('&').expect("a reference");
+    assert_eq!(borrowed(&unread).1, Some((at, at + 1)), "{unread}");
+  }
+}
+
+#[test]
+fn a_tag_with_a_suffix_is_read() {
+  assert_eq!(
+    first_field("struct S { #[grost(tag = 5u8)] a: u32 }"),
+    "5 _"
+  );
+}
+
+#[test]
+fn a_label_is_right_without_a_binary_flavor() {
+  for (words, ty, expected) in [
+    ("wire = fixed256", "[u8; 32]", "- wire = fixed256"),
+    ("wire = fixed128", "[u8; 16]", "- wire = fixed128"),
+  ] {
+    let src = format!("#[grost(flavors(json))] struct S {{ #[grost({words})] a: {ty} }}");
+    assert_eq!(first_field(&src), expected, "{src}");
   }
 }
