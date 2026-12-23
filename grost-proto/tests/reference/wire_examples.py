@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """The groto wire format: a small encoder and a strict decoder, the reference that other implementations are compared
-with. Run: python3 -I wire_examples.py. It computes every worked example, checks every refusal and where it stands,
-and tries the selector's rules under two versions of a schema."""
+with. Run: python3 -I wire_examples.py. It computes every worked example, and checks every refusal and where it stands."""
 import struct
-from itertools import product
 
 VARINT, F64, LEN, PACKED, F128, F32, F256, EXT = range(8)
 NULL, NULL_ELEMENT = 1, 2                                  # the two Extended codes that are assigned
@@ -94,9 +92,13 @@ u32 = Type(VARINT, lambda r: r.varint(32), lambda r: struct.unpack('<I', r.take(
 u32v = Type(VARINT, lambda r: r.varint(32))                # `packed = varint`
 boole = Type(VARINT, lambda r: boolean(r.varint()), lambda r: boolean(r.take(1)[0]), 1)
 string = Type(LEN, utf8)
-def enum(listed, is_open=False):
+raw = Type(LEN, lambda r: r.sub().b)                       # the bytes as they are, for whoever looks at them later
+def enum(listed, is_open=False, numbers='u32'):
+    """`numbers`: the type that they have, one of u8, u16, u32, i8, i16 and i32."""
+    signed, bits = numbers[0] == 'i', int(numbers[1:])
     def one(r):
-        n = r.varint(32)
+        n = r.varint(32); n = n >> 1 ^ -(n & 1) if signed else n
+        if not -(signed << bits - 1) <= n < 1 << bits - signed: raise Refused('IntegerOverflow')
         if n not in listed and not is_open: raise Refused('UnknownEnumValue')
         return n
     return Type(VARINT, one)
@@ -165,13 +167,17 @@ class Map(Type):
         if r.left(): raise Refused('InvalidEntry')
         return k, v
 class Field:
-    """`blank`: the schema writes a type parameter there, and `t` is what fills it. Such a container comes packed only."""
-    def __init__(s, tag, t, nullable=False, clearable=False, blank=False):
-        s.tag, s.t, s.nullable, s.clearable, s.blank = tag, t, nullable or clearable, clearable, blank
+    """`blank`: the schema writes a type parameter there, and `t` is what fills it. Such a container comes packed only.
+    `default`: what an input's field reads as where no record came. If it may be null, a null in it has a record of its own. If
+    not, that record is refused: its sender meant a null, and the default is none."""
+    def __init__(s, tag, t, nullable=False, clearable=False, blank=False, default=None):
+        s.tag, s.t, s.nullable, s.blank, s.default = tag, t, nullable or clearable, blank, default
+        s.clearable = clearable or nullable and default is not None
 CLEARED = 'cleared'
 
 def body(r, fields, unknown=None):
-    """One message. In a whole one, a field that may not be null must be there. `unknown` gathers what is passed on."""
+    """One message. In a whole one, a field must be there that may not be null and has no default. `unknown` gathers what is
+    passed on."""
     by_tag, out, form = {f.tag: (name, f) for name, f in fields.items()}, {}, {}
     def once(name, new):
         old = form.get(name)
@@ -180,7 +186,8 @@ def body(r, fields, unknown=None):
         form[name] = new
     while r.left():
         start = r.i; tag, wt, code = r.key(); name, f = by_tag.get(tag, (None, None))
-        if f and code == NULL and f.clearable: r.skip(wt, code); once(name, 'null'); out[name] = CLEARED
+        if f and code == NULL and f.clearable: r.skip(wt, code); once(name, 'null'); out[name] = CLEARED if f.default is None else None
+        elif f and code == NULL and f.default is not None: r.skip(wt, code); raise Refused('UnexpectedNull')
         elif f and code == NULL_ELEMENT:
             r.skip(wt, code)
             if not (isinstance(f.t, List) and f.t.nullable) or f.blank: raise Refused('UnexpectedNullElement')
@@ -196,89 +203,10 @@ def body(r, fields, unknown=None):
     for name, f in fields.items():
         if form.get(name) == 'element': f.t.finish(out[name])
         if name not in out:
-            if r.whole and not f.nullable: raise Refused('MissingField')
-            out[name] = None
+            if r.whole and not f.nullable and f.default is None: raise Refused('MissingField')
+            out[name] = f.default if r.whole else None
     return out
 def decode(buf, fields, unknown=None, whole=True): return body(R(buf, whole), fields, unknown)
-
-# ---------------------------------------------------------------- the selector
-# A schema is {tag: LEAF, the schema of a message or a union, or an Interface}. A selection of a message is {tag:
-# 'none', 'whole', or a selection}. One of an interface is a pair: of its common fields, and of each type's own.
-LEAF, UNKNOWN = None, object()                              # UNKNOWN: a field that this reader does not have
-class Interface:
-    def __init__(s, common, types): s.common, s.types = common, types
-def tags(ts): return packed(ts, VAR)
-def write_selector(sel):
-    whole = [t for t, x in sel.items() if x == 'whole']; none = [t for t, x in sel.items() if x == 'none']
-    part = [(t, write_selector(x)) for t, x in sel.items() if isinstance(x, dict)]
-    if not whole and not part: return b''
-    if not none and not part: return key(1, VARINT) + varint(1)
-    side = (key(2, PACKED) + tags(whole) if whole else b'') if len(whole) <= len(none) else key(3, PACKED) + tags(none)
-    return side + (key(4, PACKED) + packed_map(part, VAR, BODY) if part else b'')
-def write_interface_selector(common, types):
-    """`types`: {id: the selection of that type's own fields}. Everything is `all`; all common fields alone are not."""
-    beyond = {i: settle(sel) for i, sel in sorted(types.items()) if sel and settle(sel) != 'none'}
-    everything = all(beyond.get(i) == 'whole' for i, sel in types.items() if sel)
-    if everything and settle(common) == 'whole': return EVERYTHING
-    out = write_selector(common)
-    if out == EVERYTHING: out = key(3, PACKED) + tags([])
-    entries = [(i, EVERYTHING if x == 'whole' else write_selector(x)) for i, x in beyond.items()]
-    return out + (key(5, PACKED) + packed_map(entries, VAR, BODY) if entries else b'')
-EVERYTHING = key(1, VARINT) + varint(1)
-
-raw = Type(LEN, lambda r: r.sub().b)
-SELECTOR = {'all': Field(1, boole, True), 'only': Field(2, List(u32v), True), 'except': Field(3, List(u32v), True),
-            'nested': Field(4, Map(u32v, raw), True), 'types': Field(5, Map(u32v, raw), True)}
-def read_selector(buf, kind=UNKNOWN):
-    """What a reader refuses is wrong under every version of the schema. It counts no fields. `kind` is the schema
-    of what the selector is for. Under a key that it does not know, a reader cannot tell a message from an interface."""
-    s = decode(buf, SELECTOR)
-    given = [k for k in SELECTOR if s[k] is not None]
-    def check(ok):
-        if not ok: raise Refused('InvalidSelector')
-    if 'all' in given: check(s['all'] and given == ['all']); return s
-    check(not ('only' in given and 'except' in given))
-    for k in given:
-        ts = [e[0] if k in ('nested', 'types') else e for e in s[k]]
-        check(all(a < b for a, b in zip([0] + ts, ts)) and (ts or k == 'except'))
-    if kind is not UNKNOWN and not isinstance(kind, Interface):
-        check('types' not in given)                         # a message and a union have no types
-        check(s['except'] != [] or 'nested' in given)       # "every field but none" is `all`
-    named = s['only'] or s['except'] or []
-    fields = {} if kind is UNKNOWN else kind.common if isinstance(kind, Interface) else kind
-    s['nested'], entries = {}, s['nested'] or []
-    for t, b in entries:
-        inner = fields.get(t, UNKNOWN); check(inner is not LEAF and t not in named)
-        sub = read_selector(b, inner); check(b and not sub['all']); s['nested'][t] = sub
-    s['types'], entries = {}, s['types'] or []
-    for t, b in entries:                                    # always the own fields of one type, known or not
-        sub = read_selector(b, kind.types.get(t, {}) if isinstance(kind, Interface) else {}); check(b); s['types'][t] = sub
-    return s
-def resolve(s, kind):
-    """What the reader takes from it: an unknown tag is kept out, and a part that is all or nothing becomes that."""
-    if isinstance(kind, Interface):
-        types = {}
-        for i, own in kind.types.items():
-            sub = s if s['all'] else s['types'].get(i)
-            types[i] = {t: 'none' for t in own} if sub is None else resolve(sub, own)
-            if sub and not s['all'] and not sub['all']:     # a tag that has become a common field, named for this type
-                moved = {t: k for t, k in kind.common.items() if t in (sub['only'] or []) or t in sub['nested']}
-                types[i].update(resolve({**sub, 'except': None}, moved))
-        return resolve(s, kind.common), types
-    out = {}
-    for t, inner in kind.items():
-        if s['all']: out[t] = 'whole'
-        elif t in s['nested']: out[t] = settle(resolve(s['nested'][t], inner))
-        elif s['except'] is not None: out[t] = 'none' if t in s['except'] else 'whole'
-        else: out[t] = 'whole' if t in (s['only'] or []) else 'none'
-    return out
-def settle(sel): return 'whole' if all(x == 'whole' for x in sel.values()) else 'none' if all(x == 'none' for x in sel.values()) else sel
-def restrict(sel, schema):
-    return {t: settle(restrict(sel[t], inner)) if isinstance(sel[t], dict) else sel[t] for t, inner in schema.items() if t in sel}
-def selections(schema):
-    """Every selection of a schema, each part being neither all nor nothing."""
-    options = [['none', 'whole'] + ([x for x in selections(i) if isinstance(settle(x), dict)] if i else []) for i in schema.values()]
-    return [dict(zip(schema, c)) for c in product(*options)]
 
 # ---------------------------------------------------------------- the worked examples
 def signed(r):
@@ -296,6 +224,7 @@ ada = key(1, VARINT) + varint(300) + key(2, LEN) + STR[0]('Ada') + key(4, VARINT
 f3 = lambda t, **k: {'x': Field(3, t, **k)}
 u32s, u32n, u32list = List(u32), List(u32, True), List(List(u32))
 media = {2: USER}
+ARGS = {'first': Field(1, i32, default=10), 'size': Field(2, u32, nullable=True, default=20)}
 ab = [('a', 1), ('b', None)]
 stream = lambda tag, wt, *values: b''.join(key(tag, wt) + v for v in values)
 
@@ -329,43 +258,10 @@ EXAMPLES = {   # number: (bytes, fields, the value they hold)
     25: (extended(3, 3, b'\xaa\xbb'), f3(string, nullable=True), None),
     26: (extended(7, NULL_ELEMENT), {'x': Field(7, u32n, clearable=True)}, [None]),
     27: (extended(9, NULL_ELEMENT), f3(string, nullable=True), None),
+    28: (key(10, VARINT) + varint(zigzag(-1)), {'x': Field(10, enum({-1, 0, 1}, numbers='i32'))}, -1),
+    29: (key(1, VARINT) + varint(zigzag(10)) + extended(2, NULL), ARGS, {'first': 10, 'size': None}),
+    30: (b'', ARGS, {'first': 10, 'size': 20}),
 }
-FIELD_5 = {1: 'none', 2: 'whole', 3: 'none'}                # of the message in field 5: its field 2 alone
-MESSAGE = {t: {1: LEAF, 2: LEAF, 3: LEAF} if t == 5 else LEAF for t in range(1, 10)}
-UNION = {n: {1: LEAF, 2: LEAF, 3: LEAF} for n in (1, 2, 3)}
-NODE = Interface({1: LEAF, 2: LEAF}, {300: {5: LEAF, 6: LEAF}, 301: {5: LEAF}})
-def pick(rest, **k): return {t: k.get(f'f{t}', rest) for t in range(1, 10)}
-SELECTORS = {  # what is selected: (what the selector is for, the one body a writer gives it)
-    'nothing': (MESSAGE, write_selector(pick('none'))),
-    'everything': (MESSAGE, write_selector(pick('whole'))),
-    'fields 1 and 2': (MESSAGE, write_selector(pick('none', f1='whole', f2='whole'))),
-    'all but 5': (MESSAGE, write_selector(pick('whole', f5='none'))),
-    'field 1, and field 2 of the message in 5': (MESSAGE, write_selector(pick('none', f1='whole', f5=FIELD_5))),
-    'only field 2 of the message in 5': (MESSAGE, write_selector(pick('none', f5=FIELD_5))),
-    'all nine, but of the message in 5 only field 2': (MESSAGE, write_selector(pick('whole', f5=FIELD_5))),
-    'of a union with three members: member 2 whole, and field 3 of member 1': (UNION, write_selector({1: {1: 'none', 2: 'none', 3: 'whole'}, 2: 'whole', 3: 'none'})),
-    'of an interface with the fields 1 and 2: field 1, and field 5 of the type 300': (NODE, write_interface_selector({1: 'whole', 2: 'none'}, {300: {5: 'whole', 6: 'none'}, 301: {5: 'none'}})),
-    'of the same interface: field 1, and everything of the type 300 beyond the two': (NODE, write_interface_selector({1: 'whole', 2: 'none'}, {300: {5: 'whole', 6: 'whole'}, 301: {5: 'none'}})),
-    'of the same interface: its two fields, and nothing more': (NODE, write_interface_selector({1: 'whole', 2: 'whole'}, {300: {5: 'none', 6: 'none'}, 301: {5: 'none'}})),
-    'fields 1 to 4, by a caller that knows six': ({1: LEAF, 2: LEAF, 3: LEAF, 4: LEAF}, write_selector({1: 'whole', 2: 'whole', 3: 'whole', 4: 'whole', 5: 'none', 6: 'none'})),
-}
-READ_TOO = [   # (for, the body, what it says): no writer of this version writes it so, and a reader takes it
-    ('a message', '10 01 10 02', pick('none', f1='whole', f2='whole')),
-    ('a message', '13 02 01 01 30 01', pick('none', f1='whole')),
-    ('a message', '08 01 30 01', pick('whole')),
-    ('a message', '23 07 01 05 04 13 02 01 02 13 02 01 01', pick('none', f1='whole', f5=FIELD_5)),
-    ('a message', '13 02 01 01 23 06 01 0a 03 1b 01 00', pick('none', f1='whole')),
-]
-BAD_SELECTORS = [  # (for, the body, the name)
-    ('a message', '08 00', 'InvalidSelector'), ('a message', '08 01 13 02 01 01', 'InvalidSelector'), ('a message', '13 02 01 01 1b 02 01 02', 'InvalidSelector'),
-    ('a message', '13 03 02 02 01', 'InvalidSelector'), ('a message', '13 03 02 01 01', 'InvalidSelector'), ('a message', '13 02 01 00', 'InvalidSelector'),
-    ('a message', '13 01 00', 'InvalidSelector'), ('a message', '1b 01 00', 'InvalidSelector'), ('a message', '23 01 00', 'InvalidSelector'),
-    ('a message', '13 02 01 05 23 07 01 05 04 13 02 01 02', 'InvalidSelector'), ('a message', '23 05 01 05 02 08 01', 'InvalidSelector'), ('a message', '23 03 01 05 00', 'InvalidSelector'),
-    ('a message', '23 07 01 00 04 13 02 01 02', 'InvalidSelector'), ('a message', '23 07 01 01 04 13 02 01 02', 'InvalidSelector'), ('a message', '23 05 01 0a 02 08 00', 'InvalidSelector'),
-    ('a message', '2b 05 01 05 02 08 01', 'InvalidSelector'),
-    ('an interface', '2b 01 00', 'InvalidSelector'), ('an interface', '2b 03 01 05 00', 'InvalidSelector'), ('an interface', '2b 06 01 05 03 1b 01 00', 'InvalidSelector'),
-    ('an interface', '2b 09 02 05 05 02 08 01 02 08 01', 'DuplicateKey'), ('a message', '08 01 08 01', 'DuplicateField'), ('a message', '08 02', 'InvalidBool'),
-]
 clear = f3(u32, clearable=True)
 mapped = f3(Map(string, u32))
 REFUSED = [    # (what field 3 is, the body, the name)
@@ -383,7 +279,9 @@ REFUSED = [    # (what field 3 is, the body, the name)
     ('a map, `string` to `u32!`', mapped, '1a 03 0a 01 61', 'InvalidEntry'),
     ('`u32`, which a message can clear', clear, '1f 01 01 00', 'InvalidExtension'),
     ('`u32`, which a message can clear', clear, '1f 01 00 18 01', 'DuplicateField'),
+    ('`i32!` of an input, with a default', f3(i32, default=10), '1f 01 00', 'UnexpectedNull'),
     ('a closed enum, 1 to 3', f3(enum({1, 2, 3})), '18 04', 'UnknownEnumValue'),
+    ('an open enum whose numbers are `u8`', f3(enum(set(), True, 'u8')), '18 ac 02', 'IntegerOverflow'),
     ('a closed union, members 1 and 2', f3(numbered({1: {}, 2: {}}, False)), '1a 01 07', 'UnknownMember'),
     ('a closed union, members 1 and 2', f3(numbered({1: {}, 2: {}}, False)), '1a 01 00', 'InvalidTag'),
     ('`string`', f3(string, nullable=True), '02 00', 'InvalidTag'),
@@ -436,6 +334,10 @@ MORE = {       # bytes that texts and tests use besides
     'the same behind a byte that was there': b'\x09\x12' + prefixed(b'hello'),
     'two lengths, one inside the other': prefixed(b'\1' + prefixed(b'\2\3')),
     'two bytes over eight that were there': b'ab' + b'\7' * 6,
+    'a list of an enum whose numbers are `i8`: -1 and 127': packed([-1, 127], (lambda n: varint(zigzag(n)), b'\0')),
+    'the same list, nullable: -1 and a null': packed([-1, None], (lambda n: varint(zigzag(n)), b'\0'), True),
+    '`Event`: id 300, topic "a", the bytes 1 to 3, labels `["bc", ""]`, note "n"': key(1, VARINT) + varint(300) + key(2, LEN) + STR[0]('a')
+        + key(3, LEN) + prefixed(b'\1\2\3') + key(4, PACKED) + packed(['bc', ''], STR) + key(5, LEN) + STR[0]('n'),
 }
 # Bodies of `type Page<T> { items: [T]! = 1  maybe: T = 2  first: T! = 3  feed: [T]! = 4, a stream }`, and of three others:
 # `Tree<T> { value: T = 1  kids: [Tree<T>!]! = 2  next: Tree<T> = 3 }`, `Comment { id: u32! = 1  text: string! = 2
@@ -474,12 +376,6 @@ def verdict(read):
 def refusal(buf, fields):
     try: return f'accepted {decode(buf, fields)}'
     except Refused as e: return str(e)
-FOR = {'a message': MESSAGE, 'an interface': NODE}
-def selected(hexed, what):
-    """What a reader takes from a selector, or the name under which it refuses it."""
-    try: return resolve(read_selector(bytes.fromhex(hexed), FOR[what]), FOR[what])
-    except Refused as e: return str(e)
-
 def check():
     for b, width, want in VARINTS:
         r = R(bytes.fromhex(b)); got = verdict(lambda: r.varint(width))
@@ -487,7 +383,7 @@ def check():
     for b, want in SKIPS: assert verdict(lambda: decode(bytes.fromhex(b), {})) == want, (b, want, verdict(lambda: decode(bytes.fromhex(b), {})))
     for n, (b, fields, want) in EXAMPLES.items():
         got = decode(b, fields, whole=n != 24)
-        assert (got if n in (1, 19, 20) else got['x']) == want, (n, got)
+        assert (got if n in (1, 19, 20, 29, 30) else got['x']) == want, (n, got)
         for cut in range(1, len(b)):                       # no end of input goes unseen, whatever the cut leaves
             try: decode(b[:cut], fields)
             except Refused: pass
@@ -503,39 +399,9 @@ def check():
     # the change of a schema that a reader can miss: a list whose elements may now be null
     both = bytes.fromhex('0705010300000000')
     assert List(string, True).read(R(both)) == ['\0\0\0', None] and List(string).read(R(both)) == ['\x03', '', '', '', '']
-    for kind, b in SELECTORS.values(): resolve(read_selector(b, kind), kind)
-    for what, b, want in READ_TOO: assert selected(b, what) == want, (what, b, selected(b, what))
-    for what, b, name in BAD_SELECTORS: assert selected(b, what) == name, (what, b, selected(b, what))
-    # An interface: every pair of a selection of the common fields and one of each type's own has one body.
-    bodies = {}
-    for common, own, other in product(selections(NODE.common), selections(NODE.types[300]), selections(NODE.types[301])):
-        want = (common, {300: own, 301: other}); b = write_interface_selector(*want)
-        assert bodies.setdefault(b, want) == want and resolve(read_selector(b, NODE), NODE) == want, (want, b.hex(' '))
-    # Field 5 of the type 300 moves up into the interface. Named, it is still reached. Under `all` it is not.
-    moved = Interface({1: LEAF, 2: LEAF, 5: LEAF}, {300: {6: LEAF}, 301: {}})
-    named = SELECTORS['of an interface with the fields 1 and 2: field 1, and field 5 of the type 300'][1]
-    beyond = SELECTORS['of the same interface: field 1, and everything of the type 300 beyond the two'][1]
-    assert resolve(read_selector(named, moved), moved)[1][300] == {6: 'none', 5: 'whole'}
-    assert resolve(read_selector(beyond, moved), moved) == ({1: 'whole', 2: 'none', 5: 'none'}, {300: {6: 'whole'}, 301: {}})
-    # Every selection has one body and reads back. A caller and a server may know different versions of the schema.
-    version = lambda n, m=2: {t: {k: None for k in range(1, m + 1)} if t == 2 else None for t in range(1, n + 1)}
-    pairs = own = 0
-    for n in range(1, 6):
-        bodies = {}
-        for sel in selections(version(n)):
-            b = write_selector(sel); assert bodies.setdefault(b, sel) == sel
-            for m, k in product(range(1, 7), (1, 2, 3)):
-                schema = version(m, k); s = read_selector(b, schema); got = resolve(s, schema); pairs += 1
-                common = {t: i for t, i in schema.items() if t <= n}
-                if k <= 2: assert {t: got[t] for t in common} == restrict(sel, common), (sel, schema, got)
-                assert all(got[t] == ('whole' if s['all'] or s['except'] is not None else 'none') for t in schema if t > n)
-                differs = write_selector(got) != b; own += differs
-                if (m, k) == (n, 2): assert not differs     # within one version the body is the canonical one
-    print(f'{len(EXAMPLES)} examples, {len(REFUSED)} refusals, {len(SELECTORS)} selectors, {len(READ_TOO)} more that a reader takes, {len(BAD_SELECTORS)} that it refuses')
-    print(f'{pairs} selections read under another version of the schema; the reader would have written {own} of them otherwise, and refuses none')
+    print(f'{len(EXAMPLES)} examples, {len(REFUSED)} refusals, {len(VARINTS)} varints, {len(SKIPS)} skipped records')
 
 if __name__ == '__main__':
     for n, (b, _, want) in EXAMPLES.items(): print(f'{n:3d}  {b.hex(" ")}')
-    for what, (_, b) in SELECTORS.items(): print(f'{what:82s} {b.hex(" ")}')
     for what, b in (MORE | BODIES).items(): print(f'{what:60s} {b.hex(" ")}')
     check()
