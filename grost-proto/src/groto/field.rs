@@ -4,7 +4,7 @@ use super::{
   Groto, Key, NULL_ELEMENT, Out, Reader, Record, WireType, identifier, stream::StreamIds,
 };
 use crate::{
-  codec::{Grow, ItemWriter, PartialEncode, Select, Whole},
+  codec::{Decode, Grow, ItemWriter, PartialDecode, PartialEncode, Select, Whole},
   context::{DecodeCx, DuplicateFieldPolicy, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
   marker::Wire,
@@ -281,13 +281,8 @@ impl<const WORDS: usize> Seen<WORDS> {
     Self([0; WORDS])
   }
 
-  /// For a field with one value. The second time it is an error under
-  /// [`Refuse`](DuplicateFieldPolicy::Refuse). `at` is where the record begins.
-  ///
-  /// The two other policies let it through. Then the later value takes the place of the first under
-  /// [`LastWins`](DuplicateFieldPolicy::LastWins), and is given to
-  /// [`Decode::merge`](crate::codec::Decode::merge) under
-  /// [`ProtobufMerge`](DuplicateFieldPolicy::ProtobufMerge).
+  /// For a leaf. The second time it is an error under [`Refuse`](DuplicateFieldPolicy::Refuse), and
+  /// otherwise the later value takes the place of the first. `at` is where the record begins.
   ///
   /// # Errors
   ///
@@ -303,14 +298,91 @@ impl<const WORDS: usize> Seen<WORDS> {
     at: usize,
     cx: &DecodeCx<'_, Groto>,
   ) -> Result<(), DecodeError> {
+    self.once_or_merged(place, at, true, cx)
+  }
+
+  /// For one value that is no leaf: a message, or what fills a type parameter. [`read_one`] reads it.
+  ///
+  /// `merges` says whether the shape can do with a second value what
+  /// [`ProtobufMerge`](DuplicateFieldPolicy::ProtobufMerge) asks. One that borrows keeps one body, and
+  /// cannot read a second message into the first. There that policy refuses the record, as
+  /// [`Refuse`](DuplicateFieldPolicy::Refuse) does.
+  ///
+  /// # Errors
+  ///
+  /// As for [`once`](Self::once).
+  ///
+  /// # Panics
+  ///
+  /// As [`once`](Self::once) does.
+  #[inline]
+  pub fn once_or_merged(
+    &mut self,
+    place: usize,
+    at: usize,
+    merges: bool,
+    cx: &DecodeCx<'_, Groto>,
+  ) -> Result<(), DecodeError> {
     let word = &mut self.0[place / 64];
     let bit = 1_u64 << (place % 64);
-    if *word & bit != 0 && policy(cx) == DuplicateFieldPolicy::Refuse {
-      return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+    if *word & bit != 0 {
+      let refused = match policy(cx) {
+        DuplicateFieldPolicy::Refuse => true,
+        DuplicateFieldPolicy::LastWins => false,
+        DuplicateFieldPolicy::ProtobufMerge => !merges,
+      };
+      if refused {
+        return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+      }
     }
     *word |= bit;
     Ok(())
   }
+}
+
+/// Reads one value that is no leaf into its `slot`. Where an earlier one stands there,
+/// [`ProtobufMerge`](DuplicateFieldPolicy::ProtobufMerge) reads the record into that. Otherwise the
+/// later one takes the place. [`Seen::once_or_merged`] has asked before whether it may.
+///
+/// # Errors
+///
+/// Those of [`Decode::decode`] and [`Decode::merge`].
+pub fn read_one<'de, M, T>(
+  slot: &mut Option<T>,
+  r: &mut Reader<'de>,
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<(), DecodeError>
+where
+  M: Wire<Groto>,
+  T: Decode<'de, Groto, M>,
+{
+  *slot = Some(match slot.take() {
+    Some(old) if policy(cx) == DuplicateFieldPolicy::ProtobufMerge => old.merge(r, cx)?,
+    _ => T::decode(r, cx)?,
+  });
+  Ok(())
+}
+
+/// As [`read_one`], for what `sel` wants of the value.
+///
+/// # Errors
+///
+/// Those of [`PartialDecode::partial_decode`] and [`PartialDecode::merge`].
+pub fn read_one_through<'de, M, T>(
+  slot: &mut Option<T>,
+  sel: &M::Selector,
+  r: &mut Reader<'de>,
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<(), DecodeError>
+where
+  M: Wire<Groto>,
+  T: PartialDecode<'de, Groto, M>,
+{
+  *slot = Some(match slot.take() {
+    Some(old) if policy(cx) == DuplicateFieldPolicy::ProtobufMerge => old.merge(r, sel, cx)?,
+    _ => T::partial_decode(r, sel, cx)?,
+  });
+  Ok(())
 }
 
 /// None of them.

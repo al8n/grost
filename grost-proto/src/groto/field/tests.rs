@@ -150,7 +150,16 @@ fn a_field_that_comes_twice() {
     }
     for place in [0, 63, 64, 127] {
       assert_eq!(seen.once(place, 9, &cx), second);
+      assert_eq!(seen.once_or_merged(place, 9, true, &cx), second);
+      // A shape that cannot merge refuses where it would have to.
+      let refused = Err(DecodeError::new(DecodeErrorKind::DuplicateField, 9));
+      let without = match policy {
+        DuplicateFieldPolicy::LastWins => Ok(()),
+        _ => refused,
+      };
+      assert_eq!(seen.once_or_merged(place, 9, false, &cx), without);
     }
     assert_eq!(seen.once(1, 9, &cx), Ok(()));
+    assert_eq!(seen.once_or_merged(2, 9, false, &cx), Ok(()));
   }
 }

@@ -20,6 +20,7 @@ use crate::{
     encoding::Varint,
     field::{
       Fill, Form, Head, Seen, leaf_form, len_through, list_form, map_form, one_value, put_through,
+      read_one, read_one_through,
     },
     read_entry,
     stream::{StreamIds, list_len_through, map_len_through, write_list_through, write_map_through},
@@ -187,12 +188,12 @@ trait ReadNode<'de>: Sized {
     sel: &NodeSelector,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError>;
-  fn again(
-    self,
-    r: &mut Reader<'de>,
+  fn next(
+    slot: &mut Option<Box<Self>>,
     sel: &NodeSelector,
+    r: &mut Reader<'de>,
     cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError>;
+  ) -> Result<(), DecodeError>;
   fn list(
     r: &mut Reader<'de>,
     sel: &NodeSelector,
@@ -217,13 +218,13 @@ impl<'de> ReadNode<'de> for Node {
     <Self as Decode<'de, Groto, Object>>::decode(r, cx)
   }
 
-  fn again(
-    self,
-    r: &mut Reader<'de>,
+  fn next(
+    slot: &mut Option<Box<Self>>,
     _: &NodeSelector,
+    r: &mut Reader<'de>,
     cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, Groto, Object>>::merge(self, r, cx)
+  ) -> Result<(), DecodeError> {
+    read_one::<Object, _>(slot, r, cx)
   }
 
   fn list(
@@ -252,13 +253,13 @@ impl<'de> ReadNode<'de> for PartialNode {
     <Self as PartialDecode<'de, Groto, Object>>::partial_decode(r, sel, cx)
   }
 
-  fn again(
-    self,
-    r: &mut Reader<'de>,
+  fn next(
+    slot: &mut Option<Box<Self>>,
     sel: &NodeSelector,
+    r: &mut Reader<'de>,
     cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError> {
-    <Self as PartialDecode<'de, Groto, Object>>::merge(self, r, sel, cx)
+  ) -> Result<(), DecodeError> {
+    read_one_through::<Object, _>(slot, sel, r, cx)
   }
 
   fn list(
@@ -366,14 +367,10 @@ fn read<'de, N: ReadNode<'de>>(
       })?,
       NodeIndex::Next => {
         one_value(form, at)?;
-        seen.once(3, at, cx)?;
-        let merge = cx.context().common().duplicates() == DuplicateFieldPolicy::ProtobufMerge;
-        let old = node.next.take().filter(|_| merge);
-        let next = sel.want_next().through(|next| match old {
-          Some(old) => old.again(r, next, cx),
-          None => N::one(r, next, cx),
-        })?;
-        node.next = Some(Box::new(next));
+        seen.once_or_merged(3, at, true, cx)?;
+        sel
+          .want_next()
+          .through(|next| N::next(&mut node.next, next, r, cx))?;
       }
     }
   }

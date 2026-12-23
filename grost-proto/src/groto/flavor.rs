@@ -73,6 +73,8 @@ impl<'de> Record<'de> {
 
   /// Whole records, one behind the other. The first and the last one are the field's own, and records
   /// of other fields can stand between them.
+  ///
+  /// Empty where the container goes on with what an earlier body of the message gave.
   #[inline]
   pub const fn stretch(&self) -> &'de [u8] {
     self.stretch
