@@ -8,6 +8,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+grost-family = { path = "../family" }
 grost-proto = { path = "../grost-proto" }
 libfuzzer-sys = "0.4"
 

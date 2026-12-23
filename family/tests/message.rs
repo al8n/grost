@@ -1,12 +1,10 @@
-//! A message written by hand, read and written in both of its shapes: each delivery of a container,
-//! and each policy for a field that comes twice.
-#![cfg(any(feature = "std", feature = "alloc"))]
-
-mod sample;
+//! `Sample`, read and written whole, owned and borrowed: each delivery of a container, and each
+//! policy for a field that comes twice.
 
 use core::mem::MaybeUninit;
-use std::{format, process::Command, string::String, vec, vec::Vec};
+use std::process::Command;
 
+use grost_family::sample::{Sample, SampleRef};
 use grost_proto::{
   context::{
     Common,
@@ -21,7 +19,6 @@ use DecodeErrorKind::{
   DuplicateElement, DuplicateField, DuplicateKey, InvalidEntry, InvalidExtension, LengthMismatch,
   MissingField, MixedDelivery, UnexpectedNullElement,
 };
-use sample::{Sample, SampleRef};
 
 /// The bytes that hexadecimal digits stand for, with any spaces between.
 fn hex(digits: &str) -> Vec<u8> {
@@ -373,7 +370,10 @@ fn verdict(said: Said) -> String {
 #[ignore = "needs python3"]
 fn random_bodies() {
   let seed = std::env::var("GROST_SEED").unwrap_or_else(|_| "1".into());
-  let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference/messages.py");
+  let script = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../grost-proto/tests/reference/messages.py"
+  );
   let output = Command::new("python3")
     .args(["-I", script, &seed, &COUNT.to_string()])
     .output()

@@ -11,9 +11,8 @@
 #![no_main]
 
 mod counting;
-#[path = "../../grost-proto/tests/sample/mod.rs"]
-mod sample;
 
+use grost_family::sample::{Sample, SampleRef};
 use grost_proto::{
   context::{Common, DuplicateFieldPolicy},
   error::DecodeErrorKind,
@@ -21,7 +20,6 @@ use grost_proto::{
   limits::Limits,
 };
 use libfuzzer_sys::fuzz_target;
-use sample::{Sample, SampleRef};
 
 /// The memory that the containers of one read may take.
 const MEMORY: usize = 16 << 10;

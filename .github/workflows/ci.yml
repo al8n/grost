@@ -253,11 +253,11 @@ jobs:
       - name: Compare whole messages, with seed 1
         env:
           GROST_SEED: 1
-        run: cargo test -p grost-proto --test message -- --ignored
+        run: cargo test -p grost-family --test message -- --ignored
       - name: Compare whole messages, with the number of this run
         env:
           GROST_SEED: ${{ github.run_number }}
-        run: cargo test -p grost-proto --test message -- --ignored
+        run: cargo test -p grost-family --test message -- --ignored
       - name: Compare the selectors, with seed 1
         env:
           GROST_SEED: 1
