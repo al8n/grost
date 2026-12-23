@@ -333,12 +333,7 @@ impl<'de> Packed<'de> {
         sink.value(&mut values, cx)?;
         continue;
       }
-      let slot = values.offset();
-      let zeros = values.take(Groto::null_len::<M>())?;
-      if zeros.iter().any(|byte| *byte != 0) {
-        return Err(DecodeError::new(DecodeErrorKind::NonZeroNullSlot, slot));
-      }
-      sink.null(slot, cx)?;
+      sink.null(null_slot::<M>(&mut values)?, cx)?;
     }
     if values.is_empty() {
       Ok(())
@@ -349,6 +344,40 @@ impl<'de> Packed<'de> {
       ))
     }
   }
+
+  /// Checks the slot of each null, and tells `f` where it begins. It passes over the other elements,
+  /// and so `M` has a fixed width.
+  pub(super) fn each_null<M: Wire<Groto>>(
+    &self,
+    mut f: impl FnMut(usize) -> Result<(), DecodeError>,
+  ) -> Result<(), DecodeError> {
+    let width = Groto::null_len::<M>();
+    for (byte, bits) in self.validity.unwrap_or(&[]).iter().enumerate() {
+      let mut nulls = !bits;
+      while nulls != 0 {
+        let i = byte * 8 + nulls.trailing_zeros() as usize;
+        if i >= self.count {
+          return Ok(());
+        }
+        nulls &= nulls - 1;
+        let mut slot = self.values.clone();
+        slot.take(i * width)?;
+        f(null_slot::<M>(&mut slot)?)?;
+      }
+    }
+    Ok(())
+  }
+}
+
+/// Passes over the slot of a null, and says where it begins.
+#[inline]
+fn null_slot<M: Wire<Groto>>(values: &mut Reader<'_>) -> Result<usize, DecodeError> {
+  let at = values.offset();
+  let zeros = values.take(Groto::null_len::<M>())?;
+  if zeros.iter().any(|byte| *byte != 0) {
+    return Err(DecodeError::new(DecodeErrorKind::NonZeroNullSlot, at));
+  }
+  Ok(at)
 }
 
 #[inline]

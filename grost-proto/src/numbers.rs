@@ -74,11 +74,20 @@ raw_bytes!(16, 32);
 /// stands as the marker asks, and asks no codec again. So a type with codecs for two scalars would
 /// write the bytes of the one under the name of the other.
 ///
-/// A codec under a marker of a fixed width needs a raw value of that width. A view of such a list
-/// does not compile with another one.
+/// A codec under a marker of a fixed width needs a raw value of that width. With another one, a view
+/// can be neither read nor written under that marker: it does not compile.
 pub trait Number: Copy + 'static {
   /// What it is made of.
   type Raw: Raw;
+
+  /// Whether every raw value is a number of this type, so that [`from_raw`](Self::from_raw) never
+  /// answers `None`, and no codec of a fixed width refuses one.
+  ///
+  /// Then a view of a list in its fixed form is read without a look at the numbers. A wrong `true` is
+  /// not unsafe: `from_raw` is asked again whenever a number is taken from the view. But a list that
+  /// holds a value which the type refuses is then read without an error. There `get` answers `None`,
+  /// the iterator is shorter than it says, and the bytes are sent on as they came.
+  const EVERY_PATTERN: bool = false;
 
   /// `None` for a raw value that this type does not have, such as 2 for a `bool`.
   fn from_raw(raw: Self::Raw) -> Option<Self>;
@@ -93,6 +102,7 @@ macro_rules! plain {
   ($($ty:ty: $raw:ty, |$r:ident| $from:expr;)*) => {$(
     impl Number for $ty {
       type Raw = $raw;
+      const EVERY_PATTERN: bool = true;
 
       #[inline]
       fn from_raw($r: $raw) -> Option<Self> {

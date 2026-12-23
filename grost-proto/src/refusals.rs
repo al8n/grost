@@ -144,3 +144,141 @@ pub enum AMarkerOfAUsersOwn {}
 /// impl Plain for Mine {}
 /// ```
 pub enum APlainNumberOfAUsersOwn {}
+
+/// A view of a number whose raw value is wider than its encoding, where it is read.
+///
+/// ```
+/// use grost_proto::{
+///   codec::{Decode, Encode},
+///   context::{DecodeCx, SizeCx, WriteCx},
+///   error::{DecodeError, EncodeError},
+///   groto::{Context, Groto, Out, Reader, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+///   numbers::{Number, Numbers},
+/// };
+/// type Element = ScalarMarker<u32, Fixed32>;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Number for Mine {
+///   type Raw = u32;
+///   fn from_raw(raw: u32) -> Option<Self> {
+///     Some(Self(raw))
+///   }
+/// }
+/// impl<'de> Decode<'de, Groto, Element> for Mine {
+///   fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+///     r.array().map(|bytes| Self(u32::from_le_bytes(bytes)))
+///   }
+/// }
+/// let context = Context::default();
+/// let list = <Numbers<'_, Mine> as Decode<'_, Groto, ListMarker<Element>>>::decode(
+///   &mut Reader::new(&[5, 1, 7, 0, 0, 0]),
+///   &mut DecodeCx::new(&context),
+/// );
+/// assert_eq!(list.unwrap().get(0).unwrap().0, 7);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{
+///   codec::{Decode, Encode},
+///   context::{DecodeCx, SizeCx, WriteCx},
+///   error::{DecodeError, EncodeError},
+///   groto::{Context, Groto, Out, Reader, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+///   numbers::{Number, Numbers},
+/// };
+/// type Element = ScalarMarker<u32, Fixed32>;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Number for Mine {
+///   type Raw = u64;
+///   fn from_raw(raw: u64) -> Option<Self> {
+///     u32::try_from(raw).ok().map(Self)
+///   }
+/// }
+/// impl<'de> Decode<'de, Groto, Element> for Mine {
+///   fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+///     r.array().map(|bytes| Self(u32::from_le_bytes(bytes)))
+///   }
+/// }
+/// let context = Context::default();
+/// let list = <Numbers<'_, Mine> as Decode<'_, Groto, ListMarker<Element>>>::decode(
+///   &mut Reader::new(&[5, 1, 7, 0, 0, 0]),
+///   &mut DecodeCx::new(&context),
+/// );
+/// assert_eq!(list.unwrap().get(0).unwrap().0, 7);
+/// ```
+pub enum AViewThatIsReadInAnotherWidth {}
+
+/// The same, where it is written.
+///
+/// ```
+/// use grost_proto::{
+///   codec::{Decode, Encode},
+///   context::{DecodeCx, SizeCx, WriteCx},
+///   error::{DecodeError, EncodeError},
+///   groto::{Context, Groto, Out, Reader, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+///   numbers::{Number, Numbers},
+/// };
+/// type Element = ScalarMarker<u32, Fixed32>;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Number for Mine {
+///   type Raw = u32;
+///   fn from_raw(raw: u32) -> Option<Self> {
+///     Some(Self(raw))
+///   }
+/// }
+/// impl Encode<Groto, Element> for Mine {
+///   fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
+///     4
+///   }
+///   fn encode(&self, out: &mut Out<'_>, _: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+///     out.put(&self.0.to_le_bytes())
+///   }
+/// }
+/// let context = Context::default();
+/// let list = Numbers::from_slice(&[Mine(7)]);
+/// let len = <Numbers<'_, Mine> as Encode<Groto, ListMarker<Element>>>::encoded_len(
+///   &list,
+///   &mut SizeCx::new(&context),
+/// );
+/// assert_eq!(len, 6);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{
+///   codec::{Decode, Encode},
+///   context::{DecodeCx, SizeCx, WriteCx},
+///   error::{DecodeError, EncodeError},
+///   groto::{Context, Groto, Out, Reader, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+///   numbers::{Number, Numbers},
+/// };
+/// type Element = ScalarMarker<u32, Fixed32>;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Number for Mine {
+///   type Raw = u64;
+///   fn from_raw(raw: u64) -> Option<Self> {
+///     u32::try_from(raw).ok().map(Self)
+///   }
+/// }
+/// impl Encode<Groto, Element> for Mine {
+///   fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
+///     4
+///   }
+///   fn encode(&self, out: &mut Out<'_>, _: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+///     out.put(&self.0.to_le_bytes())
+///   }
+/// }
+/// let context = Context::default();
+/// let list = Numbers::from_slice(&[Mine(7)]);
+/// let len = <Numbers<'_, Mine> as Encode<Groto, ListMarker<Element>>>::encoded_len(
+///   &list,
+///   &mut SizeCx::new(&context),
+/// );
+/// assert_eq!(len, 6);
+/// ```
+pub enum AViewThatIsWrittenInAnotherWidth {}

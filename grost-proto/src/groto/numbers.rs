@@ -11,9 +11,9 @@ use super::{
 use crate::{
   codec::{Decode, Each, Encode, PartialDecode, PartialEncode, Put, ReadList, Whole},
   context::{DecodeCx, SizeCx, WriteCx},
-  error::{DecodeError, Edited, EncodeError},
+  error::{DecodeError, DecodeErrorKind, Edited, EncodeError},
   marker::{ListMarker, Wire},
-  numbers::{Layout, NumberItem, Numbers},
+  numbers::{Layout, Number, NumberItem, Numbers},
   shape::{IntoOwnedList, Keep},
 };
 
@@ -26,11 +26,23 @@ const fn layout<M: Wire<Groto>>() -> Layout {
   }
 }
 
+const OTHER_WIDTH: &str = "the raw value of this number has another width than its encoding";
+
+/// Whether the raw values of `E` are as wide as the elements of `M`. A view that is read or written
+/// with others is a mistake in an impl, and does not compile.
+const fn same_width<M: Wire<Groto>, E: NumberItem>() -> bool {
+  match M::FIXED {
+    Some(width) => width == Numbers::<E>::WIDTH,
+    None => true,
+  }
+}
+
 /// The bitmap and the values, if the view holds them as `M` writes them.
 #[inline]
 fn held<'n, M: Wire<Groto>, E: NumberItem>(
   list: &Numbers<'n, E>,
 ) -> Option<(Option<&'n [u8]>, &'n [u8])> {
+  const { assert!(same_width::<M, E>(), "{}", OTHER_WIDTH) }
   let (stands, validity, values) = list.as_packed()?;
   (stands == layout::<M>()).then_some((validity, values))
 }
@@ -120,24 +132,26 @@ impl<'a, M: Wire<Groto>, E: NumberItem> ReadList<'a, Groto, M, E> for Numbers<'a
   }
 }
 
-/// Reads each number once, and gives back where they stand. Nothing is charged, because nothing is
+/// Checks a list of numbers, and gives back where they stand. Nothing is charged, because nothing is
 /// allocated.
+///
+/// Each number is read once, by `one`. Where every pattern of a fixed width is a number there is
+/// nothing to learn from that: the count fits the bytes. Then only the nulls are looked at.
 fn check<'de, M: Wire<Groto>, E: NumberItem>(
   r: &mut Reader<'de>,
   null: impl Fn(usize, &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError>,
   one: impl FnMut(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
   cx: &mut DecodeCx<'_, Groto>,
 ) -> Result<Packed<'de>, DecodeError> {
-  const {
-    assert!(
-      match M::FIXED {
-        Some(width) => width == Numbers::<E>::WIDTH,
-        None => true,
-      },
-      "the raw value of this number has another width than its encoding"
-    );
-  }
+  const { assert!(same_width::<M, E>(), "{}", OTHER_WIDTH) }
   let list = Packed::open::<M>(r)?;
+  if M::FIXED.is_some() && <E::Number as Number>::EVERY_PATTERN {
+    list.each_null::<M>(|at| match null(at, cx)? {
+      Some(_) => Ok(()),
+      None => Err(DecodeError::new(DecodeErrorKind::UnexpectedNullElement, at)),
+    })?;
+    return Ok(list);
+  }
   list
     .clone()
     .read::<M, _>(&mut Each::new(null, one, Nowhere), cx)?;
