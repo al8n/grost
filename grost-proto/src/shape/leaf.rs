@@ -13,6 +13,14 @@ macro_rules! whole_leaf {
       type Null = $crate::shape::Never;
     }
 
+    owned_leaf!($ty);
+  };
+}
+
+/// The same without `Selectable`, for a pointer to a `str`: every pointer says already what its
+/// pointee says.
+macro_rules! owned_leaf {
+  ($ty:ty) => {
     impl $crate::shape::OwnedShape for $ty {
       type Partial = Self;
       type PartialValue = Self;
