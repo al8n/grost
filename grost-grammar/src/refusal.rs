@@ -291,6 +291,8 @@ pub(crate) enum RefusalKind {
   KeepsNothing,
   /// `keep_source` on a list that is copied in one go without it.
   CopiedAlready,
+  /// `keep_source` on a list of messages.
+  CopiedEach,
   /// `default` beside `presence`.
   DefaultBesidePresence,
   /// `default` on a field whose type is a type parameter. Its name.
@@ -552,6 +554,7 @@ impl fmt::Display for RefusalKind {
       }
       Self::KeepsNothing => f.write_str("only a list, a set or a map keeps its source"),
       Self::CopiedAlready => f.write_str("such a list is copied in one go already"),
+      Self::CopiedEach => f.write_str("each message of such a list is copied in one go already"),
       Self::DefaultBesidePresence => {
         f.write_str("with a default nothing is absent. Write `Option` in the place of `Presence`")
       }

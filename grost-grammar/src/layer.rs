@@ -1,5 +1,7 @@
 //! The layers of a field's type, what may be said of each, and the rules inside one stack of them.
 
+use std::collections::BTreeSet;
+
 use proc_macro2::TokenStream;
 use quote::ToTokens;
 
@@ -133,140 +135,233 @@ impl<S> Options<S> {
   }
 }
 
-/// As much of a field's type as the rules about type parameters ask for.
+/// What a field's type is, as far as the rules about its words ask.
+///
+/// A derive reads it from Rust's tokens. A schema compiler makes it from the type as the schema has
+/// it:
+///
+/// | The schema | The shape |
+/// |---|---|
+/// | `[User!]!` | `TypeShape::list(TypeShape::message())` |
+/// | `[User!]` | `TypeShape::nullable(TypeShape::list(TypeShape::message()))` |
+/// | `T!`, for a type parameter `T` | `TypeShape::parameter("T")` |
+/// | `T` | `TypeShape::nullable(TypeShape::parameter("T"))` |
+///
+/// Each type that may be null is [`nullable`](Self::nullable), under `presence` too. What only Rust
+/// adds is left out, such as the `Box` of a type that holds itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TypeShape {
+pub struct TypeShape(pub(crate) Shape);
+
+/// A [`TypeShape`]. Rust's tokens give a name to a null, a pointer, a list or a map; a schema gives
+/// none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Shape {
   /// A type parameter, by its name.
   Parameter(String),
-  /// A container of one element: its name, where it has one, and the element. An array and a slice
-  /// have none.
-  One(Option<String>, Box<TypeShape>),
-  /// A map: its name, where it has one, and the key and the value.
-  Two(Option<String>, Box<(TypeShape, TypeShape)>),
-  /// A `Cow`, and whether its lifetime is `'static`.
-  Cow {
-    /// Whether the lifetime is `'static`.
-    fixed: bool,
-  },
-  /// A primitive integer or float, `bool` or `char`, written as such.
+  /// What may be null, such as an `Option`.
+  Null(Option<String>, Box<Shape>),
+  /// What stands for what it holds: a `Box`, or a reference.
+  Pointer(Option<String>, Box<Shape>),
+  /// A list or a set. An array and a slice have no name.
+  List(Option<String>, Box<Shape>),
+  /// A map, with its key and its value.
+  Map(Option<String>, Box<(Shape, Shape)>),
+  /// A `Cow`, whether its lifetime is `'static`, and what it holds.
+  Cow(bool, Box<Shape>),
+  /// A number, a `bool`, a `char`, an enum or another opaque value.
   Number,
-  /// `String` or `str`, written as such.
+  /// A string, or bytes.
   Text,
+  /// A message, a union or an interface.
+  Message,
   /// Anything else. No rule says anything of it.
   Other,
 }
 
-/// Containers that hand every word to what they hold.
-const POINTERS: &[&str] = &["Box", "Rc", "Arc"];
-/// Containers that hand an option of a scalar, or a `stream`, to what they hold.
-pub(crate) const PASSING: &[&str] = &["Box", "Rc", "Arc", "Option", "Presence"];
+impl TypeShape {
+  /// A type parameter, by its name.
+  pub fn parameter(name: impl Into<String>) -> Self {
+    Self(Shape::Parameter(name.into()))
+  }
 
-/// Where the reader is in a field's type.
+  /// What may be null.
+  pub fn nullable(inner: Self) -> Self {
+    Self(Shape::Null(None, Box::new(inner.0)))
+  }
+
+  /// A list, or a set.
+  pub fn list(element: Self) -> Self {
+    Self(Shape::List(None, Box::new(element.0)))
+  }
+
+  /// A map.
+  pub fn map(key: Self, value: Self) -> Self {
+    Self(Shape::Map(None, Box::new((key.0, value.0))))
+  }
+
+  /// A number, a `bool`, a `char`, an enum, or an opaque value such as a UUID.
+  pub const fn number() -> Self {
+    Self(Shape::Number)
+  }
+
+  /// A string, or bytes.
+  pub const fn text() -> Self {
+    Self(Shape::Text)
+  }
+
+  /// A message, a union or an interface.
+  pub const fn message() -> Self {
+    Self(Shape::Message)
+  }
+
+  /// A type that the schema names and does not describe. No rule says anything of it.
+  pub const fn other() -> Self {
+    Self(Shape::Other)
+  }
+}
+
+/// Where a word looks in a field's type.
+///
+/// A word passes some of what stands around the type that it describes. A pointer or a `Cow` is
+/// passed by every word. A null or a list without a name, which is a schema's or an array's, is
+/// passed as one with a name is, but leaves no name for a text to show; a null, a pointer and a
+/// `Cow` without a name leave no trace at all.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct At<'t> {
-  shape: &'t TypeShape,
+  shape: &'t Shape,
   /// Whether a container has been entered.
   contained: bool,
   /// The nearest container that has a name.
   container: Option<&'t str>,
 }
 
-const OTHER: &TypeShape = &TypeShape::Other;
+const OTHER: &Shape = &Shape::Other;
 
 impl<'t> At<'t> {
   pub(crate) const fn field(shape: &'t TypeShape) -> Self {
     Self {
-      shape,
+      shape: &shape.0,
       contained: false,
       container: None,
     }
   }
 
-  fn enter(self, name: &'t Option<String>, shape: &'t TypeShape) -> Self {
+  /// A place that no rule about type parameters judges.
+  pub(crate) const fn unjudged() -> Self {
+    Self {
+      shape: OTHER,
+      contained: false,
+      container: None,
+    }
+  }
+
+  /// Into a list or a map.
+  fn contain(self, name: Option<&'t str>, shape: &'t Shape) -> Self {
     Self {
       shape,
       contained: true,
-      container: name.as_deref().or(self.container),
+      container: name.or(self.container),
     }
   }
 
-  /// A place that no rule about type parameters judges.
-  pub(crate) const fn unjudged() -> Self {
-    Self::field(OTHER)
+  /// Into a null, a pointer or a `Cow`.
+  fn wrapped(self, name: Option<&'t str>, shape: &'t Shape) -> Self {
+    match name {
+      Some(_) => self.contain(name, shape),
+      None => Self { shape, ..self },
+    }
   }
 
-  /// Goes through the containers of one element whose name `through` accepts.
-  fn peel(mut self, through: impl Fn(Option<&str>) -> bool) -> Self {
-    while let TypeShape::One(name, element) = self.shape {
-      if !through(name.as_deref()) {
-        break;
+  /// Goes past the pointers and `Cow`s here, past the nulls if `nulls`, and past the lists if
+  /// `lists`.
+  fn past(mut self, nulls: bool, lists: bool) -> Self {
+    loop {
+      self = match self.shape {
+        Shape::Pointer(name, inner) => self.wrapped(name.as_deref(), inner),
+        Shape::Cow(_, inner) => self.wrapped(None, inner),
+        Shape::Null(name, inner) if nulls => self.wrapped(name.as_deref(), inner),
+        Shape::List(name, inner) if lists => self.contain(name.as_deref(), inner),
+        _ => return self,
+      };
+    }
+  }
+
+  /// Where `as` and `default` look, and `nullable` and `presence`.
+  pub(crate) fn pointed(self) -> Self {
+    self.past(false, false)
+  }
+
+  /// Where a leaf word, `wire`, `stream`, `keep_source`, `list`, `set` and `map` look.
+  pub(crate) fn passing(self) -> Self {
+    self.past(true, false)
+  }
+
+  /// Where the short form of `packed` looks.
+  fn through(self) -> Self {
+    self.past(true, true)
+  }
+
+  /// Where the layer word looks.
+  fn layer_word(self, word: LayerWord) -> Self {
+    match word {
+      LayerWord::Nullable => self.pointed(),
+      LayerWord::List | LayerWord::Set | LayerWord::Map => self.passing(),
+    }
+  }
+
+  /// Inside a `nullable`, a `list` or a `set`. `presence` stands where `nullable` does. Where the
+  /// type is not what the word says, nothing inside is judged.
+  pub(crate) fn inside(self, word: LayerWord) -> Self {
+    let at = self.layer_word(word);
+    match (word, at.shape) {
+      (LayerWord::Nullable, Shape::Null(name, inner)) => at.wrapped(name.as_deref(), inner),
+      (LayerWord::List | LayerWord::Set, Shape::List(name, inner)) => {
+        at.contain(name.as_deref(), inner)
       }
-      self = self.enter(name, element);
-    }
-    self
-  }
-
-  fn peel_pointers(self) -> Self {
-    self.peel(|name| name.is_some_and(|name| POINTERS.contains(&name)))
-  }
-
-  fn peel_passing(self) -> Self {
-    self.peel(|name| name.is_some_and(|name| PASSING.contains(&name)))
-  }
-
-  /// The element of a container of one, behind any pointers.
-  pub(crate) fn element(self) -> Self {
-    let at = self.peel_pointers();
-    match at.shape {
-      TypeShape::One(name, element) => at.enter(name, element),
       _ => Self { shape: OTHER, ..at },
     }
   }
 
+  /// Inside a `map`: its key and its value.
   fn pair(self) -> (Self, Self) {
-    let at = self.peel_pointers();
+    let at = self.layer_word(LayerWord::Map);
     match at.shape {
-      TypeShape::Two(name, pair) => (at.enter(name, &pair.0), at.enter(name, &pair.1)),
-      _ => {
-        let other = Self { shape: OTHER, ..at };
-        (other, other)
-      }
+      Shape::Map(name, pair) => (
+        at.contain(name.as_deref(), &pair.0),
+        at.contain(name.as_deref(), &pair.1),
+      ),
+      _ => (Self::unjudged(), Self::unjudged()),
+    }
+  }
+
+  /// The type parameter that stands here.
+  pub(crate) fn parameter(self) -> Option<&'t str> {
+    match self.shape {
+      Shape::Parameter(name) => Some(name),
+      _ => None,
     }
   }
 
   /// The refusal of a word that describes the type here, if it is a type parameter.
-  fn refusal(self) -> Option<RefusalKind> {
-    let TypeShape::Parameter(name) = self.shape else {
-      return None;
-    };
+  pub(crate) fn refusal(self) -> Option<RefusalKind> {
+    let name = self.parameter()?;
     Some(if self.contained {
       RefusalKind::ElementParameter {
-        name: name.clone(),
+        name: name.to_owned(),
         container: self.container.map(String::from),
       }
     } else {
-      RefusalKind::Parameter(name.clone())
+      RefusalKind::Parameter(name.to_owned())
     })
   }
 
-  /// The parameter that a `stream` here would be about.
-  pub(crate) fn stream_parameter(self) -> Option<&'t str> {
-    match self.peel_passing().shape {
-      TypeShape::Parameter(name) => Some(name),
-      _ => None,
-    }
+  /// Whether what stands here is one value: a number, a text or a message.
+  pub(crate) const fn single(self) -> bool {
+    matches!(self.shape, Shape::Number | Shape::Text | Shape::Message)
   }
 
-  /// The parameter that is the type here, behind any pointers.
-  pub(crate) fn pointed_parameter(self) -> Option<&'t str> {
-    match self.peel_pointers().shape {
-      TypeShape::Parameter(name) => Some(name),
-      _ => None,
-    }
-  }
-
-  pub(crate) fn parameter_refusal(self) -> Option<RefusalKind> {
-    self.peel_pointers().refusal()
+  pub(crate) const fn shape(self) -> &'t Shape {
+    self.shape
   }
 }
 
@@ -428,15 +523,14 @@ impl<S: Clone> Reader<'_, S> {
       packed: None,
       proxy: None,
     };
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let rust = self.front == Front::Rust;
     for &entry in entries {
       let word = entry.word().value().as_str();
-      if seen.contains(&word) {
+      if !seen.insert(word) {
         self.refuse_word(RefusalKind::Twice(word.to_owned()), entry);
         continue;
       }
-      seen.push(word);
       if let Some(layer) = LayerWord::from_word(word) {
         match entry.value() {
           Value::Bare | Value::Group(_) => sorted.layers.push((layer, entry)),
@@ -581,14 +675,13 @@ impl<S: Clone> Reader<'_, S> {
           options: Options::none(),
         };
         if self.push_packed(&mut whole, packed) {
-          let element = at.peel(|_| true);
-          self.not_a_parameter(element, packed);
+          self.not_a_parameter(at.through(), packed);
         }
         inside = whole.inside;
       }
       inside
     } else if let Some((leaf, entry)) = leaf {
-      self.not_a_parameter(at.peel_pointers(), entry);
+      self.not_a_parameter(at.passing(), entry);
       let on_leaf = |word: &'static str| RefusalKind::IntegerWordOnLeaf(word, leaf);
       if let Some(packed) = sorted.packed {
         self.refuse_word(on_leaf("packed"), packed);
@@ -606,17 +699,17 @@ impl<S: Clone> Reader<'_, S> {
       Inside::Leaf(Spanned::new(leaf, entry.word().span().clone()))
     } else {
       if let Some((wire, entry)) = sorted.wire
-        && self.not_a_parameter(at.peel_passing(), entry)
+        && self.not_a_parameter(at.passing(), entry)
       {
         options.wire = Some(Spanned::new(wire, entry.word().span().clone()));
       }
       if let Some((path, entry)) = sorted.proxy
-        && self.not_a_parameter(at.peel_pointers(), entry)
+        && self.not_a_parameter(at.pointed(), entry)
       {
         options.proxy = Some(Spanned::new(path.clone(), entry.word().span().clone()));
       }
       if let Some(entry) = sorted.packed
-        && self.not_a_parameter(at.peel(|_| true), entry)
+        && self.not_a_parameter(at.through(), entry)
       {
         options.packed = Some(entry.word().span().clone());
       }
@@ -643,7 +736,7 @@ impl<S: Clone> Reader<'_, S> {
 
   /// Reads what a layer word holds.
   fn enter(&mut self, word: LayerWord, entry: &Entry<S>, at: At<'_>) -> Inside<S> {
-    let at = if self.not_a_parameter(at.peel_pointers(), entry) {
+    let at = if self.not_a_parameter(at.layer_word(word), entry) {
       at
     } else {
       // One refusal of the word is enough: what stands inside it is not judged by the parameter.
@@ -657,10 +750,10 @@ impl<S: Clone> Reader<'_, S> {
       LayerWord::Nullable => Inside::Nullable(Box::new(self.layer(
         &entries,
         Level::Nullable,
-        at.element(),
+        at.inside(word),
       ))),
-      LayerWord::List => Inside::List(Box::new(self.layer(&entries, Level::List, at.element()))),
-      LayerWord::Set => Inside::Set(Box::new(self.layer(&entries, Level::Set, at.element()))),
+      LayerWord::List => Inside::List(Box::new(self.layer(&entries, Level::List, at.inside(word)))),
+      LayerWord::Set => Inside::Set(Box::new(self.layer(&entries, Level::Set, at.inside(word)))),
       LayerWord::Map => Inside::Map(Box::new(self.map(&entries, at))),
     }
   }

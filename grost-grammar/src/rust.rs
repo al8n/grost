@@ -9,7 +9,7 @@ use syn::{
 use crate::{
   entry::{Entry, Spanned, Value},
   item::{self, Body, FieldItem, Item, ItemModel, VariantItem, plain},
-  layer::{Inside, Layer, LeafWord, TypeShape},
+  layer::{Inside, Layer, LeafWord, Shape, TypeShape},
   refusal::{Refusal, RefusalKind},
 };
 
@@ -85,7 +85,7 @@ fn take_apart(input: &DeriveInput, refusals: &mut Vec<Refusal<Span>>) -> Item {
             field.ident.clone().map(|name| FieldItem {
               name,
               words,
-              shape: shape(&field.ty, &params),
+              shape: TypeShape(shape(&field.ty, &params)),
               ty: field.ty.clone(),
             })
           })
@@ -426,44 +426,48 @@ fn parameter(ty: &Type, params: &[String]) -> Option<String> {
 }
 
 /// As much of `ty` as the rules about type parameters ask for.
-fn shape(ty: &Type, params: &[String]) -> TypeShape {
+fn shape(ty: &Type, params: &[String]) -> Shape {
   if let Some(name) = parameter(ty, params) {
-    return TypeShape::Parameter(name);
+    return Shape::Parameter(name);
   }
   match ty {
     Type::Paren(inner) => shape(&inner.elem, params),
     Type::Group(inner) => shape(&inner.elem, params),
-    Type::Array(array) => TypeShape::One(None, Box::new(shape(&array.elem, params))),
-    Type::Slice(slice) => TypeShape::One(None, Box::new(shape(&slice.elem, params))),
+    Type::Reference(reference) => Shape::Pointer(None, Box::new(shape(&reference.elem, params))),
+    Type::Array(array) => Shape::List(None, Box::new(shape(&array.elem, params))),
+    Type::Slice(slice) => Shape::List(None, Box::new(shape(&slice.elem, params))),
     Type::Path(TypePath {
       qself: None, path, ..
-    }) => path.segments.last().map_or(TypeShape::Other, |last| {
+    }) => path.segments.last().map_or(Shape::Other, |last| {
       match (plain(&last.ident).as_str(), cow_lifetime(&last.arguments)) {
-        ("Cow", Some(lifetime)) => TypeShape::Cow {
-          fixed: lifetime.ident == "static",
-        },
-        ("String", _) if last.arguments.is_none() => TypeShape::Text,
+        ("Cow", Some(lifetime)) => {
+          let held = type_arguments(&last.arguments)
+            .first()
+            .map_or(Shape::Other, |ty| shape(ty, params));
+          Shape::Cow(lifetime.ident == "static", Box::new(held))
+        }
+        ("String", _) if last.arguments.is_none() => Shape::Text,
         (name, _)
           if last.arguments.is_none()
             && path.leading_colon.is_none()
             && path.segments.len() == 1 =>
         {
           match name {
-            "str" => TypeShape::Text,
-            _ if NUMBERS.contains(&name) => TypeShape::Number,
-            _ => TypeShape::Other,
+            "str" => Shape::Text,
+            _ if NUMBERS.contains(&name) => Shape::Number,
+            _ => Shape::Other,
           }
         }
         (name, _) => container(name, &last.arguments, params),
       }
     }),
-    _ => TypeShape::Other,
+    _ => Shape::Other,
   }
 }
 
-fn container(name: &str, arguments: &PathArguments, params: &[String]) -> TypeShape {
+fn container(name: &str, arguments: &PathArguments, params: &[String]) -> Shape {
   let PathArguments::AngleBracketed(arguments) = arguments else {
-    return TypeShape::Other;
+    return Shape::Other;
   };
   // Lifetimes and constants are not counted.
   let mut types = arguments.args.iter().filter_map(|argument| match argument {
@@ -471,7 +475,7 @@ fn container(name: &str, arguments: &PathArguments, params: &[String]) -> TypeSh
     _ => None,
   });
   let Some(first) = types.next() else {
-    return TypeShape::Other;
+    return Shape::Other;
   };
   if ONE.contains(&name) {
     // `SmallVec<[T; 4]>` is a list of `T`.
@@ -479,14 +483,20 @@ fn container(name: &str, arguments: &PathArguments, params: &[String]) -> TypeSh
       Type::Array(array) if matches!(name, "SmallVec" | "ArrayVec") => &*array.elem,
       _ => first,
     };
-    TypeShape::One(Some(name.to_owned()), Box::new(shape(element, params)))
+    let element = Box::new(shape(element, params));
+    let name = Some(name.to_owned());
+    match name.as_deref() {
+      Some("Option" | "Presence") => Shape::Null(name, element),
+      Some("Box" | "Rc" | "Arc") => Shape::Pointer(name, element),
+      _ => Shape::List(name, element),
+    }
   } else if TWO.contains(&name)
     && let Some(second) = types.next()
   {
     let pair = (shape(first, params), shape(second, params));
-    TypeShape::Two(Some(name.to_owned()), Box::new(pair))
+    Shape::Map(Some(name.to_owned()), Box::new(pair))
   } else {
-    TypeShape::Other
+    Shape::Other
   }
 }
 

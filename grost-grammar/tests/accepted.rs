@@ -732,3 +732,22 @@ fn keep_source_where_it_gains_something() {
     assert!(kept.keep_source().is_some(), "{src}");
   }
 }
+
+#[test]
+fn what_the_words_leave_to_the_compiler() {
+  for (generics, words, ty) in [
+    ("<'a>", "bytes", "&'a [u8]"),
+    ("<'a>", "borrow, bytes", "Cow<'a, [u8]>"),
+    ("<'a, T>", "stream", "&'a [T]"),
+    ("<T>", "as = P", "Option<T>"),
+    ("<T>", "nullable", "Option<T>"),
+    ("<T>", "nullable(bytes)", "Vec<T>"),
+    ("", "keep_source", "Vec<Option<String>>"),
+    ("", "keep_source", "Vec<Box<u32>>"),
+    ("", "keep_source", "Vec<User>"),
+    ("", "stream", "Vec<u8>"),
+  ] {
+    let src = format!("struct S{generics} {{ #[grost(tag = 1, {words})] a: {ty} }}");
+    model(&src);
+  }
+}

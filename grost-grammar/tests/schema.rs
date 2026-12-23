@@ -78,7 +78,7 @@ fn entries(text: &str) -> Vec<Entry<usize>> {
 
 /// The field of an input that `text` stands at.
 fn kept_field(text: &str, arguments: bool) -> KeptField<usize> {
-  let mut cx = FieldCx::new(0, "a".to_owned(), Flavors::default(), TypeShape::Other).in_input();
+  let mut cx = FieldCx::new(0, "a".to_owned(), Flavors::default(), TypeShape::other()).in_input();
   if arguments {
     cx = cx.with_arguments();
   }
@@ -206,5 +206,151 @@ fn a_directive_and_an_attribute_give_one_model() {
       first_field(&src),
       "{schema}"
     );
+  }
+}
+
+/// The word at each position, at any depth.
+fn words_by_position(entries: &[Entry<usize>]) -> Vec<(usize, String)> {
+  let mut words = Vec::new();
+  for entry in entries {
+    words.push((*entry.word().span(), entry.word().value().clone()));
+    if let Value::Group(inner) = entry.value() {
+      words.extend(words_by_position(inner));
+    }
+  }
+  words
+}
+
+/// What `text` is refused for on a field of an input whose type has `shape`: each word and text.
+fn refused(shape: TypeShape, text: &str) -> Vec<(String, String)> {
+  let entries = entries(text);
+  let words = words_by_position(&entries);
+  let cx = FieldCx::new(0, "a".to_owned(), Flavors::default(), shape).in_input();
+  match field(&entries, &cx) {
+    Ok(_) => Vec::new(),
+    Err(refusals) => refusals
+      .iter()
+      .map(|refusal| {
+        let (_, word) = words
+          .iter()
+          .find(|(at, _)| at == refusal.span())
+          .expect("a word");
+        (word.clone(), refusal.to_string())
+      })
+      .collect(),
+  }
+}
+
+#[test]
+fn a_schema_words_are_judged_at_their_level() {
+  type S = TypeShape;
+
+  const PARAMETER: &str = "`T` is a type parameter. The type that fills it says how it is sent";
+  const ELEMENT: &str = "the element is the type parameter `T`, which can be any type";
+  const STREAMED: &str = "`T` is a type parameter. The type that fills it says how it is sent, and \
+     in this version a list that fills it is sent in one piece";
+  const NO_STREAM: &str = "only a list, a set or a map comes as a stream";
+  const KEEPS: &str = "only a list, a set or a map keeps its source";
+  const COPIED: &str = "such a list is copied in one go already";
+  const EACH: &str = "each message of such a list is copied in one go already";
+
+  let parameter = || S::parameter("T");
+  let maybe = || S::nullable(parameter());
+  let items = || S::nullable(S::list(maybe()));
+  let rows = |value| S::nullable(S::map(S::text(), value));
+  let cases: [(TypeShape, &str, &str, &str); 24] = [
+    (maybe(), "@grost(wire: FIXED64)", "wire", PARAMETER),
+    (maybe(), "@grost(wire: FIXED256)", "wire", PARAMETER),
+    (maybe(), "@grost(list: {})", "list", PARAMETER),
+    (maybe(), "@grost(keepSource: true)", "keepSource", PARAMETER),
+    (maybe(), "@grost(stream: true)", "stream", STREAMED),
+    (maybe(), "@grost(presence: true)", "", ""),
+    (parameter(), "@grost(presence: true)", "presence", PARAMETER),
+    (items(), "@grost(list: {wire: FIXED64})", "wire", ELEMENT),
+    (
+      items(),
+      "@grost(nullable: {list: {wire: FIXED64}})",
+      "wire",
+      ELEMENT,
+    ),
+    (
+      items(),
+      "@grost(presence: {list: {wire: FIXED64}})",
+      "wire",
+      ELEMENT,
+    ),
+    (items(), "@grost(packed: VARINT)", "packed", ELEMENT),
+    (items(), "@grost(stream: true)", "", ""),
+    (
+      rows(maybe()),
+      "@grost(map: {value: {packed: VARINT}})",
+      "packed",
+      ELEMENT,
+    ),
+    (
+      rows(items()),
+      "@grost(map: {value: {list: {wire: FIXED64}}})",
+      "wire",
+      ELEMENT,
+    ),
+    (
+      S::nullable(S::text()),
+      "@grost(stream: true)",
+      "stream",
+      NO_STREAM,
+    ),
+    (
+      S::nullable(S::text()),
+      "@grost(keepSource: true)",
+      "keepSource",
+      KEEPS,
+    ),
+    (
+      S::nullable(S::message()),
+      "@grost(keepSource: true)",
+      "keepSource",
+      KEEPS,
+    ),
+    (
+      S::nullable(S::list(S::nullable(S::number()))),
+      "@grost(keepSource: true)",
+      "keepSource",
+      COPIED,
+    ),
+    (
+      S::list(S::message()),
+      "@grost(keepSource: true)",
+      "keepSource",
+      EACH,
+    ),
+    (
+      S::nullable(S::list(S::text())),
+      "@grost(keepSource: true)",
+      "",
+      "",
+    ),
+    (
+      S::nullable(S::list(S::number())),
+      "@grost(list: {packed: VARINT})",
+      "",
+      "",
+    ),
+    (
+      S::nullable(S::list(S::number())),
+      "@grost(wire: FIXED256)",
+      "",
+      "",
+    ),
+    (S::nullable(S::other()), "@grost(wire: FIXED64)", "", ""),
+    (S::nullable(parameter()), "@grost(nullable: {})", "", ""),
+  ];
+  for (shape, text, word, expected) in cases {
+    let found = refused(shape.clone(), text);
+    let expected: Vec<(String, String)> = if word.is_empty() {
+      Vec::new()
+    } else {
+      vec![(word.to_owned(), expected.to_owned())]
+    };
+    assert_eq!(found, expected, "{text} on {shape:?}");
   }
 }

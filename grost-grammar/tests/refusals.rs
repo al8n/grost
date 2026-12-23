@@ -724,7 +724,7 @@ fn word(word: &str, at: usize, value: Value<usize>) -> Entry<usize> {
 /// The refusals of a schema's words on a field, as positions and texts. `input` says whether the
 /// field is one of an input.
 fn schema(input: bool, entries: &[Entry<usize>]) -> Vec<(usize, String)> {
-  let mut cx = FieldCx::new(0, "a".to_owned(), Flavors::default(), TypeShape::Other);
+  let mut cx = FieldCx::new(0, "a".to_owned(), Flavors::default(), TypeShape::other());
   if input {
     cx = cx.in_input();
   }
@@ -1195,6 +1195,107 @@ fn row_65_borrow_of_a_static_cow() {
       "a `Cow<'static, ..>` has no lifetime to borrow for. Write `Cow<'a, ..>`, with a lifetime of \
        the type",
     ],
+  );
+}
+
+#[test]
+fn row_24_behind_a_reference_and_a_cow() {
+  let text = "`T` is a type parameter. The type that fills it says how it is sent";
+  for ty in ["&'a T", "Cow<'a, T>"] {
+    check(
+      &format!("struct S<'a, T> {{ #[grost(tag = 1, «bytes»)] a: {ty} }}"),
+      &[text],
+    );
+  }
+}
+
+#[test]
+fn row_25_and_62_behind_a_reference() {
+  check(
+    "struct S<'a, T> { #[grost(tag = 1, «stream»)] a: &'a T }",
+    &[
+      "`T` is a type parameter. The type that fills it says how it is sent, and in this version a \
+       list that fills it is sent in one piece",
+    ],
+  );
+  check(
+    "struct S<'a, T> { #[grost(tag = 1, «default» = f)] a: &'a T }",
+    &["`T` is a type parameter. Only a field whose type is known here has a default"],
+  );
+}
+
+#[test]
+fn row_26_behind_a_reference_and_a_null() {
+  check(
+    "struct S<'a, T> { #[grost(tag = 1, «packed» = varint)] a: &'a [T] }",
+    &["the element is the type parameter `T`, which can be any type"],
+  );
+  for (words, ty, container) in [
+    ("«bytes»", "Option<T>", "Option"),
+    ("list(«wire» = fixed64)", "Option<Vec<T>>", "Vec"),
+    (
+      "map(value(«wire» = fixed64))",
+      "Option<HashMap<u32, T>>",
+      "HashMap",
+    ),
+  ] {
+    check(
+      &format!("struct S<T> {{ #[grost(tag = 1, {words})] a: {ty} }}"),
+      &[&format!(
+        "the element is the type parameter `T`, which can be any type. If this `{container}` is a \
+         container of your own that holds something else, name it by an alias: \
+         `type Ids<T> = my::{container}<T>`"
+      )],
+    );
+  }
+}
+
+#[test]
+fn row_20_stream_of_one_value() {
+  for ty in ["u32", "Option<String>"] {
+    check(
+      &one("tag = 1, «stream»", ty),
+      &["only a list, a set or a map comes as a stream"],
+    );
+  }
+}
+
+#[test]
+fn row_61_through_a_null() {
+  for (words, ty) in [
+    ("«keep_source»", "Vec<Option<u32>>"),
+    (
+      "«keep_source», list(nullable(wire = fixed256))",
+      "Vec<Option<[u8; 32]>>",
+    ),
+  ] {
+    check(
+      &one(&format!("tag = 1, {words}"), ty),
+      &["such a list is copied in one go already"],
+    );
+  }
+}
+
+#[test]
+fn row_71_a_list_of_messages_keeps_nothing() {
+  let cx = FieldCx::new(
+    0,
+    "a".to_owned(),
+    Flavors::default(),
+    TypeShape::list(TypeShape::message()),
+  );
+  let entries = [word("keepSource", 7, Value::Bare)];
+  let refusals = field(&entries, &cx).expect_err("refused");
+  let found: Vec<(usize, String)> = refusals
+    .iter()
+    .map(|refusal| (*refusal.span(), refusal.to_string()))
+    .collect();
+  assert_eq!(
+    found,
+    [(
+      7,
+      "each message of such a list is copied in one go already".to_owned()
+    )]
   );
 }
 

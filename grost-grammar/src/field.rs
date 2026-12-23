@@ -5,7 +5,9 @@ use proc_macro2::Span;
 use crate::{
   entry::{Entry, Spanned, Value},
   item::{ItemKind, TypeCx, TypeOptions, type_words_into},
-  layer::{At, Inside, Layer, LeafWord, Level, PASSING, Reader, TypeShape, is_field_word, written},
+  layer::{
+    At, Inside, Layer, LayerWord, LeafWord, Level, Reader, Shape, TypeShape, is_field_word, written,
+  },
   refusal::{Refusal, RefusalKind, Takes},
 };
 
@@ -350,12 +352,12 @@ pub(crate) fn read<S: Clone>(
   let at = At::field(&cx.shape);
   let (layer, at) = match presence {
     Some(presence) => {
-      let at = match at.parameter_refusal() {
+      let at = match at.pointed().refusal() {
         Some(kind) => {
           reader.refuse_word(kind, presence);
           At::unjudged()
         }
-        None => at.element(),
+        None => at.inside(LayerWord::Nullable),
       };
       (under_presence(&mut reader, presence, &rest, at), at)
     }
@@ -370,10 +372,11 @@ pub(crate) fn read<S: Clone>(
     if !reader.binary(entry) {
       return None;
     }
-    if !may_stream(&layer) {
+    let passed = at.passing();
+    if passed.single() || !may_stream(&layer) {
       reader.refuse_word(RefusalKind::StreamOfNoContainer, entry);
     }
-    if let Some(name) = at.stream_parameter() {
+    if let Some(name) = passed.parameter() {
       reader.refuse_word(RefusalKind::StreamParameter(name.to_owned()), entry);
     }
     Some(entry.word().span().clone())
@@ -384,7 +387,7 @@ pub(crate) fn read<S: Clone>(
       reader.wrong_value(entry, Takes::Nothing);
       return None;
     }
-    match cow(&cx.shape) {
+    match cow(&cx.shape.0) {
       Some(false) => Some(entry.word().span().clone()),
       Some(true) => {
         reader.refuse_word(RefusalKind::BorrowOfStaticCow, entry);
@@ -410,7 +413,7 @@ pub(crate) fn read<S: Clone>(
       reader.refuse_word(RefusalKind::DefaultBesidePresence, entry);
       return None;
     }
-    if let Some(name) = At::field(&cx.shape).pointed_parameter() {
+    if let Some(name) = At::field(&cx.shape).pointed().parameter() {
       reader.refuse_word(RefusalKind::DefaultOfParameter(name.to_owned()), entry);
       return None;
     }
@@ -595,41 +598,54 @@ fn under_presence<S: Clone>(
 }
 
 /// The `Cow` that a field holds, itself or in an `Option`, and whether its lifetime is `'static`.
-fn cow(shape: &TypeShape) -> Option<bool> {
+/// On a `Presence` the word stays refused.
+fn cow(shape: &Shape) -> Option<bool> {
   match shape {
-    TypeShape::Cow { fixed } => Some(*fixed),
-    TypeShape::One(Some(name), element) if name == "Option" => cow(element),
+    Shape::Cow(fixed, _) => Some(*fixed),
+    Shape::Null(Some(name), inner) if name == "Option" => cow(inner),
     _ => None,
   }
 }
 
-/// Why `keep_source` would gain nothing on a field, if it would not.
-fn keeps_nothing<S>(mut layer: &Layer<S>, mut shape: &TypeShape) -> Option<RefusalKind> {
+/// Why `keep_source` would gain nothing on a field, if it would not. An element that may be null
+/// counts as what it is without the null, in the type and among the words.
+fn keeps_nothing<S>(mut layer: &Layer<S>, shape: &TypeShape) -> Option<RefusalKind> {
   while let Inside::Nullable(inner) = layer.inside() {
     layer = inner;
-  }
-  while let TypeShape::One(Some(name), element) = shape
-    && PASSING.contains(&name.as_str())
-  {
-    shape = element;
   }
   if matches!(layer.inside(), Inside::Leaf(_)) {
     return Some(RefusalKind::KeepsNothing);
   }
-  match shape {
-    TypeShape::Parameter(name) => Some(RefusalKind::Parameter(name.clone())),
-    TypeShape::Number | TypeShape::Text | TypeShape::Cow { .. } => Some(RefusalKind::KeepsNothing),
-    _ => {
-      let fixed = match layer.inside() {
-        Inside::List(element) | Inside::Set(element) => matches!(
-          element.inside(),
-          Inside::Leaf(leaf) if matches!(leaf.value(), LeafWord::Fixed128 | LeafWord::Fixed256)
-        ),
-        _ => false,
+  let at = At::field(shape).passing();
+  match at.shape() {
+    Shape::Parameter(name) => Some(RefusalKind::Parameter(name.clone())),
+    Shape::Number | Shape::Text | Shape::Message | Shape::Cow(..) => {
+      Some(RefusalKind::KeepsNothing)
+    }
+    shape => {
+      let mut inner = match layer.inside() {
+        Inside::List(element) | Inside::Set(element) => Some(&**element),
+        _ => None,
       };
-      let numbers =
-        matches!(shape, TypeShape::One(_, element) if matches!(**element, TypeShape::Number));
-      (fixed || numbers).then_some(RefusalKind::CopiedAlready)
+      while let Some(Inside::Nullable(null)) = inner.map(Layer::inside) {
+        inner = Some(null);
+      }
+      let fixed = matches!(
+        inner.map(Layer::inside),
+        Some(Inside::Leaf(leaf)) if matches!(leaf.value(), LeafWord::Fixed128 | LeafWord::Fixed256)
+      );
+      let mut element = match shape {
+        Shape::List(_, element) => &**element,
+        _ => &Shape::Other,
+      };
+      while let Shape::Null(_, null) = element {
+        element = null;
+      }
+      if fixed || *element == Shape::Number {
+        Some(RefusalKind::CopiedAlready)
+      } else {
+        (*element == Shape::Message).then_some(RefusalKind::CopiedEach)
+      }
     }
   }
 }
