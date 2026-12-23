@@ -7,6 +7,7 @@ use std::{
   cell::Cell,
   collections::{BTreeMap, BTreeSet},
   hint::black_box,
+  rc::Rc,
 };
 
 use grost_proto::{
@@ -185,6 +186,25 @@ fn a_missing_pointer() {
   assert_eq!(allocated, (0, 0));
 }
 
+/// An `Rc` takes room for two counters beside its value, and pays for it.
+#[test]
+fn a_shared_pointer_pays_for_its_counters() {
+  let cost = size_of::<([usize; 2], u8)>();
+  let (read_back, allocated) = counted(|| read::<Rc<u8>>(&[7], &within(cost)));
+  assert_eq!(read_back, Ok(Rc::new(7)));
+  assert_eq!(allocated, (1, cost));
+  let (refused, allocated) = counted(|| read::<Rc<u8>>(&[7], &within(cost - 1)).err());
+  assert_eq!(
+    refused,
+    Some(DecodeError::new(DecodeErrorKind::MemoryLimit, 0))
+  );
+  assert_eq!(allocated, (0, 0));
+
+  // Between the two shapes the counters stay as many as they were.
+  let (whole, _) = counted(|| <Rc<u8>>::complete(Rc::new(7), &mut budget(0)));
+  assert_eq!(whole, Ok(Rc::new(7)));
+}
+
 /// A message by hand, as a generator would write it. The format does not know its `cache`.
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
@@ -349,6 +369,79 @@ fn what_completing_costs() {
   let (list, (times, _)) = counted(|| <Vec<Lack>>::complete(partial, &mut enough));
   assert_eq!(list.unwrap(), whole);
   assert!((COUNT..=COUNT + 1).contains(&times), "{times}");
+}
+
+/// Six numbers and a skipped field, which is aligned to more than they are.
+#[derive(Debug, Clone, PartialEq)]
+struct Six {
+  numbers: [u8; 6],
+  cache: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct PartialSix {
+  numbers: [Option<u8>; 6],
+}
+
+impl Selectable for Six {
+  type Selector = ();
+  type Null = Never;
+}
+
+impl Keep<()> for PartialSix {
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
+    Ok(())
+  }
+}
+
+impl OwnedShape for Six {
+  type Partial = PartialSix;
+  type PartialValue = PartialSix;
+
+  fn into_partial(self) -> PartialSix {
+    PartialSix {
+      numbers: self.numbers.map(Some),
+    }
+  }
+
+  fn into_partial_value(self) -> Option<PartialSix> {
+    Some(self.into_partial())
+  }
+
+  fn complete(partial: PartialSix, _: &mut Budget) -> Result<Self, CompleteError> {
+    let mut numbers = [0; 6];
+    for (number, given) in numbers.iter_mut().zip(partial.numbers) {
+      *number = given.ok_or(Incomplete::new("Six.numbers"))?;
+    }
+    Ok(Self { numbers, cache: 0 })
+  }
+
+  fn complete_value(partial: PartialSix, budget: &mut Budget) -> Result<Self, CompleteError> {
+    Self::complete(partial, budget)
+  }
+}
+
+/// A list is completed in the memory of the partial one, or in room for exactly its elements.
+#[test]
+fn where_a_list_is_completed() {
+  const COUNT: usize = 1_000;
+
+  let list = vec![7_u32; COUNT];
+  let (whole, allocated) = counted(|| <Vec<u32>>::complete(list, &mut budget(0)));
+  assert_eq!(whole.unwrap(), [7; COUNT]);
+  assert_eq!(allocated, (0, 0));
+
+  // The whole is smaller, and an allocator does not take its memory back with another alignment.
+  assert!(size_of::<Six>() < size_of::<PartialSix>());
+  assert!(align_of::<Six>() > align_of::<PartialSix>());
+  let six = Six {
+    numbers: [1, 2, 3, 4, 5, 6],
+    cache: 0,
+  };
+  let list = vec![six.clone().into_partial(); COUNT];
+  let (whole, allocated) = counted(|| <Vec<Six>>::complete(list, &mut budget(0)));
+  assert_eq!(whole.unwrap(), vec![six; COUNT]);
+  assert_eq!(allocated, (1, COUNT * size_of::<Six>()));
 }
 
 #[test]

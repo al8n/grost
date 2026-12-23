@@ -210,8 +210,9 @@ mod owned {
       budget.charge_growth::<T::Partial, T>(partial.len())?;
       let count = partial.len();
       let items = partial.into_iter().map(|item| T::complete(item, budget));
-      if size_of::<T>() <= size_of::<T::Partial>() {
-        // Where the two are alike, this stays in the memory of the partial list.
+      if size_of::<T>() <= size_of::<T::Partial>() && align_of::<T>() == align_of::<T::Partial>() {
+        // The list stays in the memory of the partial one, which an allocator lets it do where the
+        // alignments are equal.
         return items.collect();
       }
       // A `Vec` that grew by itself could take twice what was charged.
