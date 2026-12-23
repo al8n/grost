@@ -1,0 +1,394 @@
+//! ```text
+//! type User { id: u32! = 1   name: string! = 2   nick: string = 3   admin: bool! = 4 }
+//! ```
+
+use grost_proto::{
+  context::DecodeCx,
+  error::{CompleteError, DecodeError, Edited},
+  groto::{
+    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, WriteFields,
+    field::{Form, Head, finish_field, finish_field_ref, null_element, read_fields},
+  },
+  limits::Budget,
+  narrow::{complete_field, keep_field},
+  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable},
+};
+
+/// Somebody.
+#[derive(Debug, Clone, PartialEq)]
+pub struct User {
+  /// The number of the user.
+  pub id: u32,
+  /// The name.
+  pub name: String,
+  /// What friends say.
+  pub nick: Option<String>,
+  /// Whether the user may do everything.
+  pub admin: bool,
+}
+
+/// A part of a [`User`]. A field is `None` where it was not wanted, and where it was not there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartialUser {
+  /// The number of the user.
+  pub id: Option<u32>,
+  /// The name.
+  pub name: Option<String>,
+  /// What friends say.
+  pub nick: Option<String>,
+  /// Whether the user may do everything.
+  pub admin: Option<bool>,
+}
+
+/// A [`User`] that borrows from its input.
+pub struct UserRef<'a> {
+  id: u32,
+  name: &'a str,
+  nick: Option<&'a str>,
+  admin: bool,
+  __meta: Meta<'a>,
+}
+
+/// A part of a [`User`] that borrows from its input.
+pub struct PartialUserRef<'a> {
+  id: Option<u32>,
+  name: Option<&'a str>,
+  nick: Option<&'a str>,
+  admin: Option<bool>,
+  __meta: Meta<'a>,
+}
+
+grost_proto::borrowed_shape! {
+  ['a] UserRef<'a> as "UserRef" {
+    /// The number of the user.
+    id -> u32 = copy,
+    /// The name.
+    name -> &'a str = copy,
+    /// What friends say.
+    nick -> Option<&'a str> = copy,
+    /// Whether the user may do everything.
+    admin -> bool = copy,
+  }
+}
+
+grost_proto::borrowed_shape! {
+  ['a] PartialUserRef<'a> as "PartialUserRef" {
+    /// The number of the user. `None` where it was not wanted, and where it was not there.
+    id -> Option<u32> = copy,
+    /// The name. `None` where it was not wanted, and where it was not there.
+    name -> Option<&'a str> = copy,
+    /// What friends say. `None` where it was not wanted, and where it was not there.
+    nick -> Option<&'a str> = copy,
+    /// Whether the user may do everything. `None` where it was not wanted, and where it was not there.
+    admin -> Option<bool> = copy,
+  }
+}
+
+grost_proto::message_selector! {
+  /// What is wanted of a [`User`].
+  tagged pub UserSelector [] UserIndex 1 {
+    id want_id set_id: <u32 as Selectable>::Selector = Id 0,
+    name want_name set_name: <String as Selectable>::Selector = Name 1,
+    nick want_nick set_nick: <Option<String> as Selectable>::Selector = Nick 2,
+    admin want_admin set_admin: <bool as Selectable>::Selector = Admin 3,
+  }
+}
+
+impl Selectable for User {
+  type Selector = UserSelector;
+  type Null = Never;
+}
+
+impl Message for User {
+  type Index = UserIndex;
+  const NAME: &'static str = "User";
+  const TAGS: &'static [u32] = &[1, 2, 3, 4];
+
+  fn selects(sel: &Self::Selector, field: UserIndex) -> bool {
+    sel.contains(field)
+  }
+}
+
+impl OwnedShape for User {
+  type Partial = PartialUser;
+  type PartialValue = PartialUser;
+
+  fn into_partial(self) -> Self::Partial {
+    PartialUser {
+      id: OwnedShape::into_partial_value(self.id),
+      name: OwnedShape::into_partial_value(self.name),
+      nick: OwnedShape::into_partial_value(self.nick),
+      admin: OwnedShape::into_partial_value(self.admin),
+    }
+  }
+
+  fn into_partial_value(self) -> Option<Self::PartialValue> {
+    Some(self.into_partial())
+  }
+
+  fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
+    Ok(Self {
+      id: complete_field::<u32>(partial.id, "User.id", budget)?,
+      name: complete_field::<String>(partial.name, "User.name", budget)?,
+      nick: complete_field::<Option<String>>(partial.nick, "User.nick", budget)?,
+      admin: complete_field::<bool>(partial.admin, "User.admin", budget)?,
+    })
+  }
+
+  fn complete_value(
+    partial: Self::PartialValue,
+    budget: &mut Budget,
+  ) -> Result<Self, CompleteError> {
+    Self::complete(partial, budget)
+  }
+}
+
+grost_proto::message_parts! {
+  [] User, PartialUser {
+    id, name, nick, admin,
+  }
+}
+
+impl Keep<UserSelector> for PartialUser {
+  fn keep(&mut self, sel: &UserSelector) -> Result<(), Edited> {
+    keep_field(&mut self.id, sel.want_id())?;
+    keep_field(&mut self.name, sel.want_name())?;
+    keep_field(&mut self.nick, sel.want_nick())?;
+    keep_field(&mut self.admin, sel.want_admin())?;
+    Ok(())
+  }
+}
+
+impl Keep<UserSelector> for PartialUserRef<'_> {
+  fn keep(&mut self, sel: &UserSelector) -> Result<(), Edited> {
+    keep_field(&mut self.id, sel.want_id())?;
+    keep_field(&mut self.name, sel.want_name())?;
+    keep_field(&mut self.nick, sel.want_nick())?;
+    keep_field(&mut self.admin, sel.want_admin())?;
+    Ok(())
+  }
+}
+
+const ID: Head = Head::field::<SingleOf<u32>>(1);
+const NAME: Head = Head::field::<SingleOf<String>>(2);
+const NICK: Head = Head::field::<SingleOf<Option<String>>>(3);
+const ADMIN: Head = Head::field::<SingleOf<bool>>(4);
+
+/// Which field a record belongs to, and in which form. `None`: an unknown field.
+#[inline(always)]
+fn field_of(key: Key) -> Option<(UserIndex, Form)> {
+  const ID_VALUE: u32 = ID.identifier();
+  const NAME_VALUE: u32 = NAME.identifier();
+  const NICK_VALUE: u32 = NICK.identifier();
+  const ADMIN_VALUE: u32 = ADMIN.identifier();
+  match key.identifier() {
+    ID_VALUE => Some((UserIndex::Id, Form::Value)),
+    NAME_VALUE => Some((UserIndex::Name, Form::Value)),
+    NICK_VALUE => Some((UserIndex::Nick, Form::Value)),
+    ADMIN_VALUE => Some((UserIndex::Admin, Form::Value)),
+    _ => null_element(key, User::TAGS, UserIndex::at),
+  }
+}
+
+impl WriteFields for User {
+  type Selector = UserSelector;
+
+  fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
+    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
+    to.field::<SingleOf<String>, _>(&NAME, Some(&self.name), sel.want_name())?;
+    to.field::<SingleOf<Option<String>>, _>(&NICK, Some(&self.nick), sel.want_nick())?;
+    to.field::<SingleOf<bool>, _>(&ADMIN, Some(&self.admin), sel.want_admin())?;
+    Ok(())
+  }
+}
+
+impl WriteFields for PartialUser {
+  type Selector = UserSelector;
+
+  fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
+    to.field::<ValueOf<u32>, _>(&ID, self.id.as_ref(), sel.want_id())?;
+    to.field::<ValueOf<String>, _>(&NAME, self.name.as_ref(), sel.want_name())?;
+    to.field::<ValueOf<Option<String>>, _>(&NICK, self.nick.as_ref(), sel.want_nick())?;
+    to.field::<ValueOf<bool>, _>(&ADMIN, self.admin.as_ref(), sel.want_admin())?;
+    Ok(())
+  }
+}
+
+impl WriteFields for UserRef<'_> {
+  type Selector = UserSelector;
+
+  fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
+    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
+    to.field::<SingleOf<String>, _>(&NAME, Some(&self.name), sel.want_name())?;
+    to.field::<SingleOf<Option<String>>, _>(&NICK, Some(&self.nick), sel.want_nick())?;
+    to.field::<SingleOf<bool>, _>(&ADMIN, Some(&self.admin), sel.want_admin())?;
+    Ok(())
+  }
+}
+
+impl WriteFields for PartialUserRef<'_> {
+  type Selector = UserSelector;
+
+  fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
+    to.field::<ValueOf<u32>, _>(&ID, self.id.as_ref(), sel.want_id())?;
+    to.field::<ValueOf<String>, _>(&NAME, self.name.as_ref(), sel.want_name())?;
+    to.field::<ValueOf<Option<String>>, _>(&NICK, self.nick.as_ref(), sel.want_nick())?;
+    to.field::<ValueOf<bool>, _>(&ADMIN, self.admin.as_ref(), sel.want_admin())?;
+    Ok(())
+  }
+}
+
+impl User {
+  /// `old` is what an earlier body of the message gave.
+  fn __read(
+    old: Option<Self>,
+    r: &mut Reader<'_>,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    let at = r.offset();
+    let mut id = None;
+    let mut name = None;
+    let mut nick = None;
+    let mut admin = None;
+    if let Some(old) = old {
+      id = Some(old.id);
+      name = Some(old.name);
+      nick = Some(old.nick);
+      admin = Some(old.admin);
+    }
+    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+      UserIndex::Id => record.value::<SingleOf<u32>, _>(&mut id),
+      UserIndex::Name => record.value::<SingleOf<String>, _>(&mut name),
+      UserIndex::Nick => record.value::<SingleOf<Option<String>>, _>(&mut nick),
+      UserIndex::Admin => record.value::<SingleOf<bool>, _>(&mut admin),
+    })?;
+    Ok(Self {
+      id: finish_field::<SingleOf<u32>, _>(id, "User.id", at, cx)?,
+      name: finish_field::<SingleOf<String>, _>(name, "User.name", at, cx)?,
+      nick: finish_field::<SingleOf<Option<String>>, _>(nick, "User.nick", at, cx)?,
+      admin: finish_field::<SingleOf<bool>, _>(admin, "User.admin", at, cx)?,
+    })
+  }
+}
+
+impl<'de> DecodeBody<'de> for User {
+  fn decode_body(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    Self::__read(None, r, cx)
+  }
+
+  fn merge_body(
+    self,
+    r: &mut Reader<'de>,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    Self::__read(Some(self), r, cx)
+  }
+}
+
+impl<'de> PartialDecodeBody<'de, UserSelector> for PartialUser {
+  fn partial_decode_body(
+    r: &mut Reader<'de>,
+    sel: &UserSelector,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    Self::default().partial_merge_body(r, sel, cx)
+  }
+
+  fn partial_merge_body(
+    mut self,
+    r: &mut Reader<'de>,
+    sel: &UserSelector,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
+    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+      UserIndex::Id => record.value_through::<ValueOf<u32>, _>(&mut self.id, sel.want_id()),
+      UserIndex::Name => {
+        record.value_through::<ValueOf<String>, _>(&mut self.name, sel.want_name())
+      }
+      UserIndex::Nick => {
+        record.value_through::<ValueOf<Option<String>>, _>(&mut self.nick, sel.want_nick())
+      }
+      UserIndex::Admin => {
+        record.value_through::<ValueOf<bool>, _>(&mut self.admin, sel.want_admin())
+      }
+    })?;
+    Ok(self)
+  }
+}
+
+impl<'a> DecodeBody<'a> for UserRef<'a> {
+  fn decode_body(r: &mut Reader<'a>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    let at = r.offset();
+    let mut id = None;
+    let mut name = None;
+    let mut nick = None;
+    let mut admin = None;
+    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+      UserIndex::Id => record.value_ref::<u32>(&mut id),
+      UserIndex::Name => record.value_ref::<String>(&mut name),
+      UserIndex::Nick => record.value_ref::<Option<String>>(&mut nick),
+      UserIndex::Admin => record.value_ref::<bool>(&mut admin),
+    })?;
+    Ok(Self {
+      id: finish_field_ref::<u32>(id, "User.id", at, cx)?,
+      name: finish_field_ref::<String>(name, "User.name", at, cx)?,
+      nick: finish_field_ref::<Option<String>>(nick, "User.nick", at, cx)?,
+      admin: finish_field_ref::<bool>(admin, "User.admin", at, cx)?,
+      __meta: Meta::new(),
+    })
+  }
+}
+
+impl<'a> PartialDecodeBody<'a, UserSelector> for PartialUserRef<'a> {
+  fn partial_decode_body(
+    r: &mut Reader<'a>,
+    sel: &UserSelector,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    let mut part = Self {
+      id: None,
+      name: None,
+      nick: None,
+      admin: None,
+      __meta: Meta::new(),
+    };
+    let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
+    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+      UserIndex::Id => record.value_ref_through::<u32>(&mut part.id, sel.want_id()),
+      UserIndex::Name => record.value_ref_through::<String>(&mut part.name, sel.want_name()),
+      UserIndex::Nick => {
+        record.value_ref_through::<Option<String>>(&mut part.nick, sel.want_nick())
+      }
+      UserIndex::Admin => record.value_ref_through::<bool>(&mut part.admin, sel.want_admin()),
+    })?;
+    Ok(part)
+  }
+}
+
+grost_proto::groto_codec! {
+  message [] User;
+  shapes [] 'a User = PartialUser, UserRef<'a>, PartialUserRef<'a>;
+}
+
+impl IntoOwnedShape<Groto, User> for UserRef<'_> {
+  fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<User, DecodeError> {
+    Ok(User {
+      id: IntoOwnedShape::to_owned_shape(&self.id, cx)?,
+      name: IntoOwnedShape::to_owned_shape(&self.name, cx)?,
+      nick: IntoOwnedShape::to_owned_shape(&self.nick, cx)?,
+      admin: IntoOwnedShape::to_owned_shape(&self.admin, cx)?,
+    })
+  }
+}
+
+impl IntoOwnedShape<Groto, PartialUser> for PartialUserRef<'_> {
+  fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<PartialUser, DecodeError> {
+    Ok(PartialUser {
+      id: IntoOwnedShape::to_owned_shape(&self.id, cx)?,
+      name: IntoOwnedShape::to_owned_shape(&self.name, cx)?,
+      nick: IntoOwnedShape::to_owned_shape(&self.nick, cx)?,
+      admin: IntoOwnedShape::to_owned_shape(&self.admin, cx)?,
+    })
+  }
+}

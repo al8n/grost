@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "grost-proto",
+  "family",
 ]
 resolver = "3"
 

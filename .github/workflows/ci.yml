@@ -369,12 +369,13 @@ jobs:
               exit 1
               ;;
           esac
-      - name: cargo check -p grost-proto --lib, each tier
+      - name: cargo check --lib, each tier of grost-proto, and the family
         run: |
           cargo "+$MSRV" check -p grost-proto --lib --no-default-features
           cargo "+$MSRV" check -p grost-proto --lib --no-default-features --features alloc
           cargo "+$MSRV" check -p grost-proto --lib --no-default-features --features std
           cargo "+$MSRV" check -p grost-proto --lib --all-features
+          cargo "+$MSRV" check -p grost-family --lib
 
   doc:
     name: doc
