@@ -101,10 +101,41 @@ fn a_null() {
   assert_eq!(nulls::<Box<Option<u32>>>(), (true, true, true));
   assert_eq!(nulls::<Rc<Option<String>>>(), (true, true, true));
 
-  assert_eq!(u32::absent(), None);
-  assert_eq!(<Vec<u32>>::absent(), None);
-  assert_eq!(<Option<u32>>::absent(), Some(None));
-  assert_eq!(<Box<Option<u32>>>::absent(), Some(Box::new(None)));
+  let budget = &mut Budget::new(Limits::DEFAULT);
+  assert_eq!(u32::absent(0, budget), Ok(None));
+  assert_eq!(<Vec<u32>>::absent(0, budget), Ok(None));
+  assert_eq!(<Box<u32>>::absent(0, budget), Ok(None));
+  assert_eq!(<Option<u32>>::absent(0, budget), Ok(Some(None)));
+  assert_eq!(
+    <Box<Option<u32>>>::absent(0, budget),
+    Ok(Some(Box::new(None)))
+  );
+}
+
+/// A missing field costs what its pointer holds, before that is allocated.
+#[test]
+fn what_a_missing_field_is_charged() {
+  #[track_caller]
+  fn costs<T: OwnedShape>(cost: usize) {
+    let limit = |memory| Budget::new(Limits::DEFAULT.with_element_memory(memory));
+    let budget = &mut limit(2 * cost);
+    assert!(matches!(T::absent(1, budget), Ok(Some(_))));
+    assert!(matches!(T::absent(2, budget), Ok(Some(_))));
+    assert_eq!(*budget, limit(0));
+    if cost > 0 {
+      let refused = DecodeError::new(DecodeErrorKind::MemoryLimit, 7);
+      assert_eq!(T::absent(7, &mut limit(cost - 1)).err(), Some(refused));
+    }
+  }
+  let pointer = size_of::<Box<u32>>();
+  let inside = size_of::<Option<u32>>();
+  costs::<Option<u32>>(0);
+  costs::<Option<Box<u32>>>(0);
+  costs::<Box<Option<u32>>>(inside);
+  costs::<Rc<Option<u32>>>(inside);
+  #[cfg(target_has_atomic = "ptr")]
+  costs::<Arc<Option<u32>>>(inside);
+  costs::<Box<Rc<Option<u32>>>>(pointer + inside);
 }
 
 /// A `Cow` is read as a copy, so one that is `'static` can be a field of a type that owns its data.

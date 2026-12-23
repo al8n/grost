@@ -1,7 +1,10 @@
 use crate::error::EncodeError;
 
-/// A length as the format can hold it. `usize::MAX` is what a sum becomes that does not fit, so on a
-/// target of 32 bits it is refused too, though it fits.
+/// A length as the format can hold it. `usize::MAX` is what a sum becomes that does not fit, so it is
+/// refused.
+///
+/// On a target of 32 bits that is `u32::MAX` too, a length that the format holds. The two cannot be
+/// told apart there, and need not be: no value in the memory of such a target is so long.
 fn narrow(length: usize) -> Option<u32> {
   if length == usize::MAX {
     return None;

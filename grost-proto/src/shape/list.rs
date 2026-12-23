@@ -65,6 +65,7 @@ mod owned {
     codec::{Decode, Each, PartialDecode, Put, ReadList},
     context::DecodeCx,
     error::{DecodeError, Edited, Incomplete},
+    limits::Budget,
     shape::{IntoOwnedList, IntoOwnedShape, Keep, OwnedShape, Shape},
   };
 
@@ -151,8 +152,8 @@ mod owned {
     type PartialValue = Vec<T::Partial>;
 
     /// An empty list is written, so a missing one is an error.
-    fn absent() -> Option<Self> {
-      None
+    fn absent(_: usize, _: &mut Budget) -> Result<Option<Self>, DecodeError> {
+      Ok(None)
     }
 
     fn into_partial(self) -> Self::Partial {

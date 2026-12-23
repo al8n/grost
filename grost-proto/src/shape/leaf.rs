@@ -18,8 +18,11 @@ macro_rules! whole_leaf {
       type PartialValue = Self;
 
       #[inline]
-      fn absent() -> Option<Self> {
-        None
+      fn absent(
+        _: usize,
+        _: &mut $crate::limits::Budget,
+      ) -> Result<Option<Self>, $crate::error::DecodeError> {
+        Ok(None)
       }
 
       #[inline]

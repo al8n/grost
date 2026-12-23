@@ -13,8 +13,8 @@ use grost_proto::{
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind},
   groto::{Context, Groto, Out, Reader},
-  limits::Limits,
-  shape::{Encodable, Shape},
+  limits::{Budget, Limits},
+  shape::{Encodable, OwnedShape, Shape},
 };
 
 struct Counting;
@@ -149,6 +149,25 @@ fn the_budget_is_asked_first() {
       .unwrap()
   });
   assert_eq!(view.len(), 1_000);
+  assert_eq!(allocated, (0, 0));
+}
+
+/// A missing field takes nothing in the input, and in a pointer it takes memory.
+#[test]
+fn a_missing_pointer() {
+  type Field = Box<Option<u32>>;
+  let size = size_of::<Option<u32>>();
+  let budget = |memory| Budget::new(Limits::DEFAULT.with_element_memory(memory));
+
+  let (missing, allocated) = counted(|| Field::absent(3, &mut budget(size)));
+  assert_eq!(missing, Ok(Some(Box::new(None))));
+  assert_eq!(allocated, (1, size));
+
+  let (refused, allocated) = counted(|| Field::absent(3, &mut budget(size - 1)));
+  assert_eq!(
+    refused,
+    Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 3))
+  );
   assert_eq!(allocated, (0, 0));
 }
 

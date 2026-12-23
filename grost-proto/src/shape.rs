@@ -14,6 +14,7 @@ use crate::{
   context::DecodeCx,
   error::{DecodeError, Edited, Incomplete},
   flavor::Flavor,
+  limits::Budget,
   marker::{ListMarker, NullMarker, Wire},
   selector::Selector,
 };
@@ -64,12 +65,20 @@ pub trait OwnedShape: Selectable + Sized {
   /// The partial shape at a field, never an `Option`: a field is `Option<T::PartialValue>`.
   type PartialValue: Keep<Self::Selector>;
 
-  /// What a field becomes that a partial value lacks, when that is completed: `Some(None)` for
-  /// `Option<T>`, and `None`, an error, for the rest.
+  /// What a missing field becomes: `Some(None)` for `Option<T>`, and `None`, an error, for the rest.
+  /// `at` is where the message begins that lacks it.
   ///
-  /// A decoder asks [`Decode::null`] in its place. Completing reads no input, and no limit holds for
-  /// it.
-  fn absent() -> Option<Self>;
+  /// It is [`Decode::null`] for code that knows no flavor. So it takes the [`Budget`] alone, which
+  /// [`DecodeCx::budget`] lends. A missing field costs nothing in the input, and in a `Box` it takes
+  /// memory all the same. A pointer charges what it holds before it allocates.
+  ///
+  /// [`complete`](Self::complete) reads no input and is given no budget. Where it meets a missing
+  /// field, it passes 0 and a budget of its own.
+  ///
+  /// # Errors
+  ///
+  /// [`MemoryLimit`](crate::error::DecodeErrorKind::MemoryLimit) at `at`.
+  fn absent(at: usize, budget: &mut Budget) -> Result<Option<Self>, DecodeError>;
 
   /// The value as an element of a partial list.
   fn into_partial(self) -> Self::Partial;
@@ -290,7 +299,8 @@ pub trait IntoOwnedShape<F: Flavor, T> {
   /// # Errors
   ///
   /// [`MemoryLimit`](crate::error::DecodeErrorKind::MemoryLimit) when the copy needs more memory than
-  /// is left. No input is read here, so the error has the offset 0.
+  /// is left. No byte of the input is at fault here, so such an error has no position. Its offset is
+  /// always 0, and says nothing.
   fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<T, DecodeError>;
 }
 

@@ -3,6 +3,7 @@ use crate::{
   context::{DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, Edited, EncodeError, Incomplete},
   flavor::Flavor,
+  limits::Budget,
   marker::{NullMarker, Wire},
   shape::{Encodable, IntoOwnedShape, Keep, Maybe, Never, OwnedShape, Selectable},
 };
@@ -17,8 +18,8 @@ impl<T: OwnedShape + Selectable<Null = Never>> OwnedShape for Option<T> {
   type Partial = Option<T::Partial>;
   type PartialValue = T::PartialValue;
 
-  fn absent() -> Option<Self> {
-    Some(None)
+  fn absent(_: usize, _: &mut Budget) -> Result<Option<Self>, DecodeError> {
+    Ok(Some(None))
   }
 
   fn into_partial(self) -> Self::Partial {

@@ -73,6 +73,7 @@ mod owned {
     codec::{Decode, PartialDecode},
     context::DecodeCx,
     error::{DecodeError, Edited, Incomplete},
+    limits::Budget,
     shape::{IntoOwnedShape, Keep, OwnedShape, Shape, list::vec_lists},
   };
 
@@ -90,8 +91,12 @@ mod owned {
     type Partial = Box<T::Partial>;
     type PartialValue = Box<T::PartialValue>;
 
-    fn absent() -> Option<Self> {
-      T::absent().map(Box::new)
+    fn absent(at: usize, budget: &mut Budget) -> Result<Option<Self>, DecodeError> {
+      let Some(value) = T::absent(at, budget)? else {
+        return Ok(None);
+      };
+      budget.charge_elements(1, size_of::<T>(), at)?;
+      Ok(Some(Box::new(value)))
     }
 
     fn into_partial(self) -> Self::Partial {
@@ -130,8 +135,12 @@ mod owned {
         type Partial = $ptr<T::Partial>;
         type PartialValue = $ptr<T::PartialValue>;
 
-        fn absent() -> Option<Self> {
-          T::absent().map($ptr::new)
+        fn absent(at: usize, budget: &mut Budget) -> Result<Option<Self>, DecodeError> {
+          let Some(value) = T::absent(at, budget)? else {
+            return Ok(None);
+          };
+          budget.charge_elements(1, size_of::<T>(), at)?;
+          Ok(Some($ptr::new(value)))
         }
 
         fn into_partial(self) -> Self::Partial {
