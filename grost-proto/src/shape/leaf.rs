@@ -1,6 +1,9 @@
 //! What a leaf is under every flavor, and what the impls for one flavor are made of.
 
-use crate::shape::{Edited, Keep, Never, Selectable};
+use crate::{
+  error::Edited,
+  shape::{Keep, Never, Selectable},
+};
 
 /// A leaf is there or it is not, so its partial shapes are itself.
 macro_rules! whole_leaf {
@@ -42,7 +45,7 @@ macro_rules! whole_leaf {
 
     impl $crate::shape::Keep<()> for $ty {
       #[inline]
-      fn keep(&mut self, _: &()) -> Result<(), $crate::shape::Edited> {
+      fn keep(&mut self, _: &()) -> Result<(), $crate::error::Edited> {
         Ok(())
       }
     }
@@ -122,22 +125,6 @@ macro_rules! number_shape {
       type NullListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<'a, Option<$ty>>;
       type PartialListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<'a, $ty>;
       type NullPartialListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<'a, Option<$ty>>;
-
-      #[inline]
-      fn absent_ref<'a>() -> Option<$ty>
-      where
-        Self: 'a,
-      {
-        None
-      }
-
-      #[inline]
-      fn absent_partial_ref<'a>() -> Option<$ty>
-      where
-        Self: 'a,
-      {
-        None
-      }
 
       #[inline]
       fn decode_ref<'a>(

@@ -181,14 +181,12 @@ impl<'c, F: Flavor> DecodeCx<'c, F> {
     &mut self.budget
   }
 
-  /// Takes the memory of one value that a pointer will hold, before it is read from `r`.
+  /// Takes the memory of the `T` that a pointer will hold. `at` is where the value stands, or the
+  /// null.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
-  pub(crate) fn charge_pointee<T>(
-    &mut self,
-    r: &F::Reader<'_>,
-  ) -> Result<(), crate::error::DecodeError> {
-    self.budget.charge_elements(1, size_of::<T>(), F::offset(r))
+  pub(crate) fn charge_pointee<T>(&mut self, at: usize) -> Result<(), crate::error::DecodeError> {
+    self.budget.charge_elements(1, size_of::<T>(), at)
   }
 
   /// Takes the memory of `count` values of `size` bytes that a conversion copies.

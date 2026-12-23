@@ -338,7 +338,7 @@ impl<'de> Packed<'de> {
       if zeros.iter().any(|byte| *byte != 0) {
         return Err(DecodeError::new(DecodeErrorKind::NonZeroNullSlot, slot));
       }
-      sink.null(slot)?;
+      sink.null(slot, cx)?;
     }
     if values.is_empty() {
       Ok(())

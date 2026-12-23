@@ -11,10 +11,10 @@ use super::{
 use crate::{
   codec::{Decode, Each, Encode, PartialDecode, PartialEncode, Put, ReadList, Whole},
   context::{DecodeCx, SizeCx, WriteCx},
-  error::{DecodeError, EncodeError},
+  error::{DecodeError, Edited, EncodeError},
   marker::{ListMarker, Wire},
   numbers::{Layout, NumberItem, Numbers},
-  shape::{Edited, IntoOwnedList, Keep},
+  shape::{IntoOwnedList, Keep},
 };
 
 /// How the values of a packed list stand when the marker of its element is `M`.
@@ -112,7 +112,7 @@ where
 impl<'a, M: Wire<Groto>, E: NumberItem> ReadList<'a, Groto, M, E> for Numbers<'a, E> {
   fn read(
     r: &mut Reader<'a>,
-    null: impl Fn() -> Option<E>,
+    null: impl Fn(usize, &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError>,
     one: impl FnMut(&mut Reader<'a>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
@@ -124,7 +124,7 @@ impl<'a, M: Wire<Groto>, E: NumberItem> ReadList<'a, Groto, M, E> for Numbers<'a
 /// allocated.
 fn check<'de, M: Wire<Groto>, E: NumberItem>(
   r: &mut Reader<'de>,
-  null: impl Fn() -> Option<E>,
+  null: impl Fn(usize, &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError>,
   one: impl FnMut(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
   cx: &mut DecodeCx<'_, Groto>,
 ) -> Result<Packed<'de>, DecodeError> {

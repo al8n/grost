@@ -10,7 +10,7 @@ use crate::{
   groto::{Context, Groto},
   limits::Limits,
   marker::StringMarker,
-  testing::{Single, borrow, read, read_within, same, written, written_part},
+  testing::{Single, borrow, read, read_within, refusals, same, written, written_part},
 };
 
 /// The bytes of a value of which nothing is known but how it is written.
@@ -79,23 +79,32 @@ fn a_null_inside_a_box() {
   );
 }
 
+/// Only `Option` has a null, and what points to one.
 #[test]
-fn a_missing_field() {
-  fn absent<T: Shape<Groto>>() -> (Option<T>, bool, bool) {
+fn a_null() {
+  fn nulls<T: Shape<Groto>>() -> (bool, bool, bool) {
+    let context = Context::default();
+    let mut cx = DecodeCx::new(&context);
     (
-      T::absent(),
-      T::absent_ref().is_some(),
-      T::absent_partial_ref().is_some(),
+      <T as Decode<'_, Groto, Single<T>>>::null(0, &mut cx)
+        .unwrap()
+        .is_some(),
+      T::null_ref(0, &mut cx).unwrap().is_some(),
+      T::null_partial_ref(0, &mut cx).unwrap().is_some(),
     )
   }
-  assert_eq!(absent::<u32>(), (None, false, false));
-  assert_eq!(absent::<String>(), (None, false, false));
-  assert_eq!(absent::<Vec<u32>>(), (None, false, false));
-  assert_eq!(absent::<Option<u32>>(), (Some(None), true, true));
-  assert_eq!(
-    absent::<Box<Option<u32>>>(),
-    (Some(Box::new(None)), true, true)
-  );
+  assert_eq!(nulls::<u32>(), (false, false, false));
+  assert_eq!(nulls::<String>(), (false, false, false));
+  assert_eq!(nulls::<Vec<u32>>(), (false, false, false));
+  assert_eq!(nulls::<Box<u32>>(), (false, false, false));
+  assert_eq!(nulls::<Option<u32>>(), (true, true, true));
+  assert_eq!(nulls::<Box<Option<u32>>>(), (true, true, true));
+  assert_eq!(nulls::<Rc<Option<String>>>(), (true, true, true));
+
+  assert_eq!(u32::absent(), None);
+  assert_eq!(<Vec<u32>>::absent(), None);
+  assert_eq!(<Option<u32>>::absent(), Some(None));
+  assert_eq!(<Box<Option<u32>>>::absent(), Some(Box::new(None)));
 }
 
 /// A `Cow` is read as a copy, so one that is `'static` can be a field of a type that owns its data.
@@ -188,5 +197,40 @@ fn what_is_charged() {
     vec![String::from("ab"); 1_000],
     1_000 * size_of::<&str>(),
     1_000 * (size_of::<String>() + 2),
+  );
+}
+
+/// A thousand nulls need `cost` bytes in every shape. With one less the last of them is refused, at
+/// its slot of four bytes.
+#[track_caller]
+fn nulls_cost<T: Shape<Groto> + 'static>(null: impl Fn() -> T, cost: usize) {
+  let list: Vec<T> = (0..1_000).map(|_| null()).collect();
+  let input = bytes(&list);
+  assert_eq!(refusals::<Vec<T>>(&input, cost), [None; 4]);
+  let last = (DecodeErrorKind::MemoryLimit, input.len() - 4);
+  assert_eq!(refusals::<Vec<T>>(&input, cost - 1), [Some(last); 4]);
+}
+
+/// A null costs a bit and its slot in the input. In a pointer it takes what the pointer holds.
+#[test]
+fn what_a_null_is_charged() {
+  let pointer = size_of::<Box<u32>>();
+  let inside = size_of::<Option<u32>>();
+  nulls_cost(|| Box::new(None::<u32>), 1_000 * (pointer + inside));
+  nulls_cost(|| Rc::new(None::<u32>), 1_000 * (pointer + inside));
+  nulls_cost(
+    || Box::new(Box::new(None::<u32>)),
+    1_000 * (2 * pointer + inside),
+  );
+
+  // Outside of the pointer it takes no more than its place in the list.
+  let list: Vec<Option<Box<u32>>> = vec![None; 1_000];
+  let input = bytes(&list);
+  type List = Vec<Option<Box<u32>>>;
+  assert_eq!(refusals::<List>(&input, 1_000 * pointer), [None; 4]);
+  let header = (DecodeErrorKind::MemoryLimit, 2);
+  assert_eq!(
+    refusals::<List>(&input, 1_000 * pointer - 1),
+    [Some(header); 4]
   );
 }

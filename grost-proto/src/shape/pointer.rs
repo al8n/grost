@@ -72,8 +72,8 @@ mod owned {
   use crate::{
     codec::{Decode, PartialDecode},
     context::DecodeCx,
-    error::{DecodeError, Incomplete},
-    shape::{Edited, IntoOwnedShape, Keep, OwnedShape, Shape, list::vec_lists},
+    error::{DecodeError, Edited, Incomplete},
+    shape::{IntoOwnedShape, Keep, OwnedShape, Shape, list::vec_lists},
   };
 
   points_to!(Box<T>, Rc<T>);
@@ -161,12 +161,16 @@ mod owned {
   macro_rules! pointer {
     ($ptr:ident [$($bound:tt)*]) => {
       impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, M> for $ptr<T> {
-        fn null() -> Option<Self> {
-          T::null().map($ptr::new)
+        fn null(at: usize, cx: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
+          let Some(null) = T::null(at, cx)? else {
+            return Ok(None);
+          };
+          cx.charge_pointee::<T>(at)?;
+          Ok(Some($ptr::new(null)))
         }
 
         fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
-          cx.charge_pointee::<T>(r)?;
+          cx.charge_pointee::<T>(F::offset(r))?;
           T::decode(r, cx).map($ptr::new)
         }
       }
@@ -174,8 +178,12 @@ mod owned {
       impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de, F, M>
         for $ptr<T>
       {
-        fn null() -> Option<Self> {
-          T::null().map($ptr::new)
+        fn null(at: usize, cx: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
+          let Some(null) = T::null(at, cx)? else {
+            return Ok(None);
+          };
+          cx.charge_pointee::<T>(at)?;
+          Ok(Some($ptr::new(null)))
         }
 
         fn partial_decode(
@@ -183,7 +191,7 @@ mod owned {
           sel: &M::Selector,
           cx: &mut DecodeCx<'_, F>,
         ) -> Result<Self, DecodeError> {
-          cx.charge_pointee::<T>(r)?;
+          cx.charge_pointee::<T>(F::offset(r))?;
           T::partial_decode(r, sel, cx).map($ptr::new)
         }
       }
@@ -213,18 +221,32 @@ mod owned {
           Self: 'a;
         vec_lists!();
 
-        fn absent_ref<'a>() -> Option<Self::Ref<'a>>
+        fn null_ref<'a>(
+          at: usize,
+          cx: &mut DecodeCx<'_, F>,
+        ) -> Result<Option<Self::Ref<'a>>, DecodeError>
         where
           Self: 'a,
         {
-          T::absent_ref().map(Box::new)
+          let Some(null) = T::null_ref(at, cx)? else {
+            return Ok(None);
+          };
+          cx.charge_pointee::<T::Ref<'a>>(at)?;
+          Ok(Some(Box::new(null)))
         }
 
-        fn absent_partial_ref<'a>() -> Option<Self::PartialRef<'a>>
+        fn null_partial_ref<'a>(
+          at: usize,
+          cx: &mut DecodeCx<'_, F>,
+        ) -> Result<Option<Self::PartialRef<'a>>, DecodeError>
         where
           Self: 'a,
         {
-          T::absent_partial_ref().map(Box::new)
+          let Some(null) = T::null_partial_ref(at, cx)? else {
+            return Ok(None);
+          };
+          cx.charge_pointee::<T::PartialRef<'a>>(at)?;
+          Ok(Some(Box::new(null)))
         }
 
         fn decode_ref<'a>(
@@ -234,7 +256,7 @@ mod owned {
         where
           Self: 'a,
         {
-          cx.charge_pointee::<T::Ref<'a>>(r)?;
+          cx.charge_pointee::<T::Ref<'a>>(F::offset(r))?;
           T::decode_ref(r, cx).map(Box::new)
         }
 
@@ -245,7 +267,7 @@ mod owned {
         where
           Self: 'a,
         {
-          cx.charge_pointee::<T::Ref<'a>>(r)?;
+          cx.charge_pointee::<T::Ref<'a>>(F::offset(r))?;
           T::decode_ref_element(r, cx).map(Box::new)
         }
 
@@ -257,7 +279,7 @@ mod owned {
         where
           Self: 'a,
         {
-          cx.charge_pointee::<T::PartialRefValue<'a>>(r)?;
+          cx.charge_pointee::<T::PartialRefValue<'a>>(F::offset(r))?;
           T::decode_partial_ref(r, sel, cx).map(Box::new)
         }
 
@@ -269,7 +291,7 @@ mod owned {
         where
           Self: 'a,
         {
-          cx.charge_pointee::<T::PartialRef<'a>>(r)?;
+          cx.charge_pointee::<T::PartialRef<'a>>(F::offset(r))?;
           T::decode_partial_ref_single(r, sel, cx).map(Box::new)
         }
 
@@ -281,7 +303,7 @@ mod owned {
         where
           Self: 'a,
         {
-          cx.charge_pointee::<T::PartialRef<'a>>(r)?;
+          cx.charge_pointee::<T::PartialRef<'a>>(F::offset(r))?;
           T::decode_partial_ref_element(r, sel, cx).map(Box::new)
         }
       }

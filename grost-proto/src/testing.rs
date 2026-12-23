@@ -99,13 +99,13 @@ where
   read_within::<M, T>(bytes, 1 << 20)
 }
 
-fn read_part<'de, M, T>(bytes: &'de [u8]) -> Result<T, Refusal>
+fn read_part<'de, M, T>(bytes: &'de [u8], memory: usize) -> Result<T, Refusal>
 where
   M: Wire<Groto>,
   T: PartialDecode<'de, Groto, M>,
 {
   let all = <M as Marker>::Selector::ALL;
-  read_with(bytes, 1 << 20, |r, cx| T::partial_decode(r, &all, cx))
+  read_with(bytes, memory, |r, cx| T::partial_decode(r, &all, cx))
 }
 
 /// Reads all of `bytes` as a borrowed `T`.
@@ -117,9 +117,12 @@ pub(crate) fn borrow<'a, T: Shape<Groto> + 'a>(
 }
 
 /// The same through the partial decoder, with everything selected.
-fn borrow_part<'a, T: Shape<Groto> + 'a>(bytes: &'a [u8]) -> Result<T::PartialRef<'a>, Refusal> {
+fn borrow_part<'a, T: Shape<Groto> + 'a>(
+  bytes: &'a [u8],
+  memory: usize,
+) -> Result<T::PartialRef<'a>, Refusal> {
   let all = <T as Selectable>::Selector::ALL;
-  read_with(bytes, 1 << 20, |r, cx| {
+  read_with(bytes, memory, |r, cx| {
     T::decode_partial_ref_single(r, &all, cx)
   })
 }
@@ -140,7 +143,7 @@ where
   assert_eq!(written::<Single<T>, T>(&value), bytes);
   assert_eq!(read::<Single<T>, T>(bytes).as_ref(), Ok(&value));
 
-  let part = read_part::<Single<T>, T::Partial>(bytes).unwrap();
+  let part = read_part::<Single<T>, T::Partial>(bytes, 1 << 20).unwrap();
   assert_eq!(written_part::<Single<T>, T::Partial>(&part), bytes);
   assert_eq!(T::complete(part).as_ref(), Ok(&value));
 
@@ -148,10 +151,24 @@ where
   assert_eq!(written::<Single<T>, T::Ref<'_>>(&borrowed), bytes);
   assert_eq!(owned::<T::Ref<'_>, T>(&borrowed), value);
 
-  let part = borrow_part::<T>(bytes).unwrap();
+  let part = borrow_part::<T>(bytes, 1 << 20).unwrap();
   assert_eq!(written_part::<Single<T>, T::PartialRef<'_>>(&part), bytes);
   let part = owned::<T::PartialRef<'_>, T::Partial>(&part);
   assert_eq!(T::complete(part), Ok(value));
+}
+
+/// What the four decoders of `T` say to `bytes`, with so much memory for the elements: whole and in
+/// part, owned, and then the same two borrowed.
+pub(crate) fn refusals<T>(bytes: &[u8], memory: usize) -> [Option<Refusal>; 4]
+where
+  T: Shape<Groto> + 'static,
+{
+  [
+    read_within::<Single<T>, T>(bytes, memory).err(),
+    read_part::<Single<T>, <T as OwnedShape>::Partial>(bytes, memory).err(),
+    borrow::<T>(bytes, memory).err(),
+    borrow_part::<T>(bytes, memory).err(),
+  ]
 }
 
 /// Every decoder of `T` refuses `bytes`, and all say the same.
@@ -160,12 +177,7 @@ pub(crate) fn refused<T>(bytes: &[u8]) -> Refusal
 where
   T: Shape<Groto> + 'static,
 {
-  let refusal = read::<Single<T>, T>(bytes).err().unwrap();
-  let others = [
-    read_part::<Single<T>, <T as OwnedShape>::Partial>(bytes).err(),
-    borrow::<T>(bytes, 1 << 20).err(),
-    borrow_part::<T>(bytes).err(),
-  ];
-  assert_eq!(others, [Some(refusal); 3]);
-  refusal
+  let all = refusals::<T>(bytes, 1 << 20);
+  assert_eq!(all, [all[0]; 4]);
+  all[0].unwrap()
 }

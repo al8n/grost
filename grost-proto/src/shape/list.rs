@@ -64,8 +64,8 @@ mod owned {
   use crate::{
     codec::{Decode, Each, PartialDecode, Put, ReadList},
     context::DecodeCx,
-    error::{DecodeError, Incomplete},
-    shape::{Edited, IntoOwnedList, IntoOwnedShape, Keep, OwnedShape, Shape},
+    error::{DecodeError, Edited, Incomplete},
+    shape::{IntoOwnedList, IntoOwnedShape, Keep, OwnedShape, Shape},
   };
 
   /// The four lists of every type that is not a number: each is a `Vec` of borrows.
@@ -91,24 +91,10 @@ mod owned {
   }
   pub(crate) use vec_lists;
 
-  /// For a type without a null whose value has one form under `$f`, wherever it stands: the other
+  /// For a type whose value has one form under `$f`, wherever it stands: the other
   /// decoders are `decode_ref` and `decode_partial_ref`.
   macro_rules! one_form {
     ($f:ty) => {
-      fn absent_ref<'a>() -> Option<Self::Ref<'a>>
-      where
-        Self: 'a,
-      {
-        None
-      }
-
-      fn absent_partial_ref<'a>() -> Option<Self::PartialRef<'a>>
-      where
-        Self: 'a,
-      {
-        None
-      }
-
       fn decode_ref_element<'a>(
         r: &mut <$f as $crate::flavor::Flavor>::Reader<'a>,
         cx: &mut $crate::context::DecodeCx<'_, $f>,
@@ -213,7 +199,7 @@ mod owned {
   impl<'a, F: Flavor, M: Wire<F>, R> ReadList<'a, F, M, R> for Vec<R> {
     fn read(
       r: &mut F::Reader<'a>,
-      null: impl Fn() -> Option<R>,
+      null: impl Fn(usize, &mut DecodeCx<'_, F>) -> Result<Option<R>, DecodeError>,
       one: impl FnMut(&mut F::Reader<'a>, &mut DecodeCx<'_, F>) -> Result<R, DecodeError>,
       cx: &mut DecodeCx<'_, F>,
     ) -> Result<Self, DecodeError> {
@@ -276,7 +262,7 @@ mod owned {
     {
       <T::ListRef<'a> as ReadList<'a, F, <T as Encodable<F>>::Element, T::Ref<'a>>>::read(
         r,
-        T::absent_ref,
+        T::null_ref,
         T::decode_ref_element,
         cx,
       )
@@ -292,7 +278,7 @@ mod owned {
     {
       <T::PartialListRef<'a> as ReadList<'a, F, <T as Encodable<F>>::Element, T::PartialRef<'a>>>::read(
         r,
-        T::absent_partial_ref,
+        T::null_partial_ref,
         |r, cx| T::decode_partial_ref_element(r, sel, cx),
         cx,
       )

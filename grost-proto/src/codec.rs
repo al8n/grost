@@ -63,10 +63,17 @@ pub trait PartialEncode<F: Flavor, M: Wire<F>>: Encode<F, M> {
   note = "a `&'static str` in a type that has a lifetime is not read either: give the field that lifetime"
 )]
 pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
-  /// What a null element becomes. `None` for every type that has no null.
+  /// What a null becomes: an element whose slot begins at `at`, or a field that did not come, of the
+  /// message that begins there. `None` for every type that has no null.
+  ///
+  /// # Errors
+  ///
+  /// [`MemoryLimit`](DecodeErrorKind::MemoryLimit) at `at`. A null in a `Box` takes memory, though it
+  /// costs next to nothing in the input.
   #[inline]
-  fn null() -> Option<Self> {
-    None
+  fn null(at: usize, cx: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
+    let _ = (at, cx);
+    Ok(None)
   }
 
   /// Reads one value.
@@ -82,10 +89,17 @@ pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
 ///
 /// After an error the reader means nothing any more.
 pub trait PartialDecode<'de, F: Flavor, M: Wire<F>>: Sized {
-  /// What a null element becomes. `None` for every type that has no null.
+  /// What a null becomes: an element whose slot begins at `at`, or a field that did not come, of the
+  /// message that begins there. `None` for every type that has no null.
+  ///
+  /// # Errors
+  ///
+  /// [`MemoryLimit`](DecodeErrorKind::MemoryLimit) at `at`. A null in a `Box` takes memory, though it
+  /// costs next to nothing in the input.
   #[inline]
-  fn null() -> Option<Self> {
-    None
+  fn null(at: usize, cx: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
+    let _ = (at, cx);
+    Ok(None)
   }
 
   /// Reads one value, and keeps what `sel` wants of it.
@@ -185,7 +199,7 @@ pub trait Elements<'de, F: Flavor> {
   ///
   /// # Errors
   ///
-  /// [`MemoryLimit`](crate::error::DecodeErrorKind::MemoryLimit) when the elements need more memory
+  /// [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the elements need more memory
   /// than is left.
   fn begin(
     &mut self,
@@ -194,20 +208,23 @@ pub trait Elements<'de, F: Flavor> {
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<(), DecodeError>;
 
-  /// Reads one element that is there.
+  /// Reads one element that is there. Where [`begin`](Self::begin) was told no count, this charges it
+  /// first.
   ///
   /// # Errors
   ///
   /// Those of the element's codec.
   fn value(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
 
-  /// A null. Its slot begins at `at`.
+  /// A null. Its slot begins at `at`. Where [`begin`](Self::begin) was told no count, this charges
+  /// the element, as [`value`](Self::value) does.
   ///
   /// # Errors
   ///
-  /// [`UnexpectedNullElement`](crate::error::DecodeErrorKind::UnexpectedNullElement) when the
-  /// elements have no null.
-  fn null(&mut self, at: usize) -> Result<(), DecodeError>;
+  /// [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) when the elements have no null,
+  /// and [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the element needs more memory than is
+  /// left.
+  fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
 }
 
 /// How a borrowed list is read: `Vec<R>` collects, and a view of numbers keeps the bytes.
@@ -219,7 +236,7 @@ pub trait ReadList<'a, F: Flavor, M: Wire<F>, R>: Sized {
   /// Those of [`Flavor::read_list`].
   fn read(
     r: &mut F::Reader<'a>,
-    null: impl Fn() -> Option<R>,
+    null: impl Fn(usize, &mut DecodeCx<'_, F>) -> Result<Option<R>, DecodeError>,
     one: impl FnMut(&mut F::Reader<'a>, &mut DecodeCx<'_, F>) -> Result<R, DecodeError>,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError>;
@@ -259,7 +276,7 @@ pub(crate) trait Put<R> {
 impl<'de, F, R, N, D, P> Elements<'de, F> for Each<N, D, P>
 where
   F: Flavor,
-  N: Fn() -> Option<R>,
+  N: Fn(usize, &mut DecodeCx<'_, F>) -> Result<Option<R>, DecodeError>,
   D: FnMut(&mut F::Reader<'de>, &mut DecodeCx<'_, F>) -> Result<R, DecodeError>,
   P: Put<R>,
 {
@@ -289,9 +306,16 @@ where
   }
 
   #[inline]
-  fn null(&mut self, at: usize) -> Result<(), DecodeError> {
-    let item = (self.null)().ok_or(DecodeError::new(DecodeErrorKind::UnexpectedNullElement, at))?;
+  fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    let item =
+      (self.null)(at, cx)?.ok_or(DecodeError::new(DecodeErrorKind::UnexpectedNullElement, at))?;
+    if !self.counted {
+      cx.budget().charge_elements(1, P::SIZE, at)?;
+    }
     self.put.put(item);
     Ok(())
   }
 }
+
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod tests;

@@ -1,10 +1,10 @@
 use crate::{
   codec::{Decode, Encode, PartialDecode, PartialEncode},
   context::{DecodeCx, SizeCx, WriteCx},
-  error::{DecodeError, EncodeError, Incomplete},
+  error::{DecodeError, Edited, EncodeError, Incomplete},
   flavor::Flavor,
   marker::{NullMarker, Wire},
-  shape::{Edited, Encodable, IntoOwnedShape, Keep, Maybe, Never, OwnedShape, Selectable},
+  shape::{Encodable, IntoOwnedShape, Keep, Maybe, Never, OwnedShape, Selectable},
 };
 
 /// Only where `T` has no null: the format has one, so `Some(None)` would come back as `None`.
@@ -101,8 +101,8 @@ impl<F: Flavor, M: Wire<F>, T: PartialEncode<F, M>> PartialEncode<F, NullMarker<
 
 impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, NullMarker<M>> for Option<T> {
   #[inline]
-  fn null() -> Option<Self> {
-    Some(None)
+  fn null(_: usize, _: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
+    Ok(Some(None))
   }
 
   #[inline]
@@ -115,8 +115,8 @@ impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de,
   for Option<T>
 {
   #[inline]
-  fn null() -> Option<Self> {
-    Some(None)
+  fn null(_: usize, _: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
+    Ok(Some(None))
   }
 
   #[inline]
@@ -176,18 +176,21 @@ mod shapes {
     where
       Self: 'a;
 
-    fn absent_ref<'a>() -> Option<Self::Ref<'a>>
+    fn null_ref<'a>(_: usize, _: &mut DecodeCx<'_, F>) -> Result<Option<Self::Ref<'a>>, DecodeError>
     where
       Self: 'a,
     {
-      Some(None)
+      Ok(Some(None))
     }
 
-    fn absent_partial_ref<'a>() -> Option<Self::PartialRef<'a>>
+    fn null_partial_ref<'a>(
+      _: usize,
+      _: &mut DecodeCx<'_, F>,
+    ) -> Result<Option<Self::PartialRef<'a>>, DecodeError>
     where
       Self: 'a,
     {
-      Some(None)
+      Ok(Some(None))
     }
 
     fn decode_ref<'a>(

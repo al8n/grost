@@ -203,7 +203,7 @@ fn a_refused_head_begins_nothing() {
     ) -> Result<(), DecodeError> {
       unreachable!()
     }
-    fn null(&mut self, _: usize) -> Result<(), DecodeError> {
+    fn null(&mut self, _: usize, _: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
       unreachable!()
     }
   }

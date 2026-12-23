@@ -12,7 +12,7 @@
 use crate::{
   codec::{Decode, PartialDecode, PartialEncode, ReadList},
   context::DecodeCx,
-  error::{DecodeError, Incomplete},
+  error::{DecodeError, Edited, Incomplete},
   flavor::Flavor,
   marker::{ListMarker, NullMarker, Wire},
   selector::Selector,
@@ -64,7 +64,11 @@ pub trait OwnedShape: Selectable + Sized {
   /// The partial shape at a field, never an `Option`: a field is `Option<T::PartialValue>`.
   type PartialValue: Keep<Self::Selector>;
 
-  /// What a missing field becomes: `Some(None)` for `Option<T>`, and `None`, an error, for the rest.
+  /// What a field becomes that a partial value lacks, when that is completed: `Some(None)` for
+  /// `Option<T>`, and `None`, an error, for the rest.
+  ///
+  /// A decoder asks [`Decode::null`] in its place. Completing reads no input, and no limit holds for
+  /// it.
   fn absent() -> Option<Self>;
 
   /// The value as an element of a partial list.
@@ -98,11 +102,6 @@ pub trait Keep<S> {
   /// of something in the elements before it.
   fn keep(&mut self, sel: &S) -> Result<(), Edited>;
 }
-
-/// A borrowed message was changed after it was decoded, so nothing can be let go of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
-#[error("a borrowed message was changed after it was decoded")]
-pub struct Edited;
 
 /// How a flavor writes a type that stands without a label. A function that only writes asks for this.
 ///
@@ -187,15 +186,37 @@ pub trait Shape<F: Flavor>:
   where
     Self: 'a;
 
-  /// For a missing field and for a null element. `None`: the type has no null.
-  fn absent_ref<'a>() -> Option<Self::Ref<'a>>
+  /// For a null element, and for a field that did not come, as [`Decode::null`] is. `None`: the type
+  /// has no null.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Decode::null`].
+  #[inline]
+  fn null_ref<'a>(at: usize, cx: &mut DecodeCx<'_, F>) -> Result<Option<Self::Ref<'a>>, DecodeError>
   where
-    Self: 'a;
+    Self: 'a,
+  {
+    let _ = (at, cx);
+    Ok(None)
+  }
 
-  /// As [`absent_ref`](Self::absent_ref), for a part of the value.
-  fn absent_partial_ref<'a>() -> Option<Self::PartialRef<'a>>
+  /// As [`null_ref`](Self::null_ref), for a part of the value.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Decode::null`].
+  #[inline]
+  fn null_partial_ref<'a>(
+    at: usize,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Option<Self::PartialRef<'a>>, DecodeError>
   where
-    Self: 'a;
+    Self: 'a,
+  {
+    let _ = (at, cx);
+    Ok(None)
+  }
 
   /// Reads one value of [`Single`](Encodable::Single).
   ///
