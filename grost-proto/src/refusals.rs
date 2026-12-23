@@ -670,6 +670,7 @@ pub enum ARecordThatNobodyReads {}
 /// let (r, cx) = (&mut Reader::new(&[5, 1, 7, 0, 0, 0]), &mut DecodeCx::new(&context));
 /// Mine(vec![1]).merge(r, cx).unwrap();
 /// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
 pub enum AContainerThatForgetsItsFirstRecord {}
 
 /// Too few words for the places of a message. A container at the last of them would have no bit.
