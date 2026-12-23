@@ -5,7 +5,7 @@
 mod sample;
 
 use core::mem::MaybeUninit;
-use std::{vec, vec::Vec};
+use std::{format, process::Command, string::String, vec, vec::Vec};
 
 use grost_proto::{
   context::{
@@ -328,4 +328,108 @@ fn the_entry_points() {
   assert_eq!(buffer[3..], body);
 
   assert_eq!(to_vec(&message, &context).unwrap(), body);
+}
+
+/// How many bodies the script makes.
+const COUNT: usize = 50_000;
+
+/// Each result that the bodies have to bring about, or else the comparison says little.
+const RESULTS: [&str; 16] = [
+  "ok",
+  "UnexpectedEnd",
+  "OverlongVarint",
+  "IntegerOverflow",
+  "InvalidTag",
+  "InvalidExtension",
+  "LengthMismatch",
+  "NonZeroNullSlot",
+  "InvalidBool",
+  "InvalidUtf8",
+  "UnexpectedNullElement",
+  "DuplicateField",
+  "MixedDelivery",
+  "DuplicateKey",
+  "DuplicateElement",
+  "InvalidEntry",
+];
+
+/// What a shape says, as the script says it.
+fn verdict(said: Said) -> String {
+  match said {
+    Ok(bytes) if bytes.is_empty() => "-".into(),
+    Ok(bytes) => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+    Err(error) => {
+      // The script gives a missing field no name.
+      let kind = format!("{:?}", error.kind());
+      let name = kind.split('(').next().unwrap_or_default();
+      format!("{name}@{}", error.offset())
+    }
+  }
+}
+
+/// Whole bodies, against the reference. Set `GROST_SEED` to the seed that a failure prints, to see it
+/// again.
+#[test]
+#[ignore = "needs python3"]
+fn random_bodies() {
+  let seed = std::env::var("GROST_SEED").unwrap_or_else(|_| "1".into());
+  let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference/messages.py");
+  let output = Command::new("python3")
+    .args(["-I", script, &seed, &COUNT.to_string()])
+    .output()
+    .expect("python3 starts");
+  assert!(
+    output.status.success(),
+    "seed {seed}: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+
+  let lines = String::from_utf8(output.stdout).expect("the script prints ASCII");
+  let mut count = 0;
+  let mut seen = [0; RESULTS.len()];
+  let mut missing = 0;
+  for line in lines.lines() {
+    let mut parts = line.split(' ');
+    let mut part = || parts.next().expect("a policy, a body and two results");
+    let (policy, body, owned_says, borrowed_says) = (part(), part(), part(), part());
+    let policy = match policy {
+      "Refuse" => Refuse,
+      "LastWins" => LastWins,
+      "ProtobufMerge" => ProtobufMerge,
+      other => panic!("no policy {other}"),
+    };
+    let common = Common::default().with_duplicates(policy);
+    let body: Vec<u8> = if body == "-" {
+      Vec::new()
+    } else {
+      (0..body.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&body[at..at + 2], 16).expect("two hexadecimal digits"))
+        .collect()
+    };
+    assert_eq!(
+      verdict(owned(&body, common)),
+      owned_says,
+      "seed {seed}, line: {line}"
+    );
+    assert_eq!(
+      verdict(borrowed(&body, common)),
+      borrowed_says,
+      "seed {seed}, line: {line}"
+    );
+    for result in [owned_says, borrowed_says] {
+      let name = result.split_once('@').map_or("ok", |(name, _)| name);
+      match RESULTS.iter().position(|&known| known == name) {
+        Some(index) => seen[index] += 1,
+        // Too rare to ask for, or the one that has a name of its own.
+        None => missing += usize::from(name == "MissingField"),
+      }
+    }
+    count += 1;
+  }
+  assert_eq!(count, COUNT, "seed {seed}");
+  assert!(
+    !seen.contains(&0) && missing > 0,
+    "seed {seed}: {RESULTS:?} {seen:?}"
+  );
 }

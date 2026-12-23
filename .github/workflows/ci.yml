@@ -213,7 +213,7 @@ jobs:
       - name: cargo test -p grost-proto
         run: cargo test -p grost-proto --target i686-unknown-linux-gnu
 
-  # The reader and the codecs against the reference decoders, which are scripts. Seed 1 is the same for
+  # The reader, the codecs and whole messages against the reference decoders, which are scripts. Seed 1 is the same for
   # everybody. The number of the run brings new bodies and values each time, so when such a step alone
   # is red, the branch need not be the cause: open an issue with the seed and the line that it prints,
   # and add the line to the tables of the unit tests.
@@ -238,6 +238,8 @@ jobs:
         run: python3 -I grost-proto/tests/reference/wire_examples.py
       - name: The reference for the values checks itself
         run: python3 -I grost-proto/tests/reference/values.py
+      - name: The reference for the messages checks itself
+        run: python3 -I grost-proto/tests/reference/messages.py
       - name: Compare, with seed 1
         env:
           GROST_SEED: 1
@@ -246,6 +248,14 @@ jobs:
         env:
           GROST_SEED: ${{ github.run_number }}
         run: cargo test -p grost-proto --test reference -- --ignored
+      - name: Compare whole messages, with seed 1
+        env:
+          GROST_SEED: 1
+        run: cargo test -p grost-proto --test message -- --ignored
+      - name: Compare whole messages, with the number of this run
+        env:
+          GROST_SEED: ${{ github.run_number }}
+        run: cargo test -p grost-proto --test message -- --ignored
       - name: Compare the values, with seed 1
         env:
           GROST_SEED: 1
@@ -261,6 +271,7 @@ jobs:
       fail-fast: false
       matrix:
         target:
+          - message
           - skip
           - value
     runs-on: ubuntu-latest
