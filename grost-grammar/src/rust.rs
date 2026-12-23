@@ -519,7 +519,7 @@ fn type_arguments(arguments: &PathArguments) -> Vec<&Type> {
 
 /// The layer that stands for the type at `index` among the types of a container: what a layer
 /// holds, or a map's key and value.
-fn held<'l, S>(layer: Option<&'l Layer<S>>, index: usize) -> Option<&'l Layer<S>> {
+fn held<S>(layer: Option<&Layer<S>>, index: usize) -> Option<&Layer<S>> {
   match (layer?.inside(), index) {
     (Inside::Nullable(inner) | Inside::List(inner) | Inside::Set(inner), 0) => Some(inner),
     (Inside::Map(pair), 0) => Some(pair.key()),

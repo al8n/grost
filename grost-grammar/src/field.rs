@@ -140,6 +140,10 @@ impl<S> FieldCx<S> {
 
 /// A field as its words describe it.
 #[derive(Debug, Clone)]
+#[allow(
+  clippy::large_enum_variant,
+  reason = "nearly every field is `Kept` and the enum is taken apart at once, so a box would cost an allocation a field and save little"
+)]
 pub enum FieldModel<S> {
   /// `skip`, and where it stands.
   Skipped(S),
