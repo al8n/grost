@@ -49,6 +49,39 @@ pub enum DecodeErrorKind {
   /// than 0.
   #[error("an extended record has the code 0, or is a null with a length")]
   InvalidExtension,
+  /// A count does not fit the bytes behind it, or bytes are left behind the last element.
+  #[error("a count does not fit the bytes that it counts")]
+  LengthMismatch,
+  /// The header of a list says that there are nulls and that there are no elements.
+  #[error("an empty container says that it holds nulls")]
+  NullsInEmptyContainer,
+  /// A bitmap says of every element that it is there. Then there is no bitmap.
+  #[error("a bitmap without a null in it")]
+  NoNullInBitmap,
+  /// A bit behind the last element of a bitmap is 1.
+  #[error("a bitmap has a bit behind the last element")]
+  NonZeroBitmapPadding,
+  /// The slot of a null holds something else than zeros.
+  #[error("the slot of a null is not zero")]
+  NonZeroNullSlot,
+  /// An element is null, and the Rust type of the elements has no null.
+  #[error("an element is null, and its type has no null")]
+  UnexpectedNullElement,
+  /// A `bool` is neither 0 nor 1.
+  #[error("a bool is neither 0 nor 1")]
+  InvalidBool,
+  /// A `char` is a surrogate, or lies above the last code point.
+  #[error("a number that is no char")]
+  InvalidChar,
+  /// A text is not UTF-8.
+  #[error("a text is not utf-8")]
+  InvalidUtf8,
+  /// A closed enum does not list this number.
+  #[error("a number that the enum does not list")]
+  UnknownEnumValue,
+  /// The Rust type of a field takes no such value, though the schema allows it.
+  #[error("the type of the field refuses the value: {}", .0.reason())]
+  Rejected(Rejected),
   /// Messages stand inside each other more deeply than the limit allows.
   #[error("messages are nested more deeply than the limit allows")]
   DepthLimit,
@@ -58,6 +91,24 @@ pub enum DecodeErrorKind {
   /// There are more unknown fields to keep than the limit allows.
   #[error("there are more unknown fields than the limit allows")]
   UnknownFieldLimit,
+}
+
+/// Why a Rust type takes no value from what stood on the wire. `NonZeroU32` answers "zero".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rejected(&'static str);
+
+impl Rejected {
+  /// A refusal for this reason, in a word or two.
+  #[inline]
+  pub const fn new(reason: &'static str) -> Self {
+    Self(reason)
+  }
+
+  /// The reason.
+  #[inline]
+  pub const fn reason(&self) -> &'static str {
+    self.0
+  }
 }
 
 #[cfg(test)]

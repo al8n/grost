@@ -14,6 +14,9 @@ pub enum EncodeError {
   /// Somebody put another writer in the place of the one that they were given.
   #[error("the writer was replaced by another one")]
   WriterReplaced,
+  /// A codec did not write what it had said: another number of bytes, or of elements.
+  #[error("a codec wrote another number of bytes or of elements than it had said")]
+  SizeMismatch,
 }
 
 /// What was asked for, and what was left.

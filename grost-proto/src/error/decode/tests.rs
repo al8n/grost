@@ -29,6 +29,50 @@ fn error_text() {
       "an extended record has the code 0, or is a null with a length, at byte 7",
     ),
     (
+      DecodeErrorKind::LengthMismatch,
+      "a count does not fit the bytes that it counts, at byte 7",
+    ),
+    (
+      DecodeErrorKind::NullsInEmptyContainer,
+      "an empty container says that it holds nulls, at byte 7",
+    ),
+    (
+      DecodeErrorKind::NoNullInBitmap,
+      "a bitmap without a null in it, at byte 7",
+    ),
+    (
+      DecodeErrorKind::NonZeroBitmapPadding,
+      "a bitmap has a bit behind the last element, at byte 7",
+    ),
+    (
+      DecodeErrorKind::NonZeroNullSlot,
+      "the slot of a null is not zero, at byte 7",
+    ),
+    (
+      DecodeErrorKind::UnexpectedNullElement,
+      "an element is null, and its type has no null, at byte 7",
+    ),
+    (
+      DecodeErrorKind::InvalidBool,
+      "a bool is neither 0 nor 1, at byte 7",
+    ),
+    (
+      DecodeErrorKind::InvalidChar,
+      "a number that is no char, at byte 7",
+    ),
+    (
+      DecodeErrorKind::InvalidUtf8,
+      "a text is not utf-8, at byte 7",
+    ),
+    (
+      DecodeErrorKind::UnknownEnumValue,
+      "a number that the enum does not list, at byte 7",
+    ),
+    (
+      DecodeErrorKind::Rejected(Rejected::new("zero")),
+      "the type of the field refuses the value: zero, at byte 7",
+    ),
+    (
       DecodeErrorKind::DepthLimit,
       "messages are nested more deeply than the limit allows, at byte 7",
     ),
