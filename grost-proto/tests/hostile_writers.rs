@@ -310,6 +310,28 @@ macro_rules! writer_tests {
         );
       }
 
+      /// The same through `append`: the buffer is full, and an encoder owns what begins at its end.
+      /// The two are halves of one block.
+      #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
+      #[test]
+      fn the_memory_behind_a_full_buffer() {
+        let mut buffer = BytesMut::with_capacity(64);
+        buffer.extend_from_slice(&[7; 16]);
+        let behind = Box::into_raw(Box::new(buffer.split_off(8)));
+        // SAFETY: This half lives until it is freed below, and nothing else uses it before.
+        let own: &'static mut [u8] = unsafe { &mut *behind }.as_mut_slice();
+        let spare = buffer.spare_capacity_mut();
+        assert!(spare.is_empty());
+        assert_eq!(spare.as_ptr().cast::<u8>(), own.as_ptr());
+
+        let replaced = $Writer::append(&mut buffer, 0, move |out| leave(out, own));
+        assert_eq!(replaced, Err(EncodeError::WriterReplaced));
+        assert_eq!(buffer.as_slice(), [7; 8]);
+        // SAFETY: It comes from a `Box`, and the writer over it is gone.
+        let behind = unsafe { Box::from_raw(behind) };
+        assert_eq!(behind.as_slice(), b"evil\x07\x07\x07\x07");
+      }
+
       #[test]
       fn two_writers_swapped() {
         let (mut first, mut second) = ([7_u8; 8], [7_u8; 8]);
@@ -354,6 +376,19 @@ fn varints() {
   }
   let written = Out::fill(&mut memory[..], |out| out.varint64(u64::MAX)).unwrap();
   assert_eq!(written, b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01");
+}
+
+#[test]
+fn a_length_behind_a_varint() {
+  let mut memory = [MaybeUninit::<u8>::uninit(); 16];
+  let written = Out::fill(&mut memory[..], |out| {
+    out.varint32(300)?;
+    let mark = out.mark();
+    out.put(b"ab")?;
+    out.put_len_before(mark)
+  })
+  .unwrap();
+  assert_eq!(written, b"\xac\x02\x02ab");
 }
 
 /// The memory may be uninitialised, so `Debug` must not look at it.

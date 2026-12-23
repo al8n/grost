@@ -113,8 +113,11 @@ fn lengths() {
   }
 }
 
-/// Only 4 GiB of output bring a window to such a count, so this one is made by hand. The count alone
-/// decides, before anything looks at the memory.
+/// Only 4 GiB of output bring a window to such a count, so this one is made by hand.
+///
+/// It breaks the invariant of the type on purpose, because nobody wrote what it counts. So it must
+/// never come to `finish` or `written_mut`. Here it does not: the count alone decides, before
+/// anything looks at the memory.
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn a_length_that_32_bits_cannot_hold() {
