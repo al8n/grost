@@ -12,6 +12,7 @@ use crate::{
 /// # Errors
 ///
 /// As for [`Keep::keep`].
+#[doc(hidden)]
 pub fn keep_field<V: Keep<S>, S: Selector>(
   field: &mut Option<V>,
   want: Want<'_, S>,
@@ -28,6 +29,7 @@ pub fn keep_field<V: Keep<S>, S: Selector>(
 
 /// Lets go of a value that has no parts, where `want` does not want it. It is for a value under a label,
 /// whose type has no [`Keep`].
+#[doc(hidden)]
 pub fn keep_leaf<V>(field: &mut Option<V>, want: Want<'_, ()>) {
   if want == Want::None {
     *field = None;
@@ -41,6 +43,7 @@ pub fn keep_leaf<V>(field: &mut Option<V>, want: Want<'_, ()>) {
 ///
 /// [`Incomplete`] with `name` when the field is missing and may not be null, and those of
 /// [`OwnedShape::complete_value`] and [`OwnedShape::absent`].
+#[doc(hidden)]
 pub fn complete_field<T: OwnedShape>(
   field: Option<T::PartialValue>,
   name: &'static str,

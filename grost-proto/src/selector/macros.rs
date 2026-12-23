@@ -25,8 +25,7 @@
 /// position in the source there, so nobody may send it. The word names no flavor, because the bytes of a
 /// selector are the same under each.
 ///
-/// A schema compiler calls it, from a file that somebody commits. So its grammar changes with a
-/// breaking release alone.
+/// The derive calls it, and the two are released in one step. So it can change in any release.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! message_selector {

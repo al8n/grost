@@ -4,6 +4,8 @@
 //! The writer of a field picks this or one packed record, and a reader takes both. An empty container
 //! is always one packed record, for otherwise nothing would say that it is there. To write a container
 //! packed, call [`put`](super::field::put) with [`StreamIds::packed`].
+//!
+//! The derive calls it, and the two are released in one step. So it can change in any release.
 
 use core::convert::Infallible;
 

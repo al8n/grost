@@ -2,6 +2,7 @@
 
 pub mod encoding;
 mod entry;
+#[doc(hidden)]
 pub mod field;
 mod flavor;
 mod key;
@@ -12,6 +13,7 @@ mod numbers;
 mod out;
 mod reader;
 pub mod selector;
+#[doc(hidden)]
 pub mod stream;
 
 use core::marker::PhantomData;
@@ -31,11 +33,14 @@ pub use out::Out;
 pub use reader::Reader;
 
 /// How a type is written behind an identifier of its own.
+#[doc(hidden)]
 pub type SingleOf<T> = <T as Encodable<Groto>>::Single;
 /// How it is written at a field, without its null.
+#[doc(hidden)]
 pub type ValueOf<T> = <T as Encodable<Groto>>::Value;
 
 /// What a borrowed message keeps beside its fields: the lifetime of its input.
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Meta<'a>(PhantomData<&'a [u8]>);
 

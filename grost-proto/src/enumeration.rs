@@ -1,7 +1,7 @@
 //! The enums of a schema.
 //!
 //! What the generated code of an enum says of it is an [`Enum`]. Its codecs come from
-//! [`enum_leaf!`](crate::enum_leaf).
+//! the macro `enum_leaf!`.
 
 use crate::numbers::{Number, unzigzag32, zigzag32};
 

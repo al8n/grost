@@ -30,9 +30,13 @@ use crate::{
 #[cfg(test)]
 mod tests;
 
-/// A selector that can be sent.
+/// A selector that can be sent. A function that sends one asks for it, and calls [`encode`], [`append`] or
+/// [`decode`].
+///
+/// The selector of a message whose tags are declared has it, and that of a leaf.
 pub trait WireSelector: Selector {
   /// How many bytes [`write`](Self::write) writes.
+  #[doc(hidden)]
   fn encoded_len(&self) -> usize;
 
   /// Writes it.
@@ -43,10 +47,12 @@ pub trait WireSelector: Selector {
   /// # Errors
   ///
   /// Those of the writer.
+  #[doc(hidden)]
   fn write(&self, out: &mut Out<'_>) -> Result<(), EncodeError>;
 
   /// Whether it is written as *nothing*. It can want a field for all that, one in which nothing is
   /// known.
+  #[doc(hidden)]
   fn says_nothing(&self) -> bool;
 
   /// Reads one where the reader stands, and nothing behind it, in place of this one. What is not known
@@ -65,6 +71,7 @@ pub trait WireSelector: Selector {
   ///   others;
   /// - [`MemoryLimit`](DecodeErrorKind::MemoryLimit) where a selector begins that takes too much, or
   ///   whose report does.
+  #[doc(hidden)]
   fn read(
     &mut self,
     r: &mut Reader<'_>,
@@ -82,6 +89,7 @@ pub trait WireSelector: Selector {
   /// # Errors
   ///
   /// As for [`read`](Self::read).
+  #[doc(hidden)]
   fn read_own(
     held: &mut Self::Held,
     r: &mut Reader<'_>,
@@ -325,8 +333,15 @@ pub fn to_vec<S: WireSelector>(sel: &S) -> Result<Vec<u8>, EncodeError> {
 ///
 /// # Errors
 ///
-/// Those of [`WireSelector::read`], and [`InvalidSelector`](DecodeErrorKind::InvalidSelector) at the
-/// first byte behind the selector.
+/// - [`UnexpectedEnd`](DecodeErrorKind::UnexpectedEnd),
+///   [`OverlongVarint`](DecodeErrorKind::OverlongVarint) and
+///   [`IntegerOverflow`](DecodeErrorKind::IntegerOverflow) for a number that breaks a rule of varints;
+/// - [`InvalidSelector`](DecodeErrorKind::InvalidSelector) for everything else that is no selector, bytes
+///   behind the end included;
+/// - [`DepthLimit`](DecodeErrorKind::DepthLimit) where a selector begins that stands inside too many
+///   others;
+/// - [`MemoryLimit`](DecodeErrorKind::MemoryLimit) where a selector begins that takes too much, or
+///   whose report does.
 pub fn decode<S: WireSelector>(
   input: &[u8],
   context: &Context,

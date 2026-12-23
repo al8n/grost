@@ -1,4 +1,6 @@
 //! One field of a message: what stands in front of its value, and what a record under its tag is.
+//!
+//! The derive calls it, and the two are released in one step. So it can change in any release.
 
 use super::{
   Groto, Key, NULL_ELEMENT, Out, Reader, Record, SingleOf, WireType, identifier, read_entry,

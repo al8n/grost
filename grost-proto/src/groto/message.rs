@@ -119,6 +119,7 @@ impl<T: PartialBody<S> + ?Sized, S> Body for Projection<'_, T, S> {
 
 /// A message in one of its shapes, as its fields are written. [`Body`] and [`PartialBody`] come from it,
 /// so a shape that has it needs nothing else to be written.
+#[doc(hidden)]
 pub trait WriteFields {
   /// The selector of the message.
   type Selector: Selector;
@@ -142,6 +143,7 @@ mod sealed {
 /// them.
 ///
 /// `None` is a field that is not there, and writes nothing. So does a field that is not wanted.
+#[doc(hidden)]
 pub trait Pass: sealed::Sealed {
   /// Why it goes no further.
   type Stop;
@@ -412,8 +414,7 @@ fn two_bodies(r: &Reader<'_>) -> DecodeError {
 ///
 /// The last three are there for a type with one shape.
 ///
-/// A schema compiler calls it, from a file that somebody commits. So its grammar changes with a
-/// breaking release alone.
+/// The derive calls it, and the two are released in one step. So it can change in any release.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! groto_codec {
