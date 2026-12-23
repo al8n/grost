@@ -5,8 +5,8 @@
 //! refuses it, a key or an element came twice, which a borrowed map and set keep. A refusal stands
 //! inside the input.
 //!
-//! Each body is read within a limit that random bodies reach. No read asks the allocator for more than
-//! three times that: a list goes from room to room as it grows, and the counter adds up each of them.
+//! Each body is read within a limit that random bodies reach. No read ever holds more than twice that:
+//! a list that grows moves to another room, and stands in both until it is there.
 
 #![no_main]
 
@@ -42,13 +42,10 @@ fuzz_target!(|data: &[u8]| {
   let limited =
     Context::default().with_common(common.with_limits(Limits::DEFAULT.with_element_memory(MEMORY)));
 
-  let before = counting::bytes();
-  let owned = decode::<Sample>(body, &limited);
-  assert!(counting::bytes() - before <= 3 * MEMORY);
-
-  let before = counting::bytes();
-  let borrowed = decode::<SampleRef<'_>>(body, &limited);
-  assert!(counting::bytes() - before <= 3 * MEMORY);
+  let (owned, most) = counting::most_alive(|| decode::<Sample>(body, &limited));
+  assert!(most <= 2 * MEMORY, "{most} bytes");
+  let (borrowed, most) = counting::most_alive(|| decode::<SampleRef<'_>>(body, &limited));
+  assert!(most <= 2 * MEMORY, "{most} bytes");
   for error in [owned.as_ref().err(), borrowed.as_ref().err()]
     .into_iter()
     .flatten()
