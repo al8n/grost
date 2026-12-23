@@ -203,7 +203,32 @@ macro_rules! numbers {
     copied_leaf!($ty);
   )*};
 }
-numbers!(u32);
+numbers!(
+  bool,
+  char,
+  f32,
+  f64,
+  u8,
+  u16,
+  u32,
+  u64,
+  u128,
+  i8,
+  i16,
+  i32,
+  i64,
+  i128,
+  core::num::NonZeroU8,
+  core::num::NonZeroU16,
+  core::num::NonZeroU32,
+  core::num::NonZeroU64,
+  core::num::NonZeroU128,
+  core::num::NonZeroI8,
+  core::num::NonZeroI16,
+  core::num::NonZeroI32,
+  core::num::NonZeroI64,
+  core::num::NonZeroI128
+);
 
 impl Selectable for str {
   type Selector = ();

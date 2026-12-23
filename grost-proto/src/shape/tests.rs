@@ -222,6 +222,11 @@ fn what_is_charged() {
   );
   costs(Rc::new(7_u32), 4, 4);
   costs(
+    vec![Box::new(7_u64); 1_000],
+    1_000 * (size_of::<Box<u64>>() + 8),
+    1_000 * (size_of::<Box<u64>>() + 8),
+  );
+  costs(
     vec![String::from("ab"); 1_000],
     1_000 * size_of::<&str>(),
     1_000 * (size_of::<String>() + 2),
@@ -229,13 +234,13 @@ fn what_is_charged() {
 }
 
 /// A thousand nulls need `cost` bytes in every shape. With one less the last of them is refused, at
-/// its slot of four bytes.
+/// its slot of `slot` bytes.
 #[track_caller]
-fn nulls_cost<T: Shape<Groto> + 'static>(null: impl Fn() -> T, cost: usize) {
+fn nulls_cost<T: Shape<Groto> + 'static>(null: impl Fn() -> T, slot: usize, cost: usize) {
   let list: Vec<T> = (0..1_000).map(|_| null()).collect();
   let input = bytes(&list);
   assert_eq!(refusals::<Vec<T>>(&input, cost), [None; 4]);
-  let last = (DecodeErrorKind::MemoryLimit, input.len() - 4);
+  let last = (DecodeErrorKind::MemoryLimit, input.len() - slot);
   assert_eq!(refusals::<Vec<T>>(&input, cost - 1), [Some(last); 4]);
 }
 
@@ -244,14 +249,26 @@ fn nulls_cost<T: Shape<Groto> + 'static>(null: impl Fn() -> T, cost: usize) {
 fn what_a_null_is_charged() {
   let pointer = size_of::<Box<u32>>();
   let inside = size_of::<Option<u32>>();
-  nulls_cost(|| Box::new(None::<u32>), 1_000 * (pointer + inside));
-  nulls_cost(|| Rc::new(None::<u32>), 1_000 * (pointer + inside));
+  nulls_cost(|| Box::new(None::<u32>), 4, 1_000 * (pointer + inside));
+  nulls_cost(|| Rc::new(None::<u32>), 4, 1_000 * (pointer + inside));
   nulls_cost(
     || Box::new(Box::new(None::<u32>)),
+    4,
     1_000 * (2 * pointer + inside),
+  );
+  nulls_cost(
+    || Box::new(None::<u64>),
+    8,
+    1_000 * (size_of::<Box<u64>>() + size_of::<Option<u64>>()),
   );
 
   // Outside of the pointer it takes no more than its place in the list.
+  let list: Vec<Option<Box<u64>>> = vec![None; 1_000];
+  let input = bytes(&list);
+  assert_eq!(
+    refusals::<Vec<Option<Box<u64>>>>(&input, 1_000 * size_of::<Box<u64>>()),
+    [None; 4]
+  );
   let list: Vec<Option<Box<u32>>> = vec![None; 1_000];
   let input = bytes(&list);
   type List = Vec<Option<Box<u32>>>;

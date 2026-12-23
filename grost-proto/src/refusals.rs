@@ -282,3 +282,36 @@ pub enum AViewThatIsReadInAnotherWidth {}
 /// assert_eq!(len, 6);
 /// ```
 pub enum AViewThatIsWrittenInAnotherWidth {}
+
+/// An integer under an encoding that another one has. `u8` is one byte in a list.
+///
+/// ```
+/// use grost_proto::{codec::Encode, groto::{Groto, encoding::Fixed8}, marker::ScalarMarker};
+/// fn written<T: Encode<Groto, ScalarMarker<u8, Fixed8>>>() {}
+/// written::<u8>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{codec::Encode, groto::{Groto, encoding::Fixed32}, marker::ScalarMarker};
+/// fn written<T: Encode<Groto, ScalarMarker<u8, Fixed32>>>() {}
+/// written::<u8>();
+/// ```
+pub enum AByteInFourBytes {}
+
+/// The parts of a view. A zero stands for a null there, and a `NonZeroU32` has no zero.
+///
+/// ```
+/// use grost_proto::numbers::Numbers;
+/// fn parts(view: &Numbers<'_, Option<u32>>) {
+///   let _ = view.parts();
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use core::num::NonZeroU32;
+/// use grost_proto::numbers::Numbers;
+/// fn parts(view: &Numbers<'_, Option<NonZeroU32>>) {
+///   let _ = view.parts();
+/// }
+/// ```
+pub enum ThePartsOfAViewWithoutAZero {}

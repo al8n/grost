@@ -1,0 +1,273 @@
+use DecodeErrorKind::{IntegerOverflow, InvalidBool, InvalidChar, OverlongVarint, UnexpectedEnd};
+use core::{
+  fmt::Debug,
+  num::{
+    NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroU8, NonZeroU16, NonZeroU32,
+    NonZeroU64, NonZeroU128,
+  },
+};
+use std::{vec, vec::Vec};
+
+use crate::{
+  codec::{Decode, Encode},
+  context::DecodeCx,
+  error::{DecodeErrorKind, Rejected},
+  groto::{
+    Context, Groto, Reader,
+    encoding::{Fixed8, Fixed16, Fixed32, Fixed64, Varint},
+  },
+  marker::{Leaf, ListMarker, NullMarker, ScalarMarker},
+  numbers::Numbers,
+  shape::{Encodable, Shape},
+  testing::{Single, borrow, read, refused, same, written},
+};
+
+type Element<T> = <T as Encodable<Groto>>::Element;
+
+/// Every row behind an identifier and in a packed list.
+#[track_caller]
+fn limits<T>(value: T, single: &[u8], element: &[u8])
+where
+  T: Shape<Groto> + PartialEq + Debug + Copy + 'static,
+{
+  same(value, single);
+  assert_eq!(written::<Element<T>, T>(&value), element);
+  assert_eq!(read::<Element<T>, T>(element), Ok(value));
+}
+
+#[test]
+fn each_scalar_at_its_limits() {
+  limits(false, &[0x00], &[0x00]);
+  limits(true, &[0x01], &[0x01]);
+  limits(u8::MAX, &[0xff, 0x01], &[0xff]);
+  limits(i8::MIN, &[0xff, 0x01], &[0x80]);
+  limits(i8::MAX, &[0xfe, 0x01], &[0x7f]);
+  limits(u16::MAX, &[0xff, 0xff, 0x03], &[0xff, 0xff]);
+  limits(i16::MIN, &[0xff, 0xff, 0x03], &[0x00, 0x80]);
+  limits(300_u32, &[0xac, 0x02], &[0x2c, 0x01, 0, 0]);
+  limits(u32::MAX, &[0xff, 0xff, 0xff, 0xff, 0x0f], &[0xff; 4]);
+  limits(-5_i32, &[0x09], &[0xfb, 0xff, 0xff, 0xff]);
+  limits(i32::MIN, &[0xff, 0xff, 0xff, 0xff, 0x0f], &[0, 0, 0, 0x80]);
+  limits(
+    i32::MAX,
+    &[0xfe, 0xff, 0xff, 0xff, 0x0f],
+    &[0xff, 0xff, 0xff, 0x7f],
+  );
+  let ten = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+  limits(u64::MAX, &ten, &[0xff; 8]);
+  limits(i64::MIN, &ten, &[0, 0, 0, 0, 0, 0, 0, 0x80]);
+  limits(
+    i64::MAX,
+    &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01],
+    &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+  );
+  let mut one = [0; 16];
+  one[0] = 1;
+  limits(1_u128, &one, &one);
+  limits(-1_i128, &[0xff; 16], &[0xff; 16]);
+  let mut least = [0; 16];
+  least[15] = 0x80;
+  limits(i128::MIN, &least, &least);
+  limits(1.5_f32, &[0, 0, 0xc0, 0x3f], &[0, 0, 0xc0, 0x3f]);
+  limits(-0.0_f32, &[0, 0, 0, 0x80], &[0, 0, 0, 0x80]);
+  let half = [0, 0, 0, 0, 0, 0, 0xf8, 0x3f];
+  limits(1.5_f64, &half, &half);
+  limits('A', &[0x41], &[0x41]);
+  limits('\u{d7ff}', &[0xff, 0xaf, 0x03], &[0xff, 0xaf, 0x03]);
+  limits('\u{e000}', &[0x80, 0xc0, 0x03], &[0x80, 0xc0, 0x03]);
+  limits('\u{10ffff}', &[0xff, 0xff, 0x43], &[0xff, 0xff, 0x43]);
+}
+
+/// A NaN equals nothing, so its bits are compared.
+#[test]
+fn a_nan_keeps_its_bits() {
+  let bytes = [0x01, 0, 0xc0, 0x7f];
+  let nan = f32::from_bits(0x7fc0_0001);
+  assert_eq!(written::<Single<f32>, f32>(&nan), bytes);
+  assert_eq!(written::<Element<f32>, f32>(&nan), bytes);
+  assert_eq!(
+    read::<Single<f32>, f32>(&bytes).map(f32::to_bits),
+    Ok(nan.to_bits())
+  );
+  assert_eq!(
+    borrow::<f32>(&bytes, 0).map(f32::to_bits),
+    Ok(nan.to_bits())
+  );
+
+  let bytes = [0x01, 0, 0, 0, 0, 0, 0xf8, 0x7f];
+  let nan = f64::from_bits(0x7ff8_0000_0000_0001);
+  assert_eq!(written::<Single<f64>, f64>(&nan), bytes);
+  assert_eq!(written::<Element<f64>, f64>(&nan), bytes);
+  assert_eq!(
+    read::<Single<f64>, f64>(&bytes).map(f64::to_bits),
+    Ok(nan.to_bits())
+  );
+  assert_eq!(
+    borrow::<f64>(&bytes, 0).map(f64::to_bits),
+    Ok(nan.to_bits())
+  );
+}
+
+#[test]
+fn scalars_that_are_refused() {
+  assert_eq!(refused::<bool>(&[0x02]), (InvalidBool, 0));
+  assert_eq!(read::<Element<bool>, bool>(&[0x02]), Err((InvalidBool, 0)));
+  assert_eq!(refused::<bool>(&[0x80, 0x00]), (OverlongVarint, 0));
+  assert_eq!(refused::<u8>(&[0x80, 0x02]), (IntegerOverflow, 0));
+  assert_eq!(refused::<i8>(&[0x80, 0x02]), (IntegerOverflow, 0));
+  assert_eq!(refused::<u16>(&[0x80, 0x80, 0x04]), (IntegerOverflow, 0));
+  assert_eq!(refused::<i16>(&[0x80, 0x80, 0x04]), (IntegerOverflow, 0));
+  let above = [0x80, 0x80, 0x80, 0x80, 0x10];
+  assert_eq!(refused::<u32>(&above), (IntegerOverflow, 0));
+  assert_eq!(refused::<i32>(&above), (IntegerOverflow, 0));
+  let above = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02];
+  assert_eq!(refused::<u64>(&above), (IntegerOverflow, 0));
+  assert_eq!(
+    read::<Element<u32>, u32>(&[0x2c, 0x01, 0x00]),
+    Err((UnexpectedEnd, 0))
+  );
+  assert_eq!(
+    read::<ScalarMarker<u16, Varint>, u16>(&[0x80, 0x80, 0x04]),
+    Err((IntegerOverflow, 0))
+  );
+  assert_eq!(refused::<u128>(&[0x01]), (UnexpectedEnd, 0));
+  assert_eq!(refused::<char>(&[0x80, 0xb0, 0x03]), (InvalidChar, 0));
+  assert_eq!(refused::<char>(&[0x80, 0x80, 0x44]), (InvalidChar, 0));
+  assert_eq!(
+    read::<Element<char>, char>(&[0x80, 0x80, 0x80, 0x80, 0x10]),
+    Err((IntegerOverflow, 0))
+  );
+}
+
+/// The encodings that a schema can choose.
+#[test]
+fn more_encodings() {
+  #[track_caller]
+  fn each<M, T>(value: T, bytes: &[u8])
+  where
+    M: for<'a> Leaf<Groto, Ref<'a> = T> + 'static,
+    T: Encode<Groto, M> + for<'de> Decode<'de, Groto, M> + PartialEq + Debug + Copy,
+  {
+    assert_eq!(written::<M, T>(&value), bytes);
+    assert_eq!(read::<M, T>(bytes), Ok(value));
+    let context = Context::default();
+    let borrowed = M::decode_ref(&mut Reader::new(bytes), &mut DecodeCx::new(&context));
+    assert_eq!(borrowed, Ok(value));
+  }
+  each::<ScalarMarker<u32, Fixed32>, _>(300_u32, &[0x2c, 0x01, 0, 0]);
+  each::<ScalarMarker<i32, Fixed32>, _>(-5_i32, &[0xfb, 0xff, 0xff, 0xff]);
+  each::<ScalarMarker<u64, Fixed64>, _>(1_000_u64, &[0xe8, 0x03, 0, 0, 0, 0, 0, 0]);
+  each::<ScalarMarker<i64, Fixed64>, _>(-2_i64, &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+  each::<ScalarMarker<u16, Varint>, _>(300_u16, &[0xac, 0x02]);
+  each::<ScalarMarker<i32, Varint>, _>(-5_i32, &[0x09]);
+  each::<ScalarMarker<u64, Varint>, _>(1_u64 << 32, &[0x80, 0x80, 0x80, 0x80, 0x10]);
+  each::<ScalarMarker<u8, Fixed8>, _>(7_u8, &[0x07]);
+  each::<ScalarMarker<i16, Fixed16>, _>(-2_i16, &[0xfe, 0xff]);
+}
+
+/// A `NonZero` is written as its integer is, and a zero is refused.
+#[test]
+fn a_non_zero_is_its_integer() {
+  limits(
+    NonZeroU32::new(300).unwrap(),
+    &[0xac, 0x02],
+    &[0x2c, 0x01, 0, 0],
+  );
+  let zero = DecodeErrorKind::Rejected(Rejected::new("zero"));
+  assert_eq!(refused::<NonZeroU32>(&[0x00]), (zero, 0));
+  assert_eq!(
+    read::<Element<NonZeroU32>, NonZeroU32>(&[0; 4]),
+    Err((zero, 0))
+  );
+
+  limits(NonZeroU8::MAX, &[0xff, 0x01], &[0xff]);
+  limits(NonZeroU16::MAX, &[0xff, 0xff, 0x03], &[0xff, 0xff]);
+  limits(NonZeroU64::MIN, &[0x01], &[1, 0, 0, 0, 0, 0, 0, 0]);
+  limits(NonZeroI8::MIN, &[0xff, 0x01], &[0x80]);
+  limits(NonZeroI16::MIN, &[0xff, 0xff, 0x03], &[0x00, 0x80]);
+  limits(
+    NonZeroI32::new(-5).unwrap(),
+    &[0x09],
+    &[0xfb, 0xff, 0xff, 0xff],
+  );
+  limits(
+    NonZeroI64::new(-2).unwrap(),
+    &[0x03],
+    &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+  );
+  let mut one = [0; 16];
+  one[0] = 1;
+  limits(NonZeroU128::MIN, &one, &one);
+  limits(NonZeroI128::new(-1).unwrap(), &[0xff; 16], &[0xff; 16]);
+  assert_eq!(refused::<NonZeroU128>(&[0; 16]), (zero, 0));
+  assert_eq!(refused::<NonZeroI8>(&[0x80, 0x02]), (IntegerOverflow, 0));
+}
+
+/// A list of each number, and every prefix of it, which is refused.
+#[track_caller]
+fn list<T>(value: Vec<T>, bytes: &[u8])
+where
+  T: Shape<Groto> + PartialEq + Debug + Clone + 'static,
+{
+  same::<Vec<T>>(value, bytes);
+  for end in 0..bytes.len() {
+    refused::<Vec<T>>(&bytes[..end]);
+  }
+}
+
+#[test]
+fn lists_of_scalars() {
+  list(vec![-2_i16, 2], &[0x05, 0x02, 0xfe, 0xff, 0x02, 0x00]);
+  list(
+    vec![Some(true), None, Some(false)],
+    &[0x05, 0x07, 0x05, 0x01, 0x00, 0x00],
+  );
+  let nine: Vec<Option<u8>> = (0..8).map(Some).chain([None]).collect();
+  list(nine, &[0x0c, 0x13, 0xff, 0x00, 0, 1, 2, 3, 4, 5, 6, 7, 0]);
+  let eight: Vec<Option<u8>> = (0..7).map(Some).chain([None]).collect();
+  list(eight, &[0x0a, 0x11, 0x7f, 0, 1, 2, 3, 4, 5, 6, 0]);
+  list(
+    vec![Some('A'), None, Some('\u{1d11e}')],
+    &[0x07, 0x07, 0x05, 0x41, 0x00, 0x9e, 0xa2, 0x07],
+  );
+}
+
+/// The same under the other encoding of an element, whose marker is named.
+#[test]
+fn lists_under_a_marker_by_name() {
+  type Short = ListMarker<ScalarMarker<u32, Varint>>;
+  let bytes = [0x04, 0x02, 0x01, 0xac, 0x02];
+  assert_eq!(written::<Short, Vec<u32>>(&vec![1, 300]), bytes);
+  assert_eq!(read::<Short, Vec<u32>>(&bytes), Ok(vec![1, 300]));
+  let view = read::<Short, Numbers<'_, u32>>(&bytes).unwrap();
+  assert_eq!(written::<Short, _>(&view), bytes);
+
+  type Signed = ListMarker<NullMarker<ScalarMarker<i64, Varint>>>;
+  let value = vec![Some(-1_i64), None, Some(1 << 62)];
+  let bytes = [
+    0x0e, 0x07, 0x05, 0x01, 0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01,
+  ];
+  assert_eq!(written::<Signed, Vec<Option<i64>>>(&value), bytes);
+  assert_eq!(read::<Signed, Vec<Option<i64>>>(&bytes), Ok(value.clone()));
+  let view = read::<Signed, Numbers<'_, Option<i64>>>(&bytes).unwrap();
+  assert_eq!(view.to_vec(), value);
+  assert_eq!(written::<Signed, _>(&view), bytes);
+  for end in 0..bytes.len() {
+    assert!(read::<Signed, Vec<Option<i64>>>(&bytes[..end]).is_err());
+  }
+
+  let overlong = [0x03, 0x01, 0x80, 0x00];
+  assert_eq!(read::<Short, Vec<u32>>(&overlong), Err((OverlongVarint, 2)));
+  assert_eq!(
+    read::<Short, Numbers<'_, u32>>(&overlong).err(),
+    Some((OverlongVarint, 2))
+  );
+}
+
+#[test]
+fn a_bool_in_a_list_is_0_or_1() {
+  assert_eq!(
+    refused::<Vec<bool>>(&[0x03, 0x02, 0x01, 0x02]),
+    (InvalidBool, 3)
+  );
+}

@@ -1,122 +1,183 @@
-//! Numbers as varints and in their own width.
+//! Integers, `bool` and `char`: as varints and in their own width.
 
-use crate::{
-  codec::{Decode, Encode},
-  context::{DecodeCx, SizeCx, WriteCx},
-  error::{DecodeError, DecodeErrorKind, EncodeError},
-  groto::{
-    Groto, Out, Reader, WireType,
-    encoding::{Fixed32, Varint},
-    flavor::varint_len,
-  },
-  marker::{ScalarMarker, Wire},
-  shape::leaf::{leaf_partial_decode, leaf_partial_encode, number_shape},
+use core::num::{
+  NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroU8, NonZeroU16, NonZeroU32,
+  NonZeroU64, NonZeroU128,
 };
 
-/// The scalar `$schema` as a varint.
-macro_rules! varint_wire {
-  ($schema:ty, zigzag: $zigzag:literal) => {
-    impl Wire<Groto> for ScalarMarker<$schema, Varint> {
-      const WIRE_TYPE: Option<WireType> = Some(WireType::Varint);
-      const ZIGZAG: bool = $zigzag;
-    }
-  };
-}
+use crate::{
+  error::{DecodeErrorKind, Rejected},
+  groto::{
+    Groto, WireType,
+    encoding::{Fixed8, Fixed16, Fixed32, Fixed64, Fixed128, Varint},
+  },
+  marker::ScalarMarker,
+  numbers::{unzigzag32, unzigzag64, zigzag32, zigzag64},
+  shape::leaf::number_shape,
+};
 
-/// The scalar `$schema` in `$width` bytes. An encoding without a wire type of its name lives only
-/// inside a packed list, and has `None` for `$wire`.
-macro_rules! fixed_wire {
-  ($schema:ty, $encoding:ty, $width:literal, $wire:expr) => {
-    impl Wire<Groto> for ScalarMarker<$schema, $encoding> {
-      const WIRE_TYPE: Option<WireType> = $wire;
-      const FIXED: Option<usize> = Some($width);
-    }
-  };
-}
+/// What a `NonZero` type says of a zero.
+const ZERO: DecodeErrorKind = DecodeErrorKind::Rejected(Rejected::new("zero"));
 
-/// `$ty` as a varint of the scalar `$schema`. `$varint` is the function of the reader and of the
-/// writer: `varint32` or `varint64`. `$from` gives a `Result<$ty, DecodeErrorKind>`.
-macro_rules! varint_codec {
-  ($ty:ty as $schema:ty, $varint:ident, |$value:ident| $to:expr, |$number:ident| $from:expr) => {
-    impl Encode<Groto, ScalarMarker<$schema, Varint>> for $ty {
-      #[inline]
-      fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
-        let $value = *self;
-        varint_len($to)
-      }
-
-      #[inline]
-      fn encode(&self, out: &mut Out<'_>, _: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
-        let $value = *self;
-        out.$varint($to)
-      }
-    }
-
-    impl<'de> Decode<'de, Groto, ScalarMarker<$schema, Varint>> for $ty {
-      #[inline]
-      fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-        let at = r.offset();
-        let $number = r.$varint()?;
-        let value: Result<$ty, DecodeErrorKind> = $from;
-        value.map_err(|kind| DecodeError::new(kind, at))
-      }
-    }
-
-    leaf_partial_encode!(Groto, ScalarMarker<$schema, Varint>, $ty);
-    leaf_partial_decode!(Groto, ScalarMarker<$schema, Varint>, $ty);
-  };
-}
-
-/// `$ty` as the `$width` bytes of the scalar `$schema`. `$from` gives a
-/// `Result<$ty, DecodeErrorKind>`.
-macro_rules! fixed_codec {
+/// The integer `$ty` and `$nonzero`, which has the same scalar of the schema: as a varint, and in
+/// the `$width` bytes of `$fixed`.
+///
+/// `$to` makes the varint of a value, zigzag-coded where there is a sign, and `$narrow` gives the
+/// value of a varint, `None` when `$ty` does not hold it.
+macro_rules! integer {
   (
-    $ty:ty as $schema:ty, $encoding:ty, $width:literal,
-    |$value:ident| $to:expr, |$bytes:ident| $from:expr
+    $ty:ident, $nonzero:ident, zigzag: $zigzag:literal, $fixed:ident, $width:literal, $wire:expr,
+    $varint:ident, |$v:ident| $to:expr, |$n:ident| $narrow:expr
   ) => {
-    impl Encode<Groto, ScalarMarker<$schema, $encoding>> for $ty {
-      #[inline]
-      fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
-        $width
-      }
+    varint_wire!($ty, zigzag: $zigzag);
+    fixed_wire!($ty, $fixed, $width, $wire);
+    varint_codec!(
+      $ty as $ty,
+      $varint,
+      |$v| $to,
+      |$n| $narrow.ok_or(DecodeErrorKind::IntegerOverflow)
+    );
+    fixed_codec!(
+      $ty as $ty,
+      $fixed,
+      $width,
+      |value| value.to_le_bytes(),
+      |bytes| { Ok($ty::from_le_bytes(bytes)) }
+    );
+    number_shape!(
+      Groto,
+      $ty,
+      ScalarMarker<$ty, Varint>,
+      ScalarMarker<$ty, Varint>,
+      ScalarMarker<$ty, $fixed>
+    );
 
-      #[inline]
-      fn encode(&self, out: &mut Out<'_>, _: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
-        let $value = *self;
-        let bytes: [u8; $width] = $to;
-        out.put(&bytes)
-      }
-    }
-
-    impl<'de> Decode<'de, Groto, ScalarMarker<$schema, $encoding>> for $ty {
-      #[inline]
-      fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-        let at = r.offset();
-        let $bytes: [u8; $width] = r.array()?;
-        let value: Result<$ty, DecodeErrorKind> = $from;
-        value.map_err(|kind| DecodeError::new(kind, at))
-      }
-    }
-
-    leaf_partial_encode!(Groto, ScalarMarker<$schema, $encoding>, $ty);
-    leaf_partial_decode!(Groto, ScalarMarker<$schema, $encoding>, $ty);
+    varint_codec!(
+      $nonzero as $ty,
+      $varint,
+      |value| {
+        let $v = value.get();
+        $to
+      },
+      |$n| $narrow
+        .ok_or(DecodeErrorKind::IntegerOverflow)
+        .and_then(|number| $nonzero::new(number).ok_or(ZERO))
+    );
+    fixed_codec!(
+      $nonzero as $ty,
+      $fixed,
+      $width,
+      |value| value.get().to_le_bytes(),
+      |bytes| { $nonzero::new($ty::from_le_bytes(bytes)).ok_or(ZERO) }
+    );
+    number_shape!(
+      Groto,
+      $nonzero,
+      ScalarMarker<$ty, Varint>,
+      ScalarMarker<$ty, Varint>,
+      ScalarMarker<$ty, $fixed>
+    );
   };
 }
 
-varint_wire!(u32, zigzag: false);
-varint_codec!(u32 as u32, varint32, |value| value, |number| Ok(number));
-fixed_wire!(u32, Fixed32, 4, Some(WireType::Fixed32));
+integer!(u8, NonZeroU8, zigzag: false, Fixed8, 1, None,
+  varint32, |v| u32::from(v), |n| u8::try_from(n).ok());
+integer!(u16, NonZeroU16, zigzag: false, Fixed16, 2, None,
+  varint32, |v| u32::from(v), |n| u16::try_from(n).ok());
+integer!(u32, NonZeroU32, zigzag: false, Fixed32, 4, Some(WireType::Fixed32),
+  varint32, |v| v, |n| Some(n));
+integer!(u64, NonZeroU64, zigzag: false, Fixed64, 8, Some(WireType::Fixed64),
+  varint64, |v| v, |n| Some(n));
+integer!(i8, NonZeroI8, zigzag: true, Fixed8, 1, None,
+  varint32, |v| zigzag32(i32::from(v)), |n| i8::try_from(unzigzag32(n)).ok());
+integer!(i16, NonZeroI16, zigzag: true, Fixed16, 2, None,
+  varint32, |v| zigzag32(i32::from(v)), |n| i16::try_from(unzigzag32(n)).ok());
+integer!(i32, NonZeroI32, zigzag: true, Fixed32, 4, Some(WireType::Fixed32),
+  varint32, |v| zigzag32(v), |n| Some(unzigzag32(n)));
+integer!(i64, NonZeroI64, zigzag: true, Fixed64, 8, Some(WireType::Fixed64),
+  varint64, |v| zigzag64(v), |n| Some(unzigzag64(n)));
+
+/// An integer of 128 bits, and its `NonZero`: in sixteen bytes wherever it stands.
+macro_rules! wide {
+  ($ty:ident, $nonzero:ident) => {
+    fixed_wire!($ty, Fixed128, 16, Some(WireType::Fixed128));
+    fixed_codec!(
+      $ty as $ty,
+      Fixed128,
+      16,
+      |value| value.to_le_bytes(),
+      |bytes| { Ok($ty::from_le_bytes(bytes)) }
+    );
+    number_shape!(
+      Groto,
+      $ty,
+      ScalarMarker<$ty, Fixed128>,
+      ScalarMarker<$ty, Fixed128>,
+      ScalarMarker<$ty, Fixed128>
+    );
+    fixed_codec!(
+      $nonzero as $ty,
+      Fixed128,
+      16,
+      |value| value.get().to_le_bytes(),
+      |bytes| { $nonzero::new($ty::from_le_bytes(bytes)).ok_or(ZERO) }
+    );
+    number_shape!(
+      Groto,
+      $nonzero,
+      ScalarMarker<$ty, Fixed128>,
+      ScalarMarker<$ty, Fixed128>,
+      ScalarMarker<$ty, Fixed128>
+    );
+  };
+}
+
+wide!(u128, NonZeroU128);
+wide!(i128, NonZeroI128);
+
+// A `bool` is read as a varint of 64 bits, so that a long one is refused as no `bool`.
+varint_wire!(bool, zigzag: false);
+fixed_wire!(bool, Fixed8, 1, None);
+varint_codec!(
+  bool as bool,
+  varint64,
+  |value| u64::from(value),
+  |number| match number {
+    0 => Ok(false),
+    1 => Ok(true),
+    _ => Err(DecodeErrorKind::InvalidBool),
+  }
+);
 fixed_codec!(
-  u32 as u32,
-  Fixed32,
-  4,
-  |value| value.to_le_bytes(),
-  |bytes| { Ok(u32::from_le_bytes(bytes)) }
+  bool as bool,
+  Fixed8,
+  1,
+  |value| [u8::from(value)],
+  |bytes| {
+    match bytes {
+      [0] => Ok(false),
+      [1] => Ok(true),
+      _ => Err(DecodeErrorKind::InvalidBool),
+    }
+  }
 );
 number_shape!(
   Groto,
-  u32,
-  ScalarMarker<u32, Varint>,
-  ScalarMarker<u32, Varint>,
-  ScalarMarker<u32, Fixed32>
+  bool,
+  ScalarMarker<bool, Varint>,
+  ScalarMarker<bool, Varint>,
+  ScalarMarker<bool, Fixed8>
+);
+
+// A `char` is the varint of its code point wherever it stands.
+varint_wire!(char, zigzag: false);
+varint_codec!(char as char, varint32, |value| u32::from(value), |number| {
+  char::from_u32(number).ok_or(DecodeErrorKind::InvalidChar)
+});
+number_shape!(
+  Groto,
+  char,
+  ScalarMarker<char, Varint>,
+  ScalarMarker<char, Varint>,
+  ScalarMarker<char, Varint>
 );

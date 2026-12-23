@@ -3,6 +3,11 @@
 //! A packed list holds its numbers bare. They begin at an address that nothing aligns, so a list
 //! cannot be borrowed as a slice. [`Numbers`] is the view that is borrowed in its place.
 
+use core::num::{
+  NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroU8, NonZeroU16, NonZeroU32,
+  NonZeroU64, NonZeroU128,
+};
+
 use crate::error::WrongLength;
 
 mod sealed {
@@ -114,7 +119,74 @@ macro_rules! plain {
   )*};
 }
 plain! {
+  u8: u8, |r| r;
+  u16: u16, |r| r;
   u32: u32, |r| r;
+  u64: u64, |r| r;
+  u128: u128, |r| r;
+  i8: u8, |r| r.cast_signed();
+  i16: u16, |r| r.cast_signed();
+  i32: u32, |r| r.cast_signed();
+  i64: u64, |r| r.cast_signed();
+  i128: u128, |r| r.cast_signed();
+  f32: u32, |r| f32::from_bits(r);
+  f64: u64, |r| f64::from_bits(r);
+}
+
+/// The numbers of which not every raw value is one.
+macro_rules! picky {
+  ($($ty:ty: $raw:ty, |$r:ident| $from:expr;)*) => {$(
+    impl Number for $ty {
+      type Raw = $raw;
+
+      #[inline]
+      fn from_raw($r: $raw) -> Option<Self> {
+        $from
+      }
+    }
+  )*};
+}
+picky! {
+  bool: u8, |r| match r {
+    0 => Some(false),
+    1 => Some(true),
+    _ => None,
+  };
+  char: u32, |r| char::from_u32(r);
+  NonZeroU8: u8, |r| NonZeroU8::new(r);
+  NonZeroU16: u16, |r| NonZeroU16::new(r);
+  NonZeroU32: u32, |r| NonZeroU32::new(r);
+  NonZeroU64: u64, |r| NonZeroU64::new(r);
+  NonZeroU128: u128, |r| NonZeroU128::new(r);
+  NonZeroI8: u8, |r| NonZeroI8::new(r.cast_signed());
+  NonZeroI16: u16, |r| NonZeroI16::new(r.cast_signed());
+  NonZeroI32: u32, |r| NonZeroI32::new(r.cast_signed());
+  NonZeroI64: u64, |r| NonZeroI64::new(r.cast_signed());
+  NonZeroI128: u128, |r| NonZeroI128::new(r.cast_signed());
+}
+
+/// The zigzag form of a signed number: 0, -1, 1 and -2 become 0, 1, 2 and 3.
+#[inline]
+pub(crate) const fn zigzag32(n: i32) -> u32 {
+  ((n << 1) ^ (n >> 31)).cast_unsigned()
+}
+
+/// The way back from [`zigzag32`].
+#[inline]
+pub(crate) const fn unzigzag32(n: u32) -> i32 {
+  (n >> 1).cast_signed() ^ -(n & 1).cast_signed()
+}
+
+/// As [`zigzag32`], in 64 bits.
+#[inline]
+pub(crate) const fn zigzag64(n: i64) -> u64 {
+  ((n << 1) ^ (n >> 63)).cast_unsigned()
+}
+
+/// The way back from [`zigzag64`].
+#[inline]
+pub(crate) const fn unzigzag64(n: u64) -> i64 {
+  (n >> 1).cast_signed() ^ -(n & 1).cast_signed()
 }
 
 /// What a list of numbers holds: `T`, or `Option<T>` when an element may be null.
