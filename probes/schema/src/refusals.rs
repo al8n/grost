@@ -167,3 +167,78 @@ pub enum AnEncodingThatNoFieldHas {}
 /// list.parts();
 /// ```
 pub enum PartsWithoutAZero {}
+
+/// A type that borrows, asked for its partial form. It has one form, its own.
+///
+/// ```
+/// use traits::grost::OwnedShape;
+/// fn part(_: <schema::comment::Comment as OwnedShape>::Partial) {}
+/// ```
+///
+/// ```compile_fail,E0277
+/// use traits::grost::OwnedShape;
+/// fn part(_: <schema::event::Event<'static, 'static> as OwnedShape>::Partial) {}
+/// ```
+pub enum APartOfABorrow {}
+
+/// The same type, where a function asks for every form.
+///
+/// ```
+/// use traits::{grost::Shape, groto::Groto};
+/// fn every_form<T: Shape<Groto>>() {}
+/// every_form::<schema::comment::Comment>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use traits::{grost::Shape, groto::Groto};
+/// fn every_form<T: Shape<Groto>>() {}
+/// every_form::<schema::event::Event<'_, '_>>();
+/// ```
+pub enum EveryFormOfABorrow {}
+
+/// A type that points to a message, where a function reads by borrowing. The input holds no such
+/// message.
+///
+/// ```
+/// use traits::{grost::{Decode, Encodable}, groto::Groto};
+/// fn read<'de, T: Encodable<Groto> + Decode<'de, Groto, <T as Encodable<Groto>>::Single>>() {}
+/// read::<schema::event::Event<'_, '_>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use traits::{grost::{Decode, Encodable}, groto::Groto};
+/// fn read<'de, T: Encodable<Groto> + Decode<'de, Groto, <T as Encodable<Groto>>::Single>>() {}
+/// read::<schema::event::Notice<'_>>();
+/// ```
+pub enum ReadingAReference {}
+
+/// An input that is gone before what was borrowed from it.
+///
+/// ```
+/// let body = [0x08, 1, 0x12, 1, b'a', 0x1a, 0, 0x23, 1, 0];
+/// let event = schema::event::decode(&body, &traits::groto::Context::default()).unwrap();
+/// drop(event);
+/// ```
+///
+/// ```compile_fail,E0597
+/// let event;
+/// {
+///   let body = [0x08, 1, 0x12, 1, b'a', 0x1a, 0, 0x23, 1, 0];
+///   event = schema::event::decode(&body, &traits::groto::Context::default()).unwrap();
+/// }
+/// drop(event);
+/// ```
+pub enum AnInputThatIsGone {}
+
+/// A null behind a reference, inside an `Option`. The reference hides nothing.
+///
+/// ```
+/// fn selected<T: traits::grost::Selectable>() {}
+/// selected::<Option<&u32>>();
+/// ```
+///
+/// ```compile_fail,E0271
+/// fn selected<T: traits::grost::Selectable>() {}
+/// selected::<Option<&Option<u32>>>();
+/// ```
+pub enum ANullBehindAReference {}

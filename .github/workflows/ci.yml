@@ -113,6 +113,24 @@ jobs:
           tool: cargo-hack
       - name: cargo hack test --workspace --feature-powerset
         run: cargo hack test --workspace --feature-powerset --keep-going
+      # An example that must not compile is compared by the code of its error. These are the words that
+      # somebody reads who asks a borrow for more than it has.
+      - name: What the compiler says about a borrow
+        if: matrix.toolchain == 'stable'
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          cargo test -p schema-probe --doc refusals -- --show-output | sed 's/\x1b\[[0-9;]*m//g' | tee said
+          while read -r words; do
+            grep -qF -- "$words" said || { echo "::error::the compiler does not say: $words"; exit 1; }
+          done <<'END'
+          has no partial form
+          has no borrowed and no lazy form under
+          cannot be read as
+          derive the type with owned fields, and it has a partial form
+          every other reference points to a value that no input holds
+          does not live long enough
+          END
       # The profile that users ship. A suite that runs in debug alone cannot see where the two differ.
       - name: cargo test --workspace --release --all-features
         run: cargo test --workspace --release --all-features
