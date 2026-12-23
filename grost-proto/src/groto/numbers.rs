@@ -191,9 +191,8 @@ impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
 }
 
 /// Without a heap the view walks the records of the stream. There is nowhere to add them up with
-/// those of a packed record, so that is
-/// [`MixedDelivery`](DecodeErrorKind::MixedDelivery) under every policy, and so is a second packed
-/// record.
+/// those of a packed record. So that is [`MixedDelivery`](DecodeErrorKind::MixedDelivery) wherever a
+/// policy would add them up, which is `ProtobufMerge`, and so is a second packed record.
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
   fn grow(
