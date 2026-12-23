@@ -42,6 +42,9 @@ jobs:
         run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt
       - name: cargo fmt --all -- --check
         run: cargo fmt --all -- --check
+      # A workspace of its own, which `--all` does not reach.
+      - name: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+        run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
 
   # Each feature alone, none of them and all of them. `--keep-going` reports every combination that
   # fails, and not only the first.
@@ -167,6 +170,101 @@ jobs:
         run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
       - name: cargo build -p grost-proto --all-features
         run: cargo build -p grost-proto --all-features --target ${{ matrix.target }}
+
+  # A length in the format has 32 bits, and here a `usize` is no wider. `cross` builds for this target
+  # and runs nothing.
+  test-32-bit:
+    name: test (i686-unknown-linux-gnu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-test-i686-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-test-i686-
+      - name: Install the 32-bit C library
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustup target add i686-unknown-linux-gnu
+      - name: cargo test -p grost-proto
+        run: cargo test -p grost-proto --target i686-unknown-linux-gnu
+
+  # The reader against the reference decoder, a script. Seed 1 is the same for everybody. The number
+  # of the run brings new bodies each time, so when that step alone is red, the branch need not be the
+  # cause: open an issue with the seed and the line that it prints, and add the line to the tables of
+  # the unit tests.
+  reference:
+    name: reference
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-reference-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-reference-
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: The reference checks itself
+        run: python3 -I grost-proto/tests/reference/wire_examples.py
+      - name: Compare, with seed 1
+        env:
+          GROST_SEED: 1
+        run: cargo test -p grost-proto --test reference -- --ignored
+      - name: Compare, with the number of this run
+        env:
+          GROST_SEED: ${{ github.run_number }}
+        run: cargo test -p grost-proto --test reference -- --ignored
+
+  fuzz:
+    name: fuzz (skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # A new nightly can bring a new lint, so warnings are no errors here.
+      RUSTFLAGS: ''
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            fuzz/target
+          key: ${{ runner.os }}-fuzz-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-fuzz-
+      - name: Install Rust
+        run: rustup toolchain install nightly --profile minimal --no-self-update && rustup default nightly
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      # The target is named because the released cargo-fuzz takes musl for its default, and
+      # AddressSanitizer does not work there. libFuzzer writes what it finds to the first directory.
+      - name: cargo fuzz run skip, for two minutes
+        run: |
+          mkdir -p fuzz/corpus/skip
+          cargo fuzz run --target x86_64-unknown-linux-gnu skip fuzz/corpus/skip fuzz/seeds/skip -- -max_total_time=120 -max_len=4096
+      - name: Keep the input that failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
 
   # Every other job runs the newest stable, so this one alone uses the oldest Rust that the manifest
   # promises. The number is read from there: to move it, edit `rust-version` and nothing else.
