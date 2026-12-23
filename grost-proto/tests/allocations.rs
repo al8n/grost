@@ -654,23 +654,27 @@ fn what_a_report_costs() {
   assert_eq!(unknown.as_bytes(), [0x81, 0x20, 0x01, 0x45, 0x01, 0x02]);
   assert_eq!(allocated, (2, 10));
 
-  // The places 0 to 999,999, by their names.
-  let mut million = vec![0xff; 142_858];
-  million[0] = 0xfe;
-  million[142_857] = 0x03;
-  let ((sel, unknown), allocated) = counted(|| read(&million, million.len()).unwrap());
+  // The places below `PLACES`, by their names. Miri gives the address of a local to no other one, and
+  // on a 32-bit target a walk over a million places runs out of them.
+  const PLACES: usize = if cfg!(miri) { 1_000 } else { 1_000_000 };
+  let mut named = vec![0xff; PLACES / 7 + 1];
+  named[0] = 0xfe;
+  named[PLACES / 7] = (2 << (PLACES % 7)) - 1;
+  let ((sel, unknown), allocated) = counted(|| read(&named, named.len()).unwrap());
   assert!(sel.contains(CommentIndex::Quoted) && sel != CommentSelector::ALL);
-  assert_eq!(unknown.as_bytes().len(), million.len());
-  assert_eq!(allocated, (1, million.len()));
-  assert_eq!(read(&million, million.len() - 1).err(), refused(0));
+  assert_eq!(unknown.as_bytes().len(), named.len());
+  assert_eq!(allocated, (1, named.len()));
+  assert_eq!(read(&named, named.len() - 1).err(), refused(0));
 
-  // A row that nobody knows, below as many levels as there can be.
+  // A row that nobody knows, below as many levels as there can be. It is shorter under Miri, for the
+  // same reason.
+  const ROW: usize = if cfg!(miri) { 3_000 } else { 300_000 };
   let mut deep = [0x41, 0x01].repeat(100);
   deep.extend([0xc0]);
-  deep.extend([0x80; 299_998]);
+  deep.extend([0x80; ROW - 2]);
   deep.push(0x01);
-  let cost = 100 * SIZE + 300_200;
-  assert_eq!(deep.len(), 300_200);
+  let cost = 100 * SIZE + 200 + ROW;
+  assert_eq!(deep.len(), 200 + ROW);
   let (_, unknown) = read(&deep, cost).unwrap();
   assert_eq!(unknown.as_bytes(), deep);
   // The rows of the outermost selector go in last.
