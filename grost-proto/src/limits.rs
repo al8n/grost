@@ -46,10 +46,13 @@ impl Limits {
   /// and one of 102 is refused. A union or an interface around a message counts as one with it.
   /// Selectors that stand inside each other are counted in the same way.
   ///
-  /// A message lies on the stack while it is read. So it counts as one level for each 2 KiB that its type
+  /// A message lies on the stack while it is read. So it counts as one level for each KiB that its type
   /// takes, rounded up, and most types take less than that. With the default a release build then needs
   /// at most 1 MiB of stack for what stands inside the outermost message, whatever the types are. A debug
   /// build needs several times as much.
+  ///
+  /// What a type takes hangs on the target, and the shapes of one message differ in it. So where they are
+  /// larger than a KiB, one of them can be read deeper than another.
   #[inline]
   #[must_use]
   pub const fn with_depth(self, depth: u32) -> Self {
@@ -221,10 +224,10 @@ impl Budget {
 
 /// How many bytes of a message in memory count as one level.
 ///
-/// A message lies on the stack while it is read. With the default limit, a release build then needs at
-/// most 1 MiB for what stands inside the outermost message. The test `the_stack_that_depth_needs` holds
-/// that.
-const LEVEL: usize = 2 << 10;
+/// A message lies on the stack while it is read, several times: as its slots, as an earlier body, and as
+/// what is given back. With the default limit, a release build then needs at most 1 MiB for what stands
+/// inside the outermost message. The test `the_stack_that_depth_needs` holds that.
+const LEVEL: usize = 1 << 10;
 
 /// For how many levels a message counts that becomes a `T`.
 const fn levels<T>() -> u32 {

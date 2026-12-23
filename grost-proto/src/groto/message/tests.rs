@@ -5,14 +5,16 @@ use packvec::BytesMutN;
 
 use super::*;
 use crate::{
-  codec::Whole,
+  codec::{Decode, Whole},
   context::Common,
   groto::{
+    Key,
     encoding::Varint,
-    field::{self, Head},
+    field::{self, Form, Head, finish_field, read_fields},
   },
   limits::Limits,
-  marker::{BytesMarker, ScalarMarker},
+  marker::{BytesMarker, NullMarker, ScalarMarker},
+  shape::{Never, Selectable, ascending},
 };
 
 type Number = ScalarMarker<u32, Varint>;
@@ -266,27 +268,100 @@ fn depth() {
   assert_eq!(decode::<Many>(&bytes, &context).map(|many| many.0), Ok(300));
 }
 
-/// A message of `N` bytes and a pointer, which may hold another one of its kind.
+crate::message_selector! {
+  /// What is wanted of a [`Wide`].
+  tagged WideSelector [] WideIndex 1 {
+    next want_next set_next: WideSelector = Next 0,
+    filler want_filler set_filler: () = Filler 1,
+  }
+}
+
+/// A message of `N` bytes and a pointer, which may hold another one of its kind. It is read in the form
+/// that a derive writes, because that form says how much of the stack a message takes.
 struct Wide<const N: usize> {
   next: Option<Box<Wide<N>>>,
-  _filler: [u8; N],
+  filler: Filler<N>,
+}
+
+/// Bytes that nobody sends. Then they are zero.
+struct Filler<const N: usize>([u8; N]);
+
+impl<'de, const N: usize> Decode<'de, Groto, BytesMarker> for Filler<N> {
+  fn null(_: usize, _: &mut DecodeCx<'_, Groto>) -> Result<Option<Self>, DecodeError> {
+    Ok(Some(Self([0; N])))
+  }
+
+  fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    let bytes = r.delimited()?;
+    let exact = bytes.rest().try_into().map(Self);
+    exact.map_err(|_| DecodeError::new(DecodeErrorKind::LengthMismatch, bytes.offset()))
+  }
+}
+
+impl<const N: usize> Selectable for Wide<N> {
+  type Selector = WideSelector;
+  type Null = Never;
+}
+
+impl<const N: usize> Message for Wide<N> {
+  type Index = WideIndex;
+  const NAME: &'static str = "Wide";
+  const TAGS: &'static [u32] = ascending(&[1, 2]);
+
+  fn selects(sel: &WideSelector, field: WideIndex) -> bool {
+    sel.contains(field)
+  }
+}
+
+impl<const N: usize> Wide<N> {
+  fn read(
+    old: Option<Self>,
+    r: &mut Reader<'_>,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    let at = r.offset();
+    let mut next = None;
+    let mut filler = None;
+    if let Some(Self {
+      next: old_next,
+      filler: old_filler,
+    }) = old
+    {
+      next = Some(old_next);
+      filler = Some(old_filler);
+    }
+    let field_of = |key: Key| match key.identifier() {
+      0x0a => Some((WideIndex::Next, Form::Value)),
+      0x12 => Some((WideIndex::Filler, Form::Value)),
+      _ => None,
+    };
+    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+      WideIndex::Next => record.value::<NullMarker<ObjectMarker<Self>>, _>(&mut next),
+      WideIndex::Filler => record.value::<BytesMarker, _>(&mut filler),
+    })?;
+    Ok(Self {
+      next: finish_field::<NullMarker<ObjectMarker<Self>>, _>(next, "Wide.next", at, cx)?,
+      filler: finish_field::<BytesMarker, _>(filler, "Wide.filler", at, cx)?,
+    })
+  }
 }
 
 impl<'de, const N: usize> DecodeBody<'de> for Wide<N> {
   fn decode_body(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    let mut next = None;
-    while let Some(key) = r.key()? {
-      if key.identifier() == NEXT.identifier() {
-        next = Some(Box::new(cx.nested(r, Wide::decode_body)?));
-      } else {
-        r.skip(key)?;
-      }
-    }
-    Ok(Self {
-      next,
-      _filler: [0; N],
-    })
+    Self::read(None, r, cx)
   }
+
+  fn merge_body(
+    self,
+    r: &mut Reader<'de>,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    Self::read(Some(self), r, cx)
+  }
+}
+
+crate::groto_codec! {
+  read ['de, const N: usize] 'de Wide<N> as Wide<N>;
 }
 
 /// So many messages, each inside the one before it, and nothing else in them.
@@ -305,6 +380,7 @@ fn nested(count: usize) -> Vec<u8> {
 
 /// How many messages stand inside `message`.
 fn below<const N: usize>(message: &Wide<N>) -> usize {
+  assert_eq!(message.filler.0, [0; N]);
   let mut next = &message.next;
   let mut count = 0;
   while let Some(message) = next {
@@ -320,8 +396,9 @@ fn a_message_counts_by_its_size() {
     let limits = Limits::DEFAULT.with_depth(depth);
     Context::default().with_common(Common::default().with_limits(limits))
   };
-  // A type of 5 KiB counts three times.
-  let read = |count| decode::<Wide<{ 5 << 10 }>>(&nested(count), &context(6)).map(|m| below(&m));
+  // A type of 3 KiB counts three times.
+  let read =
+    |count| decode::<Wide<{ (3 << 10) - 16 }>>(&nested(count), &context(6)).map(|m| below(&m));
   assert_eq!(read(2), Ok(2));
   // The third one, where its length stands.
   assert_eq!(
@@ -476,7 +553,7 @@ crate::message_selector! {
 #[cfg_attr(miri, ignore)]
 fn the_stack_that_depth_needs() {
   fn as_deep_as_the_limit<const N: usize>() {
-    let count = Limits::DEFAULT.depth() as usize / size_of::<Wide<N>>().div_ceil(2 << 10);
+    let count = Limits::DEFAULT.depth() as usize / size_of::<Wide<N>>().div_ceil(1 << 10);
     let context = Context::default();
     let message = decode::<Wide<N>>(&nested(count), &context).unwrap();
     assert_eq!(below(&message), count);
@@ -485,6 +562,7 @@ fn the_stack_that_depth_needs() {
 
   let read = || {
     as_deep_as_the_limit::<100>();
+    as_deep_as_the_limit::<{ (1 << 10) - 16 }>();
     as_deep_as_the_limit::<{ (2 << 10) - 16 }>();
     as_deep_as_the_limit::<{ 20 << 10 }>();
     let mut chain = [0x41, 0x01].repeat(100);

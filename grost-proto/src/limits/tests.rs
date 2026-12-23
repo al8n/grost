@@ -100,25 +100,25 @@ fn depth() {
   assert_eq!(budget, Budget::new(Limits::DEFAULT));
 }
 
-/// A message counts by what it takes: one level for each 2 KiB, rounded up, and one at least.
+/// A message counts by what it takes: one level for each KiB, rounded up, and one at least.
 #[test]
 fn levels_of_a_type() {
   assert_eq!(levels::<()>(), 1);
-  assert_eq!(levels::<[u8; 2 << 10]>(), 1);
-  assert_eq!(levels::<[u8; (2 << 10) + 1]>(), 2);
-  assert_eq!(levels::<[u8; 5 << 10]>(), 3);
+  assert_eq!(levels::<[u8; 1 << 10]>(), 1);
+  assert_eq!(levels::<[u8; (1 << 10) + 1]>(), 2);
+  assert_eq!(levels::<[u8; 5 << 9]>(), 3);
 
   let mut budget = Budget::new(Limits::DEFAULT.with_depth(5));
-  assert_eq!(budget.enter::<[u8; 5 << 10]>(0), Ok(()));
+  assert_eq!(budget.enter::<[u8; 5 << 9]>(0), Ok(()));
   let before = budget.clone();
   assert_eq!(
-    budget.enter::<[u8; 5 << 10]>(7),
+    budget.enter::<[u8; 5 << 9]>(7),
     Err(DecodeError::new(DecodeErrorKind::DepthLimit, 7))
   );
   assert_eq!(budget, before);
-  assert_eq!(budget.enter::<[u8; 4 << 10]>(0), Ok(()));
-  budget.leave::<[u8; 4 << 10]>();
-  budget.leave::<[u8; 5 << 10]>();
+  assert_eq!(budget.enter::<[u8; 2 << 10]>(0), Ok(()));
+  budget.leave::<[u8; 2 << 10]>();
+  budget.leave::<[u8; 5 << 9]>();
   assert_eq!(budget, Budget::new(Limits::DEFAULT.with_depth(5)));
 }
 
