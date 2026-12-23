@@ -279,3 +279,34 @@ fn what_a_null_is_charged() {
     [Some(header); 4]
   );
 }
+
+/// A list keeps each element in its partial shapes, and on the way back.
+#[test]
+fn a_list_in_its_other_shapes() {
+  let list = vec![Some(7_u32), None];
+  assert_eq!(list.clone().into_partial(), list);
+  assert_eq!(list.clone().into_partial_value(), Some(list.clone()));
+  let whole = <Vec<Option<u32>>>::complete_value(list.clone(), &mut Budget::default());
+  assert_eq!(whole, Ok(list));
+}
+
+/// What a list is asked to keep, each of its elements is asked to keep.
+#[test]
+fn a_list_asks_each_element_to_keep() {
+  /// Refuses to be asked twice.
+  struct Asked(bool);
+  impl Keep<()> for Asked {
+    fn keep(&mut self, _: &()) -> Result<(), Edited> {
+      if core::mem::replace(&mut self.0, true) {
+        Err(Edited)
+      } else {
+        Ok(())
+      }
+    }
+  }
+
+  let mut list = vec![Asked(false), Asked(false)];
+  assert_eq!(list.keep(&()), Ok(()));
+  assert!(list.iter().all(|element| element.0));
+  assert_eq!(list.keep(&()), Err(Edited));
+}
