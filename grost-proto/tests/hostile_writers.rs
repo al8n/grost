@@ -82,6 +82,12 @@ impl From<EncodeError> for Failure {
   }
 }
 
+/// Memory that nobody has written, from the heap. An array would not do: the unit tests of the
+/// window have a function of this name, which says why.
+fn unwritten(len: usize) -> Box<[MaybeUninit<u8>]> {
+  Box::new_uninit_slice(len)
+}
+
 fn no_room(requested: usize, available: usize) -> EncodeError {
   EncodeError::NoRoom(NoRoom::new(requested, available))
 }
@@ -115,8 +121,8 @@ macro_rules! writer_tests {
 
       #[test]
       fn an_exact_fit() {
-        let mut unwritten = [MaybeUninit::<u8>::uninit(); 7];
-        assert_eq!($Writer::fill(&mut unwritten[..], hello).unwrap(), HELLO);
+        let mut fresh = unwritten(7);
+        assert_eq!($Writer::fill(&mut fresh[..], hello).unwrap(), HELLO);
         let mut plain = [0xff_u8; 7];
         assert_eq!($Writer::fill(&mut plain[..], hello).unwrap(), HELLO);
         assert_eq!(plain, HELLO);
@@ -218,8 +224,8 @@ macro_rules! writer_tests {
       fn another_writer_in_its_place() {
         for size in [0, 8, 4_000] {
           let mut own = vec![0_u8; size];
-          let mut unwritten = [MaybeUninit::<u8>::uninit(); 16];
-          let replaced = $Writer::fill(&mut unwritten[..], |out| leave(out, &mut own));
+          let mut fresh = unwritten(16);
+          let replaced = $Writer::fill(&mut fresh[..], |out| leave(out, &mut own));
           assert_eq!(replaced, Err(EncodeError::WriterReplaced));
           let mut plain = [7_u8; 16];
           let replaced = $Writer::fill(&mut plain[..], |out| leave(out, &mut own));
@@ -252,8 +258,8 @@ macro_rules! writer_tests {
           out.put(b"!")
         }
 
-        let mut unwritten = [MaybeUninit::<u8>::uninit(); 8];
-        let replaced = $Writer::fill(&mut unwritten[..], second_half);
+        let mut fresh = unwritten(8);
+        let replaced = $Writer::fill(&mut fresh[..], second_half);
         assert_eq!(replaced, Err(EncodeError::WriterReplaced));
         let mut plain = [7_u8; 8];
         let replaced = $Writer::fill(&mut plain[..], second_half);
@@ -279,8 +285,8 @@ macro_rules! writer_tests {
           out.put(b"ab")
         }
 
-        let mut unwritten = [MaybeUninit::<u8>::uninit(); 8];
-        assert_eq!($Writer::fill(&mut unwritten[..], front).unwrap(), b"ab");
+        let mut fresh = unwritten(8);
+        assert_eq!($Writer::fill(&mut fresh[..], front).unwrap(), b"ab");
         let mut plain = [7_u8; 8];
         assert_eq!($Writer::fill(&mut plain[..], front).unwrap(), b"ab");
         assert_eq!(plain, *b"abyz\x07\x07\x07\x07");
@@ -367,21 +373,23 @@ fn varints() {
     (u32::MAX, b"\xff\xff\xff\xff\x0f"),
   ];
 
-  let mut memory = [MaybeUninit::<u8>::uninit(); 16];
   for (n, bytes) in VARINTS {
-    let written = Out::fill(&mut memory[..], |out| out.varint32(n)).unwrap();
+    let mut fresh = unwritten(16);
+    let written = Out::fill(&mut fresh[..], |out| out.varint32(n)).unwrap();
     assert_eq!(written, bytes);
-    let written = Out::fill(&mut memory[..], |out| out.varint64(n.into())).unwrap();
+    let mut fresh = unwritten(16);
+    let written = Out::fill(&mut fresh[..], |out| out.varint64(n.into())).unwrap();
     assert_eq!(written, bytes);
   }
-  let written = Out::fill(&mut memory[..], |out| out.varint64(u64::MAX)).unwrap();
+  let mut fresh = unwritten(16);
+  let written = Out::fill(&mut fresh[..], |out| out.varint64(u64::MAX)).unwrap();
   assert_eq!(written, b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01");
 }
 
 #[test]
 fn a_length_behind_a_varint() {
-  let mut memory = [MaybeUninit::<u8>::uninit(); 16];
-  let written = Out::fill(&mut memory[..], |out| {
+  let mut fresh = unwritten(16);
+  let written = Out::fill(&mut fresh[..], |out| {
     out.varint32(300)?;
     let mark = out.mark();
     out.put(b"ab")?;
@@ -394,12 +402,12 @@ fn a_length_behind_a_varint() {
 /// The memory may be uninitialised, so `Debug` must not look at it.
 #[test]
 fn debug_shows_no_memory() {
-  let mut memory = [MaybeUninit::<u8>::uninit(); 8];
-  let mut window = Window::uninit(&mut memory);
+  let mut fresh = unwritten(8);
+  let mut window = Window::uninit(&mut fresh);
   window.put(b"ab").unwrap();
   assert_eq!(format!("{window:?}"), "Window { written: 2, room: 6 }");
 
-  let mut out = Out::uninit(&mut memory);
+  let mut out = Out::uninit(&mut fresh);
   out.put(b"abc").unwrap();
   assert_eq!(
     format!("{out:?}"),
@@ -541,7 +549,7 @@ fn a_consumer_with_a_slot() {
   }
 
   let mut slot = Slot {
-    memory: Box::new_uninit_slice(32),
+    memory: unwritten(32),
     len: 0,
   };
   slot.fill_with(|free| Out::fill(free, message)).unwrap();

@@ -1,5 +1,9 @@
 use super::*;
 
+// The tests have `std` in every build, also where the crate has none.
+#[cfg(not(feature = "std"))]
+extern crate std;
+
 /// Bytes to write. They have no period, so a wrong turn shows.
 static CONTENT: [u8; LONGEST] = {
   let mut content = [0; LONGEST];
@@ -12,9 +16,17 @@ static CONTENT: [u8; LONGEST] = {
 };
 const LONGEST: usize = 16_384;
 
+/// Memory that nobody has written, from the heap.
+///
+/// An array would not do. `[MaybeUninit::uninit(); N]` compiles to a `memset` of no byte in
+/// particular. The memory sanitizer takes that for a write, and then has nothing to report.
+fn unwritten(len: usize) -> std::boxed::Box<[MaybeUninit<u8>]> {
+  std::boxed::Box::new_uninit_slice(len)
+}
+
 /// Runs `test` over `N` bytes that nobody has written, and over `N` bytes of a caller's.
 fn both<const N: usize>(test: impl Fn(Window<'_>)) {
-  test(Window::uninit(&mut [MaybeUninit::<u8>::uninit(); N]));
+  test(Window::uninit(&mut unwritten(N)));
   test(Window::new(&mut [0xff; N]));
 }
 
@@ -234,10 +246,10 @@ fn against_a_model() {
   let mut random = Random(1);
   for sequence in 0..sequences {
     let room = random.below(ROOM + 1);
-    let mut unwritten = [MaybeUninit::<u8>::uninit(); ROOM];
+    let mut fresh = unwritten(ROOM);
     let mut plain = [0xff; ROOM];
     let mut window = if random.below(2) == 0 {
-      Window::uninit(&mut unwritten[..room])
+      Window::uninit(&mut fresh[..room])
     } else {
       Window::new(&mut plain[..room])
     };
