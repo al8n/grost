@@ -1,0 +1,302 @@
+use crate::{
+  codec::{Encode, PartialEncode},
+  context::{SizeCx, WriteCx},
+  error::EncodeError,
+  flavor::Flavor,
+  marker::Wire,
+  shape::{Encodable, Selectable},
+};
+
+/// What points to a `T` says what `T` says, and is written as `T` is.
+macro_rules! points_to {
+  ($($ty:ty),*) => {$(
+    impl<T: Selectable + ?Sized> Selectable for $ty {
+      type Selector = T::Selector;
+      type Null = T::Null;
+    }
+
+    impl<F: Flavor, T: Encodable<F> + ?Sized> Encodable<F> for $ty {
+      type Value = <T as Encodable<F>>::Value;
+      type Single = <T as Encodable<F>>::Single;
+      type Element = <T as Encodable<F>>::Element;
+    }
+
+    impl<F: Flavor, M: Wire<F>, T: Encode<F, M> + ?Sized> Encode<F, M> for $ty {
+      #[inline]
+      fn present(&self) -> bool {
+        (**self).present()
+      }
+
+      #[inline]
+      fn encoded_len(&self, cx: &mut SizeCx<'_, F>) -> usize {
+        (**self).encoded_len(cx)
+      }
+
+      #[inline]
+      fn encode(
+        &self,
+        out: &mut F::Writer<'_>,
+        cx: &mut WriteCx<'_, F>,
+      ) -> Result<(), EncodeError> {
+        (**self).encode(out, cx)
+      }
+    }
+
+    impl<F: Flavor, M: Wire<F>, T: PartialEncode<F, M> + ?Sized> PartialEncode<F, M> for $ty {
+      #[inline]
+      fn partial_encoded_len(&self, sel: &M::Selector, cx: &mut SizeCx<'_, F>) -> usize {
+        (**self).partial_encoded_len(sel, cx)
+      }
+
+      #[inline]
+      fn partial_encode(
+        &self,
+        sel: &M::Selector,
+        out: &mut F::Writer<'_>,
+        cx: &mut WriteCx<'_, F>,
+      ) -> Result<(), EncodeError> {
+        (**self).partial_encode(sel, out, cx)
+      }
+    }
+  )*};
+}
+points_to!(&T, &mut T);
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod owned {
+  #[cfg(target_has_atomic = "ptr")]
+  use std::sync::Arc;
+  use std::{boxed::Box, rc::Rc};
+
+  use super::*;
+  use crate::{
+    codec::{Decode, PartialDecode},
+    context::DecodeCx,
+    error::{DecodeError, Incomplete},
+    shape::{Edited, IntoOwnedShape, Keep, OwnedShape, Shape, list::vec_lists},
+  };
+
+  points_to!(Box<T>, Rc<T>);
+  #[cfg(target_has_atomic = "ptr")]
+  points_to!(Arc<T>);
+
+  impl<S, R: Keep<S>> Keep<S> for Box<R> {
+    fn keep(&mut self, sel: &S) -> Result<(), Edited> {
+      (**self).keep(sel)
+    }
+  }
+
+  impl<T: OwnedShape> OwnedShape for Box<T> {
+    type Partial = Box<T::Partial>;
+    type PartialValue = Box<T::PartialValue>;
+
+    fn absent() -> Option<Self> {
+      T::absent().map(Box::new)
+    }
+
+    fn into_partial(self) -> Self::Partial {
+      Box::new(T::into_partial(*self))
+    }
+
+    fn into_partial_value(self) -> Option<Self::PartialValue> {
+      T::into_partial_value(*self).map(Box::new)
+    }
+
+    fn complete(partial: Self::Partial) -> Result<Self, Incomplete> {
+      T::complete(*partial).map(Box::new)
+    }
+
+    fn complete_value(partial: Self::PartialValue) -> Result<Self, Incomplete> {
+      T::complete_value(*partial).map(Box::new)
+    }
+  }
+
+  /// `Rc` and `Arc` cannot give away what they point to, so `T` and its partial shapes have to be
+  /// `Clone`.
+  macro_rules! shared_pointer {
+    ($ptr:ident) => {
+      impl<S, R: Keep<S> + Clone> Keep<S> for $ptr<R> {
+        fn keep(&mut self, sel: &S) -> Result<(), Edited> {
+          $ptr::make_mut(self).keep(sel)
+        }
+      }
+
+      impl<T> OwnedShape for $ptr<T>
+      where
+        T: OwnedShape + Clone,
+        T::Partial: Clone,
+        T::PartialValue: Clone,
+      {
+        type Partial = $ptr<T::Partial>;
+        type PartialValue = $ptr<T::PartialValue>;
+
+        fn absent() -> Option<Self> {
+          T::absent().map($ptr::new)
+        }
+
+        fn into_partial(self) -> Self::Partial {
+          $ptr::new(T::into_partial($ptr::unwrap_or_clone(self)))
+        }
+
+        fn into_partial_value(self) -> Option<Self::PartialValue> {
+          T::into_partial_value($ptr::unwrap_or_clone(self)).map($ptr::new)
+        }
+
+        fn complete(partial: Self::Partial) -> Result<Self, Incomplete> {
+          T::complete($ptr::unwrap_or_clone(partial)).map($ptr::new)
+        }
+
+        fn complete_value(partial: Self::PartialValue) -> Result<Self, Incomplete> {
+          T::complete_value($ptr::unwrap_or_clone(partial)).map($ptr::new)
+        }
+      }
+    };
+  }
+  shared_pointer!(Rc);
+  #[cfg(target_has_atomic = "ptr")]
+  shared_pointer!(Arc);
+
+  /// What reads a pointer. A borrowed value stands behind a `Box`, whatever pointer its owned form
+  /// has.
+  macro_rules! pointer {
+    ($ptr:ident [$($bound:tt)*]) => {
+      impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, M> for $ptr<T> {
+        fn null() -> Option<Self> {
+          T::null().map($ptr::new)
+        }
+
+        fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+          cx.charge_pointee::<T>(r)?;
+          T::decode(r, cx).map($ptr::new)
+        }
+      }
+
+      impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de, F, M>
+        for $ptr<T>
+      {
+        fn null() -> Option<Self> {
+          T::null().map($ptr::new)
+        }
+
+        fn partial_decode(
+          r: &mut F::Reader<'de>,
+          sel: &M::Selector,
+          cx: &mut DecodeCx<'_, F>,
+        ) -> Result<Self, DecodeError> {
+          cx.charge_pointee::<T>(r)?;
+          T::partial_decode(r, sel, cx).map($ptr::new)
+        }
+      }
+
+      impl<F: Flavor, T, R: IntoOwnedShape<F, T>> IntoOwnedShape<F, $ptr<T>> for Box<R> {
+        fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<$ptr<T>, DecodeError> {
+          cx.charge_copy(1, size_of::<T>())?;
+          (**self).to_owned_shape(cx).map($ptr::new)
+        }
+      }
+
+      impl<F: Flavor, T: Shape<F>> Shape<F> for $ptr<T>
+      where
+        $($bound)*
+      {
+        type Ref<'a>
+          = Box<T::Ref<'a>>
+        where
+          Self: 'a;
+        type PartialRef<'a>
+          = Box<T::PartialRef<'a>>
+        where
+          Self: 'a;
+        type PartialRefValue<'a>
+          = Box<T::PartialRefValue<'a>>
+        where
+          Self: 'a;
+        vec_lists!();
+
+        fn absent_ref<'a>() -> Option<Self::Ref<'a>>
+        where
+          Self: 'a,
+        {
+          T::absent_ref().map(Box::new)
+        }
+
+        fn absent_partial_ref<'a>() -> Option<Self::PartialRef<'a>>
+        where
+          Self: 'a,
+        {
+          T::absent_partial_ref().map(Box::new)
+        }
+
+        fn decode_ref<'a>(
+          r: &mut F::Reader<'a>,
+          cx: &mut DecodeCx<'_, F>,
+        ) -> Result<Self::Ref<'a>, DecodeError>
+        where
+          Self: 'a,
+        {
+          cx.charge_pointee::<T::Ref<'a>>(r)?;
+          T::decode_ref(r, cx).map(Box::new)
+        }
+
+        fn decode_ref_element<'a>(
+          r: &mut F::Reader<'a>,
+          cx: &mut DecodeCx<'_, F>,
+        ) -> Result<Self::Ref<'a>, DecodeError>
+        where
+          Self: 'a,
+        {
+          cx.charge_pointee::<T::Ref<'a>>(r)?;
+          T::decode_ref_element(r, cx).map(Box::new)
+        }
+
+        fn decode_partial_ref<'a>(
+          r: &mut F::Reader<'a>,
+          sel: &T::Selector,
+          cx: &mut DecodeCx<'_, F>,
+        ) -> Result<Self::PartialRefValue<'a>, DecodeError>
+        where
+          Self: 'a,
+        {
+          cx.charge_pointee::<T::PartialRefValue<'a>>(r)?;
+          T::decode_partial_ref(r, sel, cx).map(Box::new)
+        }
+
+        fn decode_partial_ref_single<'a>(
+          r: &mut F::Reader<'a>,
+          sel: &T::Selector,
+          cx: &mut DecodeCx<'_, F>,
+        ) -> Result<Self::PartialRef<'a>, DecodeError>
+        where
+          Self: 'a,
+        {
+          cx.charge_pointee::<T::PartialRef<'a>>(r)?;
+          T::decode_partial_ref_single(r, sel, cx).map(Box::new)
+        }
+
+        fn decode_partial_ref_element<'a>(
+          r: &mut F::Reader<'a>,
+          sel: &T::Selector,
+          cx: &mut DecodeCx<'_, F>,
+        ) -> Result<Self::PartialRef<'a>, DecodeError>
+        where
+          Self: 'a,
+        {
+          cx.charge_pointee::<T::PartialRef<'a>>(r)?;
+          T::decode_partial_ref_element(r, sel, cx).map(Box::new)
+        }
+      }
+    };
+  }
+  pointer!(Box []);
+  pointer!(Rc [
+    T: Clone,
+    <T as OwnedShape>::Partial: Clone,
+    <T as OwnedShape>::PartialValue: Clone,
+  ]);
+  #[cfg(target_has_atomic = "ptr")]
+  pointer!(Arc [
+    T: Clone,
+    <T as OwnedShape>::Partial: Clone,
+    <T as OwnedShape>::PartialValue: Clone,
+  ]);
+}

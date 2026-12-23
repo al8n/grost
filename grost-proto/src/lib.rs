@@ -30,4 +30,5 @@ pub mod limits;
 pub mod marker;
 pub mod numbers;
 pub mod selector;
+pub mod shape;
 pub mod window;

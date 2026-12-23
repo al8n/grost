@@ -1,0 +1,341 @@
+//! What a Rust type is: how it is written, and which other shapes it has.
+//!
+//! Four traits say it. Two of them name no flavor, and two do. Each pair is cut where a borrow stops:
+//!
+//! | A type | is written: [`Selectable`], [`Encodable`] | is read | has other shapes: [`OwnedShape`], [`Shape`] |
+//! |---|---|---|---|
+//! | that owns its data, and `Cow<'_, str>` | yes | yes | yes |
+//! | with a lifetime parameter | yes | by borrowing from the input | no |
+//! | `&str`; `&[u8]` under the label `bytes` | yes | the same | no |
+//! | any other `&T`; `&mut T`; `str`, `[T]` | yes | no: an input holds bytes, and no `T` to point to | no |
+
+use crate::{
+  codec::{Decode, PartialDecode, PartialEncode, ReadList},
+  context::DecodeCx,
+  error::{DecodeError, Incomplete},
+  flavor::Flavor,
+  marker::{ListMarker, NullMarker, Wire},
+  selector::Selector,
+};
+
+pub(crate) mod leaf;
+pub(crate) mod list;
+mod option;
+mod pointer;
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod tests;
+
+/// A type that has a null. It has no values.
+#[derive(Debug, Clone, Copy)]
+pub enum Maybe {}
+
+/// A type that has no null. It has no values.
+#[derive(Debug, Clone, Copy)]
+pub enum Never {}
+
+/// What every type says of itself, a borrow too.
+pub trait Selectable {
+  /// What can be wanted of a value.
+  type Selector: Selector;
+  /// [`Maybe`] for `Option<T>`, and for a pointer or a reference to one. [`Never`] for every other
+  /// type.
+  type Null;
+}
+
+/// A type that owns what it holds: its partial form, and the way there and back. The same under every
+/// flavor.
+///
+/// A borrow has none of it, because nothing can be turned back into a borrow. So a function asks for
+/// as little as it needs:
+///
+/// - One that only writes asks for `T: Encodable<F> + ?Sized`, and takes every type, `str` and `&T`
+///   too.
+/// - One that reads by borrowing adds `Decode<'de, F, <T as Encodable<F>>::Single>`.
+/// - One that needs another shape asks for `T: Shape<F>`. The other shapes come from the type with
+///   owned fields, and a borrowed one that reads without a copy is among them: [`Shape::Ref`].
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` has no partial form",
+  note = "a reference, or a type with a lifetime parameter, has one form, its own. It is written, whole or in part, and read where the input can lend what it holds",
+  note = "derive the type with owned fields, and it has a partial form, a borrowed one that reads without a copy, and a lazy one"
+)]
+pub trait OwnedShape: Selectable + Sized {
+  /// The partial shape as an element: `Option<T::Partial>` for `Option<T>`, so a list keeps its nulls.
+  type Partial: Keep<Self::Selector>;
+  /// The partial shape at a field, never an `Option`: a field is `Option<T::PartialValue>`.
+  type PartialValue: Keep<Self::Selector>;
+
+  /// What a missing field becomes: `Some(None)` for `Option<T>`, and `None`, an error, for the rest.
+  fn absent() -> Option<Self>;
+
+  /// The value as an element of a partial list.
+  fn into_partial(self) -> Self::Partial;
+
+  /// The value at a field of a partial message. `None` for a null.
+  fn into_partial_value(self) -> Option<Self::PartialValue>;
+
+  /// The way back from [`into_partial`](Self::into_partial).
+  ///
+  /// # Errors
+  ///
+  /// [`Incomplete`] when a field is missing that may not be null.
+  fn complete(partial: Self::Partial) -> Result<Self, Incomplete>;
+
+  /// The way back from [`into_partial_value`](Self::into_partial_value).
+  ///
+  /// # Errors
+  ///
+  /// [`Incomplete`] when a field is missing that may not be null.
+  fn complete_value(partial: Self::PartialValue) -> Result<Self, Incomplete>;
+}
+
+/// Lets go of what a selector does not want.
+pub trait Keep<S> {
+  /// Keeps what `sel` wants. Whether a field is wanted at all is for whoever holds it.
+  ///
+  /// # Errors
+  ///
+  /// [`Edited`] for a borrowed message that was changed after it was decoded. A list may have let go
+  /// of something in the elements before it.
+  fn keep(&mut self, sel: &S) -> Result<(), Edited>;
+}
+
+/// A borrowed message was changed after it was decoded, so nothing can be let go of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("a borrowed message was changed after it was decoded")]
+pub struct Edited;
+
+/// How a flavor writes a type that stands without a label. A function that only writes asks for this.
+///
+/// One schema type can stand in three places, so there are three markers. For `u32` under groto they
+/// are a varint, a varint, and four bytes. For `Option<u32>` they are a varint, and then
+/// [`NullMarker`] of each of the other two.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` has no encoding of its own under `{F}`",
+  note = "a type of another crate is written through a label at its field, such as `as = ..`, or through a newtype"
+)]
+pub trait Encodable<F: Flavor>:
+  Selectable
+  + PartialEncode<F, <Self as Encodable<F>>::Element>
+  + PartialEncode<F, <Self as Encodable<F>>::Single>
+{
+  /// The schema type without its null.
+  type Value: Wire<F, Selector = <Self as Selectable>::Selector>;
+  /// Behind an identifier of its own.
+  type Single: Wire<F, Selector = <Self as Selectable>::Selector>;
+  /// Inside a packed container.
+  type Element: Wire<F, Selector = <Self as Selectable>::Selector>;
+}
+
+/// The shapes that borrow from an input, of a type that owns what it holds.
+///
+/// Every bound that generic code needs for reading is written here, once. A later version may add a
+/// function to it, and each such function has a body.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` has no borrowed and no lazy form under `{F}`",
+  note = "a reference, or a type with a lifetime parameter, has one form, its own. It is written, whole or in part, and read where the input can lend what it holds",
+  note = "derive the type with owned fields, and it has a partial form, a borrowed one that reads without a copy, and a lazy one"
+)]
+// The bounds on `Partial` and `PartialValue` stand in the supertrait, because there they are implied
+// wherever `Shape<F>` is used, and in a `where` clause they are not. Above the brace a marker is
+// written `<Self as Encodable<F>>::Element`: `Self::Element` is a cycle to rustc.
+pub trait Shape<F: Flavor>:
+  OwnedShape<
+    Partial: PartialCodec<F, <Self as Encodable<F>>::Element>
+               + PartialCodec<F, <Self as Encodable<F>>::Single>,
+    PartialValue: PartialCodec<F, <Self as Encodable<F>>::Value>,
+  > + Encodable<F>
+  + DecodeOwned<F, <Self as Encodable<F>>::Element>
+  + DecodeOwned<F, <Self as Encodable<F>>::Single>
+{
+  /// The whole value, borrowed.
+  type Ref<'a>: Borrowed<F, Self::Element, Self> + Borrowed<F, Self::Single, Self>
+  where
+    Self: 'a;
+  /// A part of the value, borrowed, as an element.
+  type PartialRef<'a>: Borrowed<F, Self::Element, <Self as OwnedShape>::Partial>
+    + Borrowed<F, Self::Single, <Self as OwnedShape>::Partial>
+    + Keep<<Self as Selectable>::Selector>
+  where
+    Self: 'a;
+  /// A part of the value, borrowed, at a field: never an `Option`.
+  type PartialRefValue<'a>: Borrowed<F, Self::Value, <Self as OwnedShape>::PartialValue>
+    + Keep<<Self as Selectable>::Selector>
+  where
+    Self: 'a;
+
+  /// How a list of `Self` borrows: a `Vec` of borrows, or a view.
+  type ListRef<'a>: BorrowedList<'a, F, Self::Element, Self, Self::Ref<'a>>
+  where
+    Self: 'a;
+  /// The same for a list whose elements may be null.
+  type NullListRef<'a>: BorrowedList<'a, F, NullMarker<Self::Element>, Option<Self>, Option<Self::Ref<'a>>>
+  where
+    Self: 'a;
+  /// How a list of `Self` borrows of which a part is wanted.
+  type PartialListRef<'a>: BorrowedList<'a, F, Self::Element, <Self as OwnedShape>::Partial, Self::PartialRef<'a>>
+    + Keep<<Self as Selectable>::Selector>
+  where
+    Self: 'a;
+  /// The same for a list whose elements may be null.
+  type NullPartialListRef<'a>: BorrowedList<
+      'a,
+      F,
+      NullMarker<Self::Element>,
+      Option<<Self as OwnedShape>::Partial>,
+      Option<Self::PartialRef<'a>>,
+    > + Keep<<Self as Selectable>::Selector>
+  where
+    Self: 'a;
+
+  /// For a missing field and for a null element. `None`: the type has no null.
+  fn absent_ref<'a>() -> Option<Self::Ref<'a>>
+  where
+    Self: 'a;
+
+  /// As [`absent_ref`](Self::absent_ref), for a part of the value.
+  fn absent_partial_ref<'a>() -> Option<Self::PartialRef<'a>>
+  where
+    Self: 'a;
+
+  /// Reads one value of [`Single`](Encodable::Single).
+  ///
+  /// # Errors
+  ///
+  /// As for [`Decode::decode`].
+  fn decode_ref<'a>(
+    r: &mut F::Reader<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a;
+
+  /// Reads one value of [`Element`](Encodable::Element).
+  ///
+  /// # Errors
+  ///
+  /// As for [`Decode::decode`].
+  fn decode_ref_element<'a>(
+    r: &mut F::Reader<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a;
+
+  /// Reads a part of one value of [`Value`](Encodable::Value), for a field.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Decode::decode`].
+  fn decode_partial_ref<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &<Self as Selectable>::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRefValue<'a>, DecodeError>
+  where
+    Self: 'a;
+
+  /// Reads a part of one value of [`Single`](Encodable::Single).
+  ///
+  /// # Errors
+  ///
+  /// As for [`Decode::decode`].
+  fn decode_partial_ref_single<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &<Self as Selectable>::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRef<'a>, DecodeError>
+  where
+    Self: 'a;
+
+  /// Reads a part of one value of [`Element`](Encodable::Element).
+  ///
+  /// # Errors
+  ///
+  /// As for [`Decode::decode`].
+  fn decode_partial_ref_element<'a>(
+    r: &mut F::Reader<'a>,
+    sel: &<Self as Selectable>::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRef<'a>, DecodeError>
+  where
+    Self: 'a;
+}
+
+/// From a borrowed value to an owned one. It names its target, because `&str` becomes a `String` or
+/// another text.
+pub trait IntoOwnedShape<F: Flavor, T> {
+  /// Copies what is borrowed.
+  ///
+  /// # Errors
+  ///
+  /// [`MemoryLimit`](crate::error::DecodeErrorKind::MemoryLimit) when the copy needs more memory than
+  /// is left. No input is read here, so the error has the offset 0.
+  fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<T, DecodeError>;
+}
+
+/// A borrowed list whose elements become `T`. Every owned list builds itself from it.
+#[allow(
+  clippy::len_without_is_empty,
+  reason = "`len` is for whoever makes room, and nobody asks whether the list is empty"
+)]
+pub trait IntoOwnedList<F: Flavor, T> {
+  /// How many elements there are.
+  fn len(&self) -> usize;
+
+  /// Gives each element to `push`, converted.
+  ///
+  /// # Errors
+  ///
+  /// Those of the conversions, and of `push`.
+  fn each_owned(
+    &self,
+    cx: &mut DecodeCx<'_, F>,
+    push: impl FnMut(T) -> Result<(), DecodeError>,
+  ) -> Result<(), DecodeError>;
+}
+
+/// Reads from an input of any lifetime, and so keeps nothing of it.
+///
+/// It only names a set of bounds, and every type that meets them has it.
+pub trait DecodeOwned<F: Flavor, M: Wire<F>>: for<'de> Decode<'de, F, M> {}
+
+impl<F: Flavor, M: Wire<F>, T: for<'de> Decode<'de, F, M>> DecodeOwned<F, M> for T {}
+
+/// The codec of a partial shape that owns what it holds.
+///
+/// It only names a set of bounds, and every type that meets them has it.
+pub trait PartialCodec<F: Flavor, M: Wire<F>>:
+  PartialEncode<F, M> + for<'de> PartialDecode<'de, F, M>
+{
+}
+
+impl<F: Flavor, M: Wire<F>, T: PartialEncode<F, M> + for<'de> PartialDecode<'de, F, M>>
+  PartialCodec<F, M> for T
+{
+}
+
+/// What a borrowed value can do. `T` is what it becomes when it is copied.
+///
+/// It only names a set of bounds, and every type that meets them has it.
+pub trait Borrowed<F: Flavor, M: Wire<F>, T>: PartialEncode<F, M> + IntoOwnedShape<F, T> {}
+
+impl<F: Flavor, M: Wire<F>, T, R: PartialEncode<F, M> + IntoOwnedShape<F, T>> Borrowed<F, M, T>
+  for R
+{
+}
+
+/// What a borrowed list can do. Its elements are `R`, and become `T` when they are copied.
+///
+/// It only names a set of bounds, and every type that meets them has it.
+pub trait BorrowedList<'a, F: Flavor, M: Wire<F>, T, R>:
+  PartialEncode<F, ListMarker<M>> + IntoOwnedList<F, T> + ReadList<'a, F, M, R>
+{
+}
+
+impl<'a, F, M, T, R, L> BorrowedList<'a, F, M, T, R> for L
+where
+  F: Flavor,
+  M: Wire<F>,
+  L: PartialEncode<F, ListMarker<M>> + IntoOwnedList<F, T> + ReadList<'a, F, M, R>,
+{
+}
