@@ -110,6 +110,24 @@ jobs:
           tool: cargo-hack
       - name: cargo hack test --workspace --feature-powerset
         run: cargo hack test --workspace --feature-powerset --keep-going
+      # An example that must not compile is compared by the code of its error. These are the words that
+      # somebody reads who asks a borrow for more than it has.
+      - name: What the compiler says about a borrow
+        if: matrix.toolchain == 'stable'
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          cargo test -p grost-proto --doc refusals -- --show-output | sed 's/\x1b\[[0-9;]*m//g' | tee "$RUNNER_TEMP/said"
+          while read -r words; do
+            grep -qF -- "$words" "$RUNNER_TEMP/said" || { echo "::error::the compiler does not say: $words"; exit 1; }
+          done <<'END'
+          has no partial form
+          has no borrowed and no lazy form under
+          cannot be read as
+          derive the type with owned fields, and it has a partial form
+          every other reference points to a value that no input holds
+          does not live long enough
+          END
       # The profile that users ship. A suite that runs in debug alone cannot see where the two differ.
       - name: cargo test --workspace --release --all-features
         run: cargo test --workspace --release --all-features
@@ -195,10 +213,10 @@ jobs:
       - name: cargo test -p grost-proto
         run: cargo test -p grost-proto --target i686-unknown-linux-gnu
 
-  # The reader against the reference decoder, a script. Seed 1 is the same for everybody. The number
-  # of the run brings new bodies each time, so when that step alone is red, the branch need not be the
-  # cause: open an issue with the seed and the line that it prints, and add the line to the tables of
-  # the unit tests.
+  # The reader and the codecs against the reference decoders, which are scripts. Seed 1 is the same for
+  # everybody. The number of the run brings new bodies and values each time, so when such a step alone
+  # is red, the branch need not be the cause: open an issue with the seed and the line that it prints,
+  # and add the line to the tables of the unit tests.
   reference:
     name: reference
     runs-on: ubuntu-latest
@@ -218,6 +236,8 @@ jobs:
         run: rustup update stable --no-self-update && rustup default stable
       - name: The reference checks itself
         run: python3 -I grost-proto/tests/reference/wire_examples.py
+      - name: The reference for the values checks itself
+        run: python3 -I grost-proto/tests/reference/values.py
       - name: Compare, with seed 1
         env:
           GROST_SEED: 1
@@ -226,9 +246,23 @@ jobs:
         env:
           GROST_SEED: ${{ github.run_number }}
         run: cargo test -p grost-proto --test reference -- --ignored
+      - name: Compare the values, with seed 1
+        env:
+          GROST_SEED: 1
+        run: cargo test -p grost-proto --test values -- --ignored
+      - name: Compare the values, with the number of this run
+        env:
+          GROST_SEED: ${{ github.run_number }}
+        run: cargo test -p grost-proto --test values -- --ignored
 
   fuzz:
-    name: fuzz (skip)
+    name: fuzz (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - skip
+          - value
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -243,9 +277,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             fuzz/target
-          key: ${{ runner.os }}-fuzz-${{ hashFiles('**/Cargo.toml') }}
+          key: ${{ runner.os }}-fuzz-${{ matrix.target }}-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-fuzz-
+            ${{ runner.os }}-fuzz-${{ matrix.target }}-
       - name: Install Rust
         run: rustup toolchain install nightly --profile minimal --no-self-update && rustup default nightly
       - name: Install cargo-fuzz
@@ -254,15 +288,17 @@ jobs:
           tool: cargo-fuzz
       # The target is named because the released cargo-fuzz takes musl for its default, and
       # AddressSanitizer does not work there. libFuzzer writes what it finds to the first directory.
-      - name: cargo fuzz run skip, for two minutes
+      - name: cargo fuzz run ${{ matrix.target }}, for two minutes
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          mkdir -p fuzz/corpus/skip
-          cargo fuzz run --target x86_64-unknown-linux-gnu skip fuzz/corpus/skip fuzz/seeds/skip -- -max_total_time=120 -max_len=4096
+          mkdir -p "fuzz/corpus/$TARGET"
+          cargo fuzz run --target x86_64-unknown-linux-gnu "$TARGET" "fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET" -- -max_total_time=120 -max_len=4096
       - name: Keep the input that failed
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: fuzz-artifacts
+          name: fuzz-artifacts-${{ matrix.target }}
           path: fuzz/artifacts/
           if-no-files-found: ignore
 

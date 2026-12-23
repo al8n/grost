@@ -3,10 +3,7 @@
 
 #![no_main]
 
-use std::{
-  alloc::{GlobalAlloc, Layout, System},
-  sync::atomic::{AtomicUsize, Ordering::Relaxed},
-};
+mod counting;
 
 use grost_proto::{
   error::DecodeError,
@@ -14,46 +11,11 @@ use grost_proto::{
 };
 use libfuzzer_sys::fuzz_target;
 
-/// Counts what is allocated. The counter is an atomic, because a thread-local can itself allocate
-/// when it is first touched.
-struct Counting;
-
-static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-// SAFETY: every call goes to `System` as it came, and counting touches no memory but the counter.
-unsafe impl GlobalAlloc for Counting {
-  unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-    ALLOCATED.fetch_add(1, Relaxed);
-    // SAFETY: the caller keeps the contract of `alloc`, which is the same.
-    unsafe { System.alloc(layout) }
-  }
-
-  unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-    ALLOCATED.fetch_add(1, Relaxed);
-    // SAFETY: the caller keeps the contract of `alloc_zeroed`, which is the same.
-    unsafe { System.alloc_zeroed(layout) }
-  }
-
-  unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-    ALLOCATED.fetch_add(1, Relaxed);
-    // SAFETY: the caller keeps the contract of `realloc`, and `block` came from `System`.
-    unsafe { System.realloc(block, layout, size) }
-  }
-
-  unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
-    // SAFETY: the caller keeps the contract of `dealloc`, and `block` came from `System`.
-    unsafe { System.dealloc(block, layout) }
-  }
-}
-
 fuzz_target!(|data: &[u8]| {
-  let before = ALLOCATED.load(Relaxed);
+  let before = counting::calls();
   walk(data);
   numbers(data);
-  assert_eq!(ALLOCATED.load(Relaxed), before);
+  assert_eq!(counting::calls(), before);
 });
 
 fn walk(data: &[u8]) {
