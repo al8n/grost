@@ -349,6 +349,8 @@ macro_rules! shape {
     }
 
     impl Shape<Json> for $ty {
+      const LEAF: bool = true;
+
       type Ref<$l>
         = $borrowed
       where

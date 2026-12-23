@@ -9,7 +9,7 @@ use crate::{
   marker::{KeyMarker, MapMarker, Wire},
   shape::{
     Encodable, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
-    list::{one_form, vec_lists},
+    list::{add, one_form, vec_lists},
     tree,
   },
 };
@@ -233,6 +233,12 @@ where
     F::read_map::<KM, VM, _>(r, &mut sink, cx)?;
     Ok(map)
   }
+
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+    let at = F::offset(r);
+    let more = <Self as Decode<'de, F, MapMarker<KM, VM>>>::decode(r, cx)?;
+    unite(self, more, at, cx)
+  }
 }
 
 impl<'de, F, KM, VM, K, V> PartialDecode<'de, F, MapMarker<KM, VM>> for BTreeMap<K, V>
@@ -254,6 +260,17 @@ where
     F::read_map::<KM, VM, _>(r, &mut Pairs::new(K::decode, V::null, value, put), cx)?;
     Ok(map)
   }
+
+  fn merge(
+    self,
+    r: &mut F::Reader<'de>,
+    sel: &VM::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
+    let at = F::offset(r);
+    let more = <Self as PartialDecode<'de, F, MapMarker<KM, VM>>>::partial_decode(r, sel, cx)?;
+    unite(self, more, at, cx)
+  }
 }
 
 impl<'de, F, KM, VM, K, V> Decode<'de, F, MapMarker<KM, VM>> for Vec<(K, V)>
@@ -269,6 +286,12 @@ where
     let mut sink = Pairs::new(K::decode, V::null, V::decode, &mut entries);
     F::read_map::<KM, VM, _>(r, &mut sink, cx)?;
     Ok(entries)
+  }
+
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+    let at = F::offset(r);
+    let more = <Self as Decode<'de, F, MapMarker<KM, VM>>>::decode(r, cx)?;
+    add(self, more, at, cx.budget())
   }
 }
 
@@ -291,6 +314,38 @@ where
     F::read_map::<KM, VM, _>(r, &mut sink, cx)?;
     Ok(entries)
   }
+
+  fn merge(
+    self,
+    r: &mut F::Reader<'de>,
+    sel: &VM::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
+    let at = F::offset(r);
+    let more = <Self as PartialDecode<'de, F, MapMarker<KM, VM>>>::partial_decode(r, sel, cx)?;
+    add(self, more, at, cx.budget())
+  }
+}
+
+/// Puts the entries of `more` into `map`. Each error stands at `at`.
+fn unite<F: Flavor, K: Ord, V>(
+  mut map: BTreeMap<K, V>,
+  more: BTreeMap<K, V>,
+  at: usize,
+  cx: &mut DecodeCx<'_, F>,
+) -> Result<BTreeMap<K, V>, DecodeError> {
+  // The nodes of each are paid for, and the two together can need more.
+  let (a, b) = (map.len(), more.len());
+  let extra = tree::memory::<K, V>(a + b)
+    .saturating_sub(tree::memory::<K, V>(a))
+    .saturating_sub(tree::memory::<K, V>(b));
+  cx.budget().charge_elements(1, extra, at)?;
+  // One by one, and not by `append`, which walks all of `map` each time.
+  let mut put = Unique::new(&mut map, cx);
+  more
+    .into_iter()
+    .try_for_each(|entry| put.put_whole(entry, at))?;
+  Ok(map)
 }
 
 impl<'a, F: Flavor, K: Ord, V> Grow<'a, F, (K, V)> for BTreeMap<K, V> {
@@ -307,24 +362,13 @@ impl<'a, F: Flavor, K: Ord, V> Grow<'a, F, (K, V)> for BTreeMap<K, V> {
   }
 
   fn join(
-    mut self,
+    self,
     more: Self,
     at: usize,
     _: F::Record<'a>,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError> {
-    // The nodes of each are paid for, and the two together can need more.
-    let (a, b) = (self.len(), more.len());
-    let extra = tree::memory::<K, V>(a + b)
-      .saturating_sub(tree::memory::<K, V>(a))
-      .saturating_sub(tree::memory::<K, V>(b));
-    cx.budget().charge_elements(1, extra, at)?;
-    // One by one, and not by `append`, which walks all of `self` each time.
-    let mut put = Unique::new(&mut self, cx);
-    more
-      .into_iter()
-      .try_for_each(|entry| put.put_whole(entry, at))?;
-    Ok(self)
+    unite(self, more, at, cx)
   }
 }
 

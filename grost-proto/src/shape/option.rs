@@ -114,6 +114,14 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, NullMarker
   fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
     T::decode(r, cx).map(Some)
   }
+
+  #[inline]
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+    match self {
+      Some(value) => T::merge(value, r, cx).map(Some),
+      None => T::decode(r, cx).map(Some),
+    }
+  }
 }
 
 impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de, F, NullMarker<M>>
@@ -131,6 +139,19 @@ impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError> {
     T::partial_decode(r, sel, cx).map(Some)
+  }
+
+  #[inline]
+  fn merge(
+    self,
+    r: &mut F::Reader<'de>,
+    sel: &M::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
+    match self {
+      Some(value) => T::merge(value, r, sel, cx).map(Some),
+      None => T::partial_decode(r, sel, cx).map(Some),
+    }
   }
 }
 
@@ -151,6 +172,8 @@ mod shapes {
   use crate::shape::Shape;
 
   impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
+    const LEAF: bool = T::LEAF;
+
     type Ref<'a>
       = Option<T::Ref<'a>>
     where

@@ -132,6 +132,8 @@ mod owned {
       }
 
       impl Shape<Groto> for $ty {
+        const LEAF: bool = true;
+
         type Ref<'a>
           = &'a str
         where

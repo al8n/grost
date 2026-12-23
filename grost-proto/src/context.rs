@@ -37,7 +37,8 @@ pub enum DuplicateFieldPolicy {
   /// In two things it asks for more than protobuf. The first record of a message has to be complete by
   /// itself. And a borrowed message refuses a second record, as
   /// [`DuplicateField`](crate::error::DecodeErrorKind::DuplicateField): it keeps one body, to be sent
-  /// on from, and two bodies make none.
+  /// on from, and two bodies make none. In a borrowed message a container that fills a type parameter
+  /// refuses one too.
   ProtobufMerge,
 }
 

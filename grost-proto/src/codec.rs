@@ -84,6 +84,25 @@ pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
   /// One for each rule of the encoding that the input breaks, at the item that breaks it, and one for
   /// each limit that it exceeds.
   fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError>;
+
+  /// One more record of the same field, under [`ProtobufMerge`], where records add up.
+  ///
+  /// A leaf takes the place of the old one, and that is what this does for a type that does not say
+  /// otherwise. A container adds the new elements, a message reads the record into itself, and an
+  /// `Option` and a pointer hand it inward.
+  ///
+  /// # Errors
+  ///
+  /// As for [`decode`](Self::decode). What two containers have in common is refused as
+  /// [`DuplicateKey`](DecodeErrorKind::DuplicateKey) or
+  /// [`DuplicateElement`](DecodeErrorKind::DuplicateElement) where the value of the record begins, and
+  /// so is a [`MemoryLimit`](DecodeErrorKind::MemoryLimit) for the two together.
+  ///
+  /// [`ProtobufMerge`]: crate::context::DuplicateFieldPolicy::ProtobufMerge
+  #[inline]
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+    Self::decode(r, cx)
+  }
 }
 
 /// Reads what a selector wants of a value.
@@ -113,6 +132,30 @@ pub trait PartialDecode<'de, F: Flavor, M: Wire<F>>: Sized {
     sel: &M::Selector,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError>;
+
+  /// One more record of the same field, under [`ProtobufMerge`], where records add up.
+  ///
+  /// A leaf takes the place of the old one, and that is what this does for a type that does not say
+  /// otherwise. A container adds the new elements, a message reads the record into itself, and an
+  /// `Option` and a pointer hand it inward.
+  ///
+  /// # Errors
+  ///
+  /// As for [`partial_decode`](Self::partial_decode). What two containers have in common is refused as
+  /// [`DuplicateKey`](DecodeErrorKind::DuplicateKey) or
+  /// [`DuplicateElement`](DecodeErrorKind::DuplicateElement) where the value of the record begins, and
+  /// so is a [`MemoryLimit`](DecodeErrorKind::MemoryLimit) for the two together.
+  ///
+  /// [`ProtobufMerge`]: crate::context::DuplicateFieldPolicy::ProtobufMerge
+  #[inline]
+  fn merge(
+    self,
+    r: &mut F::Reader<'de>,
+    sel: &M::Selector,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
+    Self::partial_decode(r, sel, cx)
+  }
 }
 
 /// How one element of a container is written: [whole](Whole), or [through a selector](Select).

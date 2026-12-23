@@ -178,9 +178,14 @@ mod owned {
 
   /// What reads a pointer. A borrowed value stands behind a `Box`, whatever pointer its owned form
   /// has.
+  ///
+  /// `$pointee` takes the value out of the pointer `$this`, so that a second record can be read into
+  /// it. `Rc` and `Arc` need the `$clone` for that, though what was just read is never shared.
   macro_rules! pointer {
-    ($ptr:ident [$($bound:tt)*]) => {
-      impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, M> for $ptr<T> {
+    ($ptr:ident [$($clone:tt)*] |$this:ident| $pointee:expr, [$($bound:tt)*]) => {
+      impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M> $($clone)*> Decode<'de, F, M>
+        for $ptr<T>
+      {
         fn null(at: usize, cx: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
           let Some(null) = T::null(at, cx)? else {
             return Ok(None);
@@ -193,10 +198,19 @@ mod owned {
           cx.charge_pointee::<T>(F::offset(r))?;
           T::decode(r, cx).map($ptr::new)
         }
+
+        fn merge(
+          self,
+          r: &mut F::Reader<'de>,
+          cx: &mut DecodeCx<'_, F>,
+        ) -> Result<Self, DecodeError> {
+          let $this = self;
+          T::merge($pointee, r, cx).map($ptr::new)
+        }
       }
 
-      impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de, F, M>
-        for $ptr<T>
+      impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M> $($clone)*>
+        PartialDecode<'de, F, M> for $ptr<T>
       {
         fn null(at: usize, cx: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
           let Some(null) = T::null(at, cx)? else {
@@ -214,6 +228,16 @@ mod owned {
           cx.charge_pointee::<T>(F::offset(r))?;
           T::partial_decode(r, sel, cx).map($ptr::new)
         }
+
+        fn merge(
+          self,
+          r: &mut F::Reader<'de>,
+          sel: &M::Selector,
+          cx: &mut DecodeCx<'_, F>,
+        ) -> Result<Self, DecodeError> {
+          let $this = self;
+          T::merge($pointee, r, sel, cx).map($ptr::new)
+        }
       }
 
       impl<F: Flavor, T, R: IntoOwnedShape<F, T>> IntoOwnedShape<F, $ptr<T>> for Box<R> {
@@ -227,6 +251,8 @@ mod owned {
       where
         $($bound)*
       {
+        const LEAF: bool = T::LEAF;
+
         type Ref<'a>
           = Box<T::Ref<'a>>
         where
@@ -329,14 +355,14 @@ mod owned {
       }
     };
   }
-  pointer!(Box []);
-  pointer!(Rc [
+  pointer!(Box [] |this| *this, []);
+  pointer!(Rc [+ Clone] |this| Rc::unwrap_or_clone(this), [
     T: Clone,
     <T as OwnedShape>::Partial: Clone,
     <T as OwnedShape>::PartialValue: Clone,
   ]);
   #[cfg(target_has_atomic = "ptr")]
-  pointer!(Arc [
+  pointer!(Arc [+ Clone] |this| Arc::unwrap_or_clone(this), [
     T: Clone,
     <T as OwnedShape>::Partial: Clone,
     <T as OwnedShape>::PartialValue: Clone,

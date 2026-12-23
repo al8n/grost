@@ -144,6 +144,8 @@ macro_rules! __number_shape {
     }
 
     impl $crate::shape::Shape<$f> for $ty {
+      const LEAF: ::core::primitive::bool = true;
+
       type Ref<'a> = $ty;
       type PartialRef<'a> = $ty;
       type PartialRefValue<'a> = $ty;

@@ -63,7 +63,7 @@ macro_rules! list {
 list!([T]);
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub(crate) use owned::{one_form, vec_lists};
+pub(crate) use owned::{add, one_form, vec_lists};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod owned {
@@ -162,6 +162,18 @@ mod owned {
     }
   }
 
+  /// Adds what `more` holds, which is paid for. Room beside that is taken from the `budget` first.
+  pub(crate) fn add<T>(
+    mut list: Vec<T>,
+    mut more: Vec<T>,
+    at: usize,
+    budget: &mut Budget,
+  ) -> Result<Vec<T>, DecodeError> {
+    budget.make_room(&mut list, more.len(), more.capacity(), at)?;
+    list.append(&mut more);
+    Ok(list)
+  }
+
   /// A borrowed set and a borrowed map are lists too, and keep what comes twice.
   impl<'a, F: Flavor, R> Grow<'a, F, R> for Vec<R> {
     #[inline]
@@ -179,17 +191,13 @@ mod owned {
     }
 
     fn join(
-      mut self,
-      mut more: Self,
+      self,
+      more: Self,
       at: usize,
       _: F::Record<'a>,
       cx: &mut DecodeCx<'_, F>,
     ) -> Result<Self, DecodeError> {
-      // What `more` holds is paid for.
-      cx.budget()
-        .make_room(&mut self, more.len(), more.capacity(), at)?;
-      self.append(&mut more);
-      Ok(self)
+      add(self, more, at, cx.budget())
     }
   }
 
@@ -240,6 +248,12 @@ mod owned {
     fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
       <Self as ReadList<'de, F, M, T>>::read(r, T::null, T::decode, cx)
     }
+
+    fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+      let at = F::offset(r);
+      let more = <Self as Decode<'de, F, ListMarker<M>>>::decode(r, cx)?;
+      add(self, more, at, cx.budget())
+    }
   }
 
   impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de, F, ListMarker<M>>
@@ -251,6 +265,17 @@ mod owned {
       cx: &mut DecodeCx<'_, F>,
     ) -> Result<Self, DecodeError> {
       <Self as ReadList<'de, F, M, T>>::read(r, T::null, |r, cx| T::partial_decode(r, sel, cx), cx)
+    }
+
+    fn merge(
+      self,
+      r: &mut F::Reader<'de>,
+      sel: &M::Selector,
+      cx: &mut DecodeCx<'_, F>,
+    ) -> Result<Self, DecodeError> {
+      let at = F::offset(r);
+      let more = <Self as PartialDecode<'de, F, ListMarker<M>>>::partial_decode(r, sel, cx)?;
+      add(self, more, at, cx.budget())
     }
   }
 

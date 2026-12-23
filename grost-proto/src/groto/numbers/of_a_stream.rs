@@ -198,3 +198,35 @@ fn what_is_charged() {
     assert_eq!(refused, Some((DecodeErrorKind::MemoryLimit, 4_005)));
   }
 }
+
+/// A second body of a message goes on with the list that the first one gave.
+#[test]
+fn a_list_that_goes_on() {
+  let common = policy(DuplicateFieldPolicy::ProtobufMerge);
+  let context = Context::default().with_common(common);
+  for body in [&[0x18, 1][..], &[0x1b, 0x05, 0x01, 1, 0, 0, 0]] {
+    let first = read::<Varints, Fixed, u32>(body, common).unwrap();
+    let mut list = Fill::resume(Some(first));
+    let mut r = Reader::new(&[0x18, 2]);
+    let before = r.clone();
+    let key = r.key().unwrap().unwrap();
+    let grown = list.record(
+      list_form::<Varints>(key).unwrap(),
+      &StreamIds::list::<Varints>(3),
+      &before,
+      &mut r,
+      &mut DecodeCx::new(&context),
+      <Numbers<'_, u32> as Decode<'_, Groto, ListMarker<Fixed>>>::decode,
+      <u32 as Decode<'_, Groto, Varints>>::decode,
+      <u32 as Decode<'_, Groto, Varints>>::null,
+    );
+    if HEAP {
+      assert_eq!(grown, Ok(()));
+      assert!(list.finish().unwrap().iter().eq([1, 2]));
+    } else {
+      let refused = DecodeError::new(DecodeErrorKind::MixedDelivery, 0);
+      assert_eq!(grown, Err(refused));
+    }
+  }
+  assert!(Fill::<Numbers<'_, u32>>::resume(None).finish().is_none());
+}

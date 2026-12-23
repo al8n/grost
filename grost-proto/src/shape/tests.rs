@@ -1,7 +1,15 @@
 use core::fmt::Debug;
 #[cfg(target_has_atomic = "ptr")]
 use std::sync::Arc;
-use std::{borrow::Cow, boxed::Box, rc::Rc, string::String, vec, vec::Vec};
+use std::{
+  borrow::Cow,
+  boxed::Box,
+  collections::{BTreeMap, BTreeSet},
+  rc::Rc,
+  string::String,
+  vec,
+  vec::Vec,
+};
 
 use super::*;
 use crate::{
@@ -278,4 +286,110 @@ fn what_a_null_is_charged() {
     refusals::<List>(&input, 1_000 * pointer - 1),
     [Some(header); 4]
   );
+}
+
+/// `second` read into `first`, whole and in part.
+fn merged<T>(first: T, second: &T, memory: usize) -> Result<T, (DecodeErrorKind, usize)>
+where
+  T: Shape<Groto> + Clone + PartialEq + Debug,
+{
+  let limits = Limits::DEFAULT.with_element_memory(memory);
+  let context = Context::default().with_common(Common::default().with_limits(limits));
+  let bytes = written::<Single<T>, T>(second);
+  let refusal = |error: DecodeError| (error.kind(), error.offset());
+
+  let whole = <T as Decode<'_, Groto, Single<T>>>::merge(
+    first.clone(),
+    &mut Groto::reader(&bytes),
+    &mut DecodeCx::new(&context),
+  )
+  .map_err(refusal);
+  let part = <T::Partial as PartialDecode<'_, Groto, Single<T>>>::merge(
+    first.into_partial(),
+    &mut Groto::reader(&bytes),
+    &<T as Selectable>::Selector::ALL,
+    &mut DecodeCx::new(&context),
+  )
+  .map_err(refusal)
+  .map(|part| T::complete(part, &mut Budget::default()).unwrap());
+  assert_eq!(whole, part);
+  whole
+}
+
+/// A leaf takes the place of the one before it. A container adds up, and what stands around one hands
+/// the record inward.
+#[test]
+fn a_second_record() {
+  fn adds_up<T: Shape<Groto> + Clone + PartialEq + Debug>(first: T, second: T, both: T) {
+    assert_eq!(merged(first, &second, 1 << 20), Ok(both));
+  }
+  fn list(items: &[u32]) -> Vec<u32> {
+    items.into()
+  }
+  adds_up(1_u32, 2, 2);
+  adds_up(String::from("a"), String::from("b"), String::from("b"));
+  adds_up(Some(1_u32), Some(2), Some(2));
+  adds_up(None, Some(2_u32), Some(2));
+  adds_up(list(&[1]), list(&[2, 1]), list(&[1, 2, 1]));
+  adds_up(Some(list(&[1])), Some(list(&[2])), Some(list(&[1, 2])));
+  adds_up(None, Some(list(&[2])), Some(list(&[2])));
+  adds_up(
+    Box::new(list(&[1])),
+    Box::new(list(&[2])),
+    Box::new(list(&[1, 2])),
+  );
+  adds_up(
+    Rc::new(list(&[1])),
+    Rc::new(list(&[2])),
+    Rc::new(list(&[1, 2])),
+  );
+  #[cfg(target_has_atomic = "ptr")]
+  adds_up(
+    Arc::new(list(&[1])),
+    Arc::new(list(&[2])),
+    Arc::new(list(&[1, 2])),
+  );
+  adds_up(
+    BTreeSet::from([1_u32, 3]),
+    BTreeSet::from([2]),
+    BTreeSet::from([1, 2, 3]),
+  );
+  adds_up(
+    BTreeMap::from([(1_u32, list(&[1]))]),
+    BTreeMap::from([(2, list(&[2]))]),
+    BTreeMap::from([(1, list(&[1])), (2, list(&[2]))]),
+  );
+}
+
+/// What the two have in common is a repeat, as it is in one record.
+#[test]
+fn a_second_record_with_a_repeat() {
+  let set = BTreeSet::from([1_u32]);
+  let refused = merged(set.clone(), &set, 1 << 20);
+  assert_eq!(refused, Err((DecodeErrorKind::DuplicateElement, 0)));
+  let map = BTreeMap::from([(1_u32, 2_u32)]);
+  let refused = merged(map.clone(), &map, 1 << 20);
+  assert_eq!(refused, Err((DecodeErrorKind::DuplicateKey, 0)));
+}
+
+/// What the second list holds is paid for when it is read, and that pays for its room in the first.
+#[test]
+fn what_a_second_record_is_charged() {
+  let first = vec![1_u32];
+  let second = vec![2; 100];
+  assert!(merged(first.clone(), &second, 400).is_ok());
+  let refused = merged(first, &second, 399);
+  assert_eq!(refused, Err((DecodeErrorKind::MemoryLimit, 2)));
+}
+
+#[test]
+fn what_is_a_leaf() {
+  fn leaf<T: Shape<Groto>>() -> bool {
+    <T as Shape<Groto>>::LEAF
+  }
+  assert!(leaf::<u32>() && leaf::<bool>() && leaf::<f64>() && leaf::<char>());
+  assert!(leaf::<String>() && leaf::<Cow<'static, str>>() && leaf::<Rc<str>>());
+  assert!(leaf::<Option<u32>>() && leaf::<Box<String>>() && leaf::<Option<Rc<u32>>>());
+  assert!(!leaf::<Vec<u32>>() && !leaf::<Option<Box<Vec<u32>>>>());
+  assert!(!leaf::<BTreeSet<u32>>() && !leaf::<BTreeMap<u32, u32>>());
 }

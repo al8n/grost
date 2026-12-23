@@ -238,8 +238,12 @@ impl<const WORDS: usize> Seen<WORDS> {
   }
 
   /// For a field with one value. The second time it is an error under
-  /// [`Refuse`](DuplicateFieldPolicy::Refuse). Under the two other policies the later value takes the
-  /// place of the first. `at` is where the record begins.
+  /// [`Refuse`](DuplicateFieldPolicy::Refuse). `at` is where the record begins.
+  ///
+  /// The two other policies let it through. Then the later value takes the place of the first under
+  /// [`LastWins`](DuplicateFieldPolicy::LastWins), and is given to
+  /// [`Decode::merge`](crate::codec::Decode::merge) under
+  /// [`ProtobufMerge`](DuplicateFieldPolicy::ProtobufMerge).
   ///
   /// # Errors
   ///
@@ -299,6 +303,21 @@ impl<'de, C> Fill<'de, C> {
     Self {
       container: None,
       last: None,
+      first: None,
+    }
+  }
+
+  /// Goes on with what an earlier body of the same message gave, when a second one is read into it.
+  /// See [`merge_body`](super::DecodeBody::merge_body).
+  ///
+  /// Every record adds up there, as [`ProtobufMerge`](DuplicateFieldPolicy::ProtobufMerge) says. Without
+  /// a heap a view of numbers cannot, and refuses each as
+  /// [`MixedDelivery`](DecodeErrorKind::MixedDelivery).
+  #[inline]
+  pub fn resume(container: Option<C>) -> Self {
+    Self {
+      last: container.is_some().then_some(Form::Packed),
+      container,
       first: None,
     }
   }

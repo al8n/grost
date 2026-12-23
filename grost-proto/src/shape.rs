@@ -199,6 +199,13 @@ pub trait Shape<F: Flavor>:
   + DecodeOwned<F, <Self as Encodable<F>>::Element>
   + DecodeOwned<F, <Self as Encodable<F>>::Single>
 {
+  /// Whether a later value can take the place of an earlier one under a policy that adds up. `true` for
+  /// a leaf, and what an `Option` or a pointer says is what its content says.
+  ///
+  /// Where a type parameter is filled with a type that does not say so, a borrowed message refuses a
+  /// second record of the field.
+  const LEAF: bool = false;
+
   /// The whole value, borrowed.
   type Ref<'a>: Borrowed<F, Self::Element, Self> + Borrowed<F, Self::Single, Self>
   where

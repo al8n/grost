@@ -11,7 +11,7 @@ use crate::{
   marker::{KeyMarker, SetMarker, Wire},
   shape::{
     Encodable, IntoOwnedList, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
-    list::{one_form, vec_lists},
+    list::{add, one_form, vec_lists},
     tree,
   },
 };
@@ -56,6 +56,12 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, SetMarker<
   fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
     <Self as ReadList<'de, F, M, T>>::read(r, T::null, T::decode, cx)
   }
+
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+    let at = F::offset(r);
+    let more = <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)?;
+    add(self, more, at, cx.budget())
+  }
 }
 
 impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> PartialDecode<'de, F, SetMarker<M>>
@@ -67,6 +73,15 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> PartialDecode<'de, F, Set
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError> {
     <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)
+  }
+
+  fn merge(
+    self,
+    r: &mut F::Reader<'de>,
+    _: &(),
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
+    <Self as Decode<'de, F, SetMarker<M>>>::merge(self, r, cx)
   }
 }
 
@@ -175,6 +190,12 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M> + Ord> Decode<'de, F, SetM
     F::read_list::<M, _>(r, &mut Each::new(T::null, T::decode, put), cx)?;
     Ok(set)
   }
+
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+    let at = F::offset(r);
+    let more = <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)?;
+    unite(self, more, at, cx)
+  }
 }
 
 impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M> + Ord> PartialDecode<'de, F, SetMarker<M>>
@@ -187,6 +208,34 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M> + Ord> PartialDecode<'de, 
   ) -> Result<Self, DecodeError> {
     <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)
   }
+
+  fn merge(
+    self,
+    r: &mut F::Reader<'de>,
+    _: &(),
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
+    <Self as Decode<'de, F, SetMarker<M>>>::merge(self, r, cx)
+  }
+}
+
+/// Puts the elements of `more` into `set`. Each error stands at `at`.
+fn unite<F: Flavor, T: Ord>(
+  mut set: BTreeSet<T>,
+  more: BTreeSet<T>,
+  at: usize,
+  cx: &mut DecodeCx<'_, F>,
+) -> Result<BTreeSet<T>, DecodeError> {
+  // The nodes of each are paid for, and the two together can need more.
+  let (a, b) = (set.len(), more.len());
+  let extra = tree::memory::<T, ()>(a + b)
+    .saturating_sub(tree::memory::<T, ()>(a))
+    .saturating_sub(tree::memory::<T, ()>(b));
+  cx.budget().charge_elements(1, extra, at)?;
+  // One by one, and not by `append`, which walks all of `set` each time.
+  let mut put = Unique::new(&mut set, cx);
+  more.into_iter().try_for_each(|item| put.put(item, at))?;
+  Ok(set)
 }
 
 impl<'a, F: Flavor, T: Ord> Grow<'a, F, T> for BTreeSet<T> {
@@ -203,22 +252,13 @@ impl<'a, F: Flavor, T: Ord> Grow<'a, F, T> for BTreeSet<T> {
   }
 
   fn join(
-    mut self,
+    self,
     more: Self,
     at: usize,
     _: F::Record<'a>,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError> {
-    // The nodes of each are paid for, and the two together can need more.
-    let (a, b) = (self.len(), more.len());
-    let extra = tree::memory::<T, ()>(a + b)
-      .saturating_sub(tree::memory::<T, ()>(a))
-      .saturating_sub(tree::memory::<T, ()>(b));
-    cx.budget().charge_elements(1, extra, at)?;
-    // One by one, and not by `append`, which walks all of `self` each time.
-    let mut put = Unique::new(&mut self, cx);
-    more.into_iter().try_for_each(|item| put.put(item, at))?;
-    Ok(self)
+    unite(self, more, at, cx)
   }
 }
 

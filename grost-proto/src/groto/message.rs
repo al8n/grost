@@ -11,7 +11,7 @@ use buffo::ChunkMut;
 use super::{Context, Groto, Out, Reader, WireType};
 use crate::{
   context::{DecodeCx, SizeCx, WriteCx},
-  error::{DecodeError, EncodeError, NoRoom},
+  error::{DecodeError, DecodeErrorKind, EncodeError, NoRoom},
   marker::{ObjectMarker, Wire},
   shape::Message,
   window::Tail,
@@ -43,6 +43,29 @@ pub trait DecodeBody<'de>: Sized {
   ///
   /// One for each rule of the format that the input breaks, and one for each limit that it exceeds.
   fn decode_body(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError>;
+
+  /// Reads the records of one more body of the same message into this one, which is complete by
+  /// itself. A message inside another one is read so when it comes twice under
+  /// [`ProtobufMerge`](crate::context::DuplicateFieldPolicy::ProtobufMerge).
+  ///
+  /// A shape that keeps the body that it was read from cannot do it, for two bodies make none. That is
+  /// the default.
+  ///
+  /// # Errors
+  ///
+  /// By default [`DuplicateField`](DecodeErrorKind::DuplicateField), where the body begins. Otherwise
+  /// those of [`decode_body`](Self::decode_body).
+  fn merge_body(
+    self,
+    r: &mut Reader<'de>,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    let _ = cx;
+    Err(DecodeError::new(
+      DecodeErrorKind::DuplicateField,
+      r.offset(),
+    ))
+  }
 }
 
 impl DecodeCx<'_, Groto> {

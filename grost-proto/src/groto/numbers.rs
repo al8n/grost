@@ -138,6 +138,16 @@ macro_rules! packed_view {
       fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
         check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
       }
+
+      fn merge(
+        self,
+        r: &mut Reader<'de>,
+        cx: &mut DecodeCx<'_, Groto>,
+      ) -> Result<Self, DecodeError> {
+        let at = r.offset();
+        let more = <Self as Decode<'de, Groto, $marker<M>>>::decode(r, cx)?;
+        joined(self, more, at, cx)
+      }
     }
 
     impl<'de: 'a, 'a, M, E> PartialDecode<'de, Groto, $marker<M>> for Numbers<'a, E>
@@ -152,6 +162,15 @@ macro_rules! packed_view {
       ) -> Result<Self, DecodeError> {
         check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
       }
+
+      fn merge(
+        self,
+        r: &mut Reader<'de>,
+        _: &<$marker<M> as Marker>::Selector,
+        cx: &mut DecodeCx<'_, Groto>,
+      ) -> Result<Self, DecodeError> {
+        <Self as Decode<'de, Groto, $marker<M>>>::merge(self, r, cx)
+      }
     }
   )*};
 }
@@ -162,6 +181,29 @@ impl<E: NumberItem> EachRef<E> for Numbers<'_, E> {
   fn each<X>(&self, mut f: impl FnMut(&E) -> Result<(), X>) -> Result<(), X> {
     self.iter().try_for_each(|item| f(&item))
   }
+}
+
+/// The numbers of both, in a vector.
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn joined<'a, E: NumberItem>(
+  mut list: Numbers<'a, E>,
+  more: Numbers<'a, E>,
+  at: usize,
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<Numbers<'a, E>, DecodeError> {
+  list.add(more.iter(), cx.budget(), at)?;
+  Ok(list)
+}
+
+/// Without a heap there is nowhere to add them up.
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+fn joined<'a, E>(
+  _: Numbers<'a, E>,
+  _: Numbers<'a, E>,
+  at: usize,
+  _: &mut DecodeCx<'_, Groto>,
+) -> Result<Numbers<'a, E>, DecodeError> {
+  Err(DecodeError::new(DecodeErrorKind::MixedDelivery, at))
 }
 
 /// A list whose elements came in records of their own is collected.
@@ -179,14 +221,13 @@ impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
   }
 
   fn join(
-    mut self,
+    self,
     more: Self,
     at: usize,
     _: Record<'a>,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
-    self.add(more.iter(), cx.budget(), at)?;
-    Ok(self)
+    joined(self, more, at, cx)
   }
 }
 
@@ -221,12 +262,12 @@ impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
 
   fn join(
     self,
-    _: Self,
+    more: Self,
     at: usize,
     _: Record<'a>,
-    _: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
-    Err(DecodeError::new(DecodeErrorKind::MixedDelivery, at))
+    joined(self, more, at, cx)
   }
 }
 
