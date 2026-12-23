@@ -14,6 +14,9 @@ repository = "https://github.com/al8n/grost"
 [workspace.dependencies]
 # `Flags` has its trait, so it stands in the public API: a new major version is a breaking change.
 bitflags = { version = "2", default-features = false }
+# `ChunkMut` stands in the public API, as a caller's buffer: a new breaking version of it is one of
+# `grost-proto`.
+buffo = { version = "0.9.1", default-features = false }
 # The `unsafe` code in `grost-proto/src/window` rests on what packvec promises. When this version
 # moves, read that code again beside the new promises.
 packvec = { version = "0.1.2", default-features = false }

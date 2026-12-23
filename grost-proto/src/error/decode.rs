@@ -77,6 +77,10 @@ pub enum DecodeErrorKind {
   /// A container came as a whole, and by single elements too.
   #[error("a container comes as a whole and by single elements")]
   MixedDelivery,
+  /// A field that may not be null did not come. It carries the name of the message and of the field,
+  /// as in `Sample.sizes`. It stands where the body of the message begins.
+  #[error("the field `{0}` is missing, and it may not be null")]
+  MissingField(&'static str),
   /// A map has a key twice.
   #[error("a map has a key twice")]
   DuplicateKey,

@@ -65,6 +65,10 @@ fn error_text() {
       "a container comes as a whole and by single elements, at byte 7",
     ),
     (
+      DecodeErrorKind::MissingField("Sample.sizes"),
+      "the field `Sample.sizes` is missing, and it may not be null, at byte 7",
+    ),
+    (
       DecodeErrorKind::DuplicateKey,
       "a map has a key twice, at byte 7",
     ),

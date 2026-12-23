@@ -13,11 +13,12 @@ publish = false
 
 [features]
 default = ["std"]
-std = ["packvec/std", "varing/std", "thiserror/std"]
-alloc = ["packvec/alloc", "varing/alloc"]
+std = ["buffo/std", "packvec/std", "varing/std", "thiserror/std"]
+alloc = ["buffo/alloc", "packvec/alloc", "varing/alloc"]
 
 [dependencies]
 bitflags.workspace = true
+buffo.workspace = true
 packvec.workspace = true
 thiserror.workspace = true
 varing.workspace = true

@@ -13,7 +13,7 @@ use grost_proto::{
   codec::{Decode, Encode},
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{CompleteError, DecodeError, DecodeErrorKind, Edited, Incomplete},
-  groto::{Context, Groto, Out, Reader},
+  groto::{Body, Context, Groto, Out, Reader},
   limits::{Budget, Limits},
   shape::{Encodable, Keep, Never, OwnedShape, Selectable, Shape},
 };
@@ -383,4 +383,29 @@ fn a_small_value_is_written_without_an_allocation() {
   assert_eq!(counted(|| write(&list)).1, (0, 0));
   let list = vec![vec![7]; 16];
   assert_eq!(counted(|| write(&list)).1.0, 1);
+}
+
+/// A message of one record.
+struct Text(&'static [u8]);
+
+impl Body for Text {
+  fn body_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
+    self.0.len()
+  }
+
+  fn encode_body(
+    &self,
+    out: &mut Out<'_>,
+    _: &mut WriteCx<'_, Groto>,
+  ) -> Result<(), grost_proto::error::EncodeError> {
+    out.put(self.0)
+  }
+}
+
+#[test]
+fn a_message_in_a_vector_is_one_allocation() {
+  let context = Context::default();
+  let message = Text(&[0x12, 0x02, b'h', b'i']);
+  let (bytes, (times, _)) = counted(|| grost_proto::groto::to_vec(&message, &context));
+  assert_eq!((bytes.unwrap().as_slice(), times), (message.0, 1));
 }
