@@ -542,7 +542,7 @@ grost_proto::message_selector! {
 }
 
 /// A selector that is known whole takes no memory for a report. Otherwise the report is one buffer, and
-/// each byte of it is charged once.
+/// each room that it makes is charged before it is made.
 #[test]
 fn what_a_report_costs() {
   let read = |input: &[u8], memory| decode::<CommentSelector>(input, &within(memory));
@@ -553,6 +553,13 @@ fn what_a_report_costs() {
   let (known, allocated) = counted(|| read(&[0x4d, 0x04, 0x04], SIZE).unwrap());
   assert!(known.1.is_none());
   assert_eq!(allocated, (1, SIZE));
+
+  // A selector is copied first, and its rows go in front of it. The buffer has room for 4 bytes, and
+  // then for all that the limit allows.
+  let small = [0x85, 0x20, 0x02, 0x45, 0x01, 0x02];
+  let ((_, unknown), allocated) = counted(|| read(&small, 6).unwrap());
+  assert_eq!(unknown.as_bytes(), [0x81, 0x20, 0x01, 0x45, 0x01, 0x02]);
+  assert_eq!(allocated, (2, 10));
 
   // The places 0 to 999,999, by their names.
   let mut million = vec![0xff; 142_858];

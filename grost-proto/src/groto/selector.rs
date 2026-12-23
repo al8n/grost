@@ -136,8 +136,8 @@ impl WireSelector for () {
 /// named. A newer caller that wants everything, of a message or of one field, gets what this program
 /// has, and is told nothing.
 ///
-/// It takes no memory where everything is known. Otherwise it is one buffer, no longer than what was
-/// read, and charged to the memory limit once.
+/// It takes no memory where everything is known. Otherwise it is one buffer. What it holds is no longer
+/// than what was read, and each room that it makes is charged to the memory limit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[must_use = "whoever sent the selector does not know that a part of it was passed over"]
 pub struct Unknown {
@@ -183,7 +183,8 @@ impl Unknown {
     at: usize,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<(), DecodeError> {
-    cx.budget().charge_elements(selector.len(), 1, at)?;
+    cx.budget()
+      .make_room(&mut self.bytes, selector.len(), 0, at)?;
     self.bytes.extend_from_slice(selector);
     Ok(())
   }
@@ -200,7 +201,7 @@ impl Unknown {
   ) -> Result<(), DecodeError> {
     let (first, second) = last.lens();
     let len = first + second;
-    cx.budget().charge_elements(len, 1, at)?;
+    cx.budget().make_room(&mut self.bytes, len, 0, at)?;
     let end = self.bytes.len();
     self.bytes.resize(end + len, 0);
     self.bytes.copy_within(start..end, start + len);
