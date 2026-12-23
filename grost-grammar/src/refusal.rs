@@ -59,8 +59,8 @@ impl Place {
   const fn takes(self) -> &'static str {
     match self {
       Self::RustField => {
-        "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `borrow`, `nullable`, `list`, \
-         `set`, `map`, `bytes`, `string`, `wire`, `packed` and `as`"
+        "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `default`, `borrow`, \
+         `keep_source`, `nullable`, `list`, `set`, `map`, `bytes`, `string`, `wire`, `packed` and `as`"
       }
       Self::SchemaField => {
         "A field takes: `stream`, `presence`, `inline`, `nullable`, `list`, `set`, `map`, `wire` \
@@ -73,7 +73,8 @@ impl Place {
       Self::SchemaLayer => "A layer takes: `nullable`, `list`, `set`, `map`, `wire` and `packed`",
       Self::Type => {
         "A type takes: `flavors`, `lazy`, `unknown_inline`, `crate`, `id`, `repr`, \
-         `reserved`, `interface` \
+         `reserved`, \
+         `keep_source`, `interface` \
          and `implementors`"
       }
       Self::Value => "A value takes: `number` and `unknown`",
@@ -270,6 +271,18 @@ pub enum RefusalKind {
   UnknownVariantShape(Opened),
   /// A number on the `unknown` variant.
   NumberOnUnknownVariant,
+  /// `keep_source` on an enum or a union. The word, as it was written.
+  KeepSourceMisplaced(String),
+  /// `keep_source` on a field that is no list, set or map.
+  KeepsNothing,
+  /// `keep_source` on a list that is copied in one go without it.
+  CopiedAlready,
+  /// `default` beside `presence`.
+  DefaultBesidePresence,
+  /// `default` on a field whose type is a type parameter. Its name.
+  DefaultOfParameter(String),
+  /// `default` in a directive.
+  SchemaDefault,
   /// A number that the type reserves, on a field or a member.
   Reserved(u32, Carrier),
   /// A number that stands twice in `reserved`.
@@ -387,8 +400,8 @@ impl fmt::Display for RefusalKind {
       ),
       Self::StreamParameter(name) => write!(
         f,
-        "`{name}` is a type parameter. The type that fills it says how it is sent, and a list that \
-         fills it is always sent in one piece"
+        "`{name}` is a type parameter. The type that fills it says how it is sent, and in this \
+         version a list that fills it is sent in one piece"
       ),
       Self::ElementParameter { name, container } => {
         write!(
@@ -518,6 +531,21 @@ impl fmt::Display for RefusalKind {
         f.write_str("a union has one `unknown` variant, and it holds a `u32` and its bytes")
       }
       Self::NumberOnUnknownVariant => f.write_str("the `unknown` variant has no number"),
+      Self::KeepSourceMisplaced(word) => {
+        write!(f, "`{word}` is a word of a message, or of a field")
+      }
+      Self::KeepsNothing => f.write_str("only a list, a set or a map keeps its source"),
+      Self::CopiedAlready => f.write_str("such a list is copied in one go already"),
+      Self::DefaultBesidePresence => {
+        f.write_str("with a default nothing is absent. Write `Option` in the place of `Presence`")
+      }
+      Self::DefaultOfParameter(name) => write!(
+        f,
+        "`{name}` is a type parameter. Only a field whose type is known here has a default"
+      ),
+      Self::SchemaDefault => {
+        f.write_str("a schema writes a default behind the type: `first: i32! = 10`")
+      }
       Self::Reserved(number, carrier) => write!(
         f,
         "{number} is reserved: a {} had it once",

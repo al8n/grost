@@ -7,6 +7,7 @@ use grost_grammar::{
   FieldModel, ItemKind, ItemModel, Named, Places, Repr, generated_names, inline_capacity,
   name_clash,
 };
+use quote::ToTokens;
 
 #[test]
 fn each_accepted_field() {
@@ -660,4 +661,65 @@ fn what_stands_in_json_is_kept_as_it_was_written() {
   let src = "#[grost(flavors(groto, json))] struct S { \
              #[grost(tag = 1, json(reserved(x), implementors(y)))] a: u32 }";
   assert_eq!(first_field(src), "1 _ json[reserved,implementors]");
+}
+
+#[test]
+fn a_default_is_a_path() {
+  for (generics, words, ty, expected) in [
+    ("", "default = f", "i32", "f"),
+    ("", "default = Args::f", "Option<i32>", "Args :: f"),
+    ("<T>", "default = Self::f", "Option<T>", "Self :: f"),
+    (
+      "",
+      "default = crate::defaults::first, list(packed = varint)",
+      "Vec<u64>",
+      "crate :: defaults :: first",
+    ),
+    ("", "default = f, nullable", "Alias", "f"),
+  ] {
+    let src = format!("struct S{generics} {{ #[grost(tag = 1, {words})] a: {ty} }}");
+    let ItemModel::Message(message) = model(&src) else {
+      panic!("not a message");
+    };
+    let FieldModel::Kept(kept) = &message.fields()[0].1 else {
+      panic!("skipped");
+    };
+    let path = kept.default().expect("a default").value();
+    assert_eq!(path.to_token_stream().to_string(), expected, "{src}");
+  }
+}
+
+#[test]
+fn keep_source_on_a_type() {
+  let src = "#[grost(keep_source)] struct S { #[grost(tag = 1)] a: u32 }";
+  let ItemModel::Message(message) = model(src) else {
+    panic!("not a message");
+  };
+  assert!(message.options().keep_source().is_some());
+  let src = "#[grost(interface, keep_source)] struct S {}";
+  let ItemModel::Interface(interface) = model(src) else {
+    panic!("not an interface");
+  };
+  assert!(interface.options().keep_source().is_some());
+}
+
+#[test]
+fn keep_source_where_it_gains_something() {
+  for (generics, words, ty) in [
+    ("", "keep_source", "Vec<String>"),
+    ("", "keep_source", "Vec<Vec<u32>>"),
+    ("", "keep_source", "HashMap<u32, u32>"),
+    ("<T>", "keep_source", "Vec<T>"),
+    ("", "keep_source", "Tags"),
+    ("", "keep_source, list(bytes)", "Vec<Vec<u8>>"),
+  ] {
+    let src = format!("struct S{generics} {{ #[grost(tag = 1, {words})] a: {ty} }}");
+    let ItemModel::Message(message) = model(&src) else {
+      panic!("not a message");
+    };
+    let FieldModel::Kept(kept) = &message.fields()[0].1 else {
+      panic!("skipped");
+    };
+    assert!(kept.keep_source().is_some(), "{src}");
+  }
 }

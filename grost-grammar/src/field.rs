@@ -2,7 +2,7 @@
 
 use crate::{
   entry::{Entry, Spanned, Value},
-  layer::{At, Inside, Layer, Level, Reader, TypeShape, is_field_word, written},
+  layer::{At, Inside, Layer, LeafWord, Level, PASSING, Reader, TypeShape, is_field_word, written},
   refusal::{Refusal, RefusalKind, Takes},
 };
 
@@ -73,6 +73,8 @@ pub struct FieldCx<S> {
   name: String,
   flavors: Flavors,
   shape: TypeShape,
+  /// The name of the type, where it has a lifetime parameter.
+  borrowing: Option<String>,
 }
 
 impl<S> FieldCx<S> {
@@ -91,7 +93,14 @@ impl<S> FieldCx<S> {
       name,
       flavors,
       shape,
+      borrowing: None,
     }
+  }
+
+  /// The same field, in a type called `name` that has a lifetime parameter.
+  pub(crate) fn in_borrowing_type(mut self, name: String) -> Self {
+    self.borrowing = Some(name);
+    self
   }
 
   /// The program that wrote the words.
@@ -136,6 +145,8 @@ pub struct KeptField<S> {
   presence: Option<S>,
   stream: Option<S>,
   borrow: Option<S>,
+  default: Option<Spanned<syn::Path, S>>,
+  keep_source: Option<S>,
   layer: Layer<S>,
   inline: Option<Spanned<u32, S>>,
   json: Vec<Entry<S>>,
@@ -160,6 +171,16 @@ impl<S> KeptField<S> {
   /// Where `borrow` stands: a `Cow` is then read as borrowed.
   pub const fn borrow(&self) -> Option<&S> {
     self.borrow.as_ref()
+  }
+
+  /// The function that gives the value where no record came.
+  pub const fn default(&self) -> Option<&Spanned<syn::Path, S>> {
+    self.default.as_ref()
+  }
+
+  /// Where `keep_source` stands.
+  pub const fn keep_source(&self) -> Option<&S> {
+    self.keep_source.as_ref()
   }
 
   /// The layers of the field's type. With `presence`, the layer inside it.
@@ -204,6 +225,8 @@ struct Own<'e, S> {
   presence: Option<&'e Entry<S>>,
   json: Option<&'e Entry<S>>,
   borrow: Option<&'e Entry<S>>,
+  default: Option<&'e Entry<S>>,
+  keep_source: Option<&'e Entry<S>>,
   inline: Option<&'e Entry<S>>,
 }
 
@@ -227,6 +250,8 @@ pub(crate) fn read<S: Clone>(
     presence: None,
     json: None,
     borrow: None,
+    default: None,
+    keep_source: None,
     inline: None,
   };
   let mut rest = Vec::new();
@@ -237,6 +262,8 @@ pub(crate) fn read<S: Clone>(
       "skip" if rust => &mut own.skip,
       "json" if rust => &mut own.json,
       "borrow" if rust => &mut own.borrow,
+      "default" => &mut own.default,
+      "keep_source" if rust => &mut own.keep_source,
       "stream" => &mut own.stream,
       "presence" => &mut own.presence,
       "inline" if !rust => &mut own.inline,
@@ -319,6 +346,52 @@ pub(crate) fn read<S: Clone>(
     }
   });
 
+  let default = own.default.and_then(|entry| {
+    if !rust {
+      reader.refuse_word(RefusalKind::SchemaDefault, entry);
+      return None;
+    }
+    let Value::Path(path) = entry.value() else {
+      reader.wrong_value(entry, Takes::Path);
+      return None;
+    };
+    if own.presence.is_some() {
+      reader.refuse_word(RefusalKind::DefaultBesidePresence, entry);
+      return None;
+    }
+    if let Some(name) = At::field(&cx.shape).pointed_parameter() {
+      reader.refuse_word(RefusalKind::DefaultOfParameter(name.to_owned()), entry);
+      return None;
+    }
+    Some(Spanned::new(
+      path.value().clone(),
+      entry.word().span().clone(),
+    ))
+  });
+
+  let keep_source = own.keep_source.and_then(|entry| {
+    if !matches!(entry.value(), Value::Bare) {
+      reader.wrong_value(entry, Takes::Nothing);
+      return None;
+    }
+    if let Some(name) = &cx.borrowing {
+      let kind = RefusalKind::BorrowedForm {
+        word: entry.word().value().clone(),
+        name: name.clone(),
+      };
+      reader.refuse_word(kind, entry);
+      return None;
+    }
+    if !reader.binary(entry) {
+      return None;
+    }
+    if let Some(kind) = keeps_nothing(&layer, &cx.shape) {
+      reader.refuse_word(kind, entry);
+      return None;
+    }
+    Some(entry.word().span().clone())
+  });
+
   let json = own.json.map_or_else(Vec::new, |entry| {
     let Value::Group(words) = entry.value() else {
       reader.wrong_value(entry, Takes::Group);
@@ -373,6 +446,8 @@ pub(crate) fn read<S: Clone>(
     presence: presence.map(|entry| entry.word().span().clone()),
     stream,
     borrow,
+    default,
+    keep_source,
     layer,
     inline,
     json,
@@ -446,6 +521,37 @@ fn cow(shape: &TypeShape) -> Option<bool> {
     TypeShape::Cow { fixed } => Some(*fixed),
     TypeShape::One(Some(name), element) if name == "Option" => cow(element),
     _ => None,
+  }
+}
+
+/// Why `keep_source` would gain nothing on a field, if it would not.
+fn keeps_nothing<S>(mut layer: &Layer<S>, mut shape: &TypeShape) -> Option<RefusalKind> {
+  while let Inside::Nullable(inner) = layer.inside() {
+    layer = inner;
+  }
+  while let TypeShape::One(Some(name), element) = shape
+    && PASSING.contains(&name.as_str())
+  {
+    shape = element;
+  }
+  if matches!(layer.inside(), Inside::Leaf(_)) {
+    return Some(RefusalKind::KeepsNothing);
+  }
+  match shape {
+    TypeShape::Parameter(name) => Some(RefusalKind::Parameter(name.clone())),
+    TypeShape::Number | TypeShape::Text | TypeShape::Cow { .. } => Some(RefusalKind::KeepsNothing),
+    _ => {
+      let fixed = match layer.inside() {
+        Inside::List(element) | Inside::Set(element) => matches!(
+          element.inside(),
+          Inside::Leaf(leaf) if matches!(leaf.value(), LeafWord::Fixed128 | LeafWord::Fixed256)
+        ),
+        _ => false,
+      };
+      let numbers =
+        matches!(shape, TypeShape::One(_, element) if matches!(**element, TypeShape::Number));
+      (fixed || numbers).then_some(RefusalKind::CopiedAlready)
+    }
   }
 }
 

@@ -148,6 +148,10 @@ pub enum TypeShape {
     /// Whether the lifetime is `'static`.
     fixed: bool,
   },
+  /// A primitive integer or float, `bool` or `char`, written as such.
+  Number,
+  /// `String` or `str`, written as such.
+  Text,
   /// Anything else. No rule says anything of it.
   Other,
 }
@@ -155,7 +159,7 @@ pub enum TypeShape {
 /// Containers that hand every word to what they hold.
 const POINTERS: &[&str] = &["Box", "Rc", "Arc"];
 /// Containers that hand an option of a scalar, or a `stream`, to what they hold.
-const PASSING: &[&str] = &["Box", "Rc", "Arc", "Option", "Presence"];
+pub(crate) const PASSING: &[&str] = &["Box", "Rc", "Arc", "Option", "Presence"];
 
 /// Where the reader is in a field's type.
 #[derive(Debug, Clone, Copy)]
@@ -253,6 +257,14 @@ impl<'t> At<'t> {
     }
   }
 
+  /// The parameter that is the type here, behind any pointers.
+  pub(crate) fn pointed_parameter(self) -> Option<&'t str> {
+    match self.peel_pointers().shape {
+      TypeShape::Parameter(name) => Some(name),
+      _ => None,
+    }
+  }
+
   pub(crate) fn parameter_refusal(self) -> Option<RefusalKind> {
     self.peel_pointers().refusal()
   }
@@ -303,9 +315,11 @@ pub(crate) enum Level {
 /// Whether a word is one that some place of a field takes.
 pub(crate) fn is_field_word(word: &str, front: Front) -> bool {
   match word {
-    "stream" | "presence" | "nullable" | "list" | "set" | "map" | "key" | "value" | "wire"
-    | "packed" => true,
-    "tag" | "skip" | "json" | "borrow" | "bytes" | "string" | "as" => front == Front::Rust,
+    "stream" | "presence" | "default" | "nullable" | "list" | "set" | "map" | "key" | "value"
+    | "wire" | "packed" => true,
+    "tag" | "skip" | "json" | "borrow" | "keep_source" | "bytes" | "string" | "as" => {
+      front == Front::Rust
+    }
     "inline" => front != Front::Rust,
     _ => false,
   }
@@ -462,13 +476,13 @@ impl<S: Clone> Reader<'_, S> {
         "key" | "value" => {
           self.refuse_word(RefusalKind::OutsideMap(word.to_owned()), entry);
         }
-        "tag" | "skip" | "json" | "borrow" if rust && level != Level::Field => {
+        "tag" | "skip" | "json" | "borrow" | "keep_source" if rust && level != Level::Field => {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
         }
         "inline" if !rust && level != Level::Field => {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
         }
-        "stream" | "presence" if level != Level::Field => {
+        "stream" | "presence" | "default" if level != Level::Field => {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
         }
         _ => self.unknown(entry, level),
@@ -661,11 +675,13 @@ impl<S: Clone> Reader<'_, S> {
       let slot = match word {
         "key" => &mut key,
         "value" => &mut value,
-        "stream" | "presence" => {
+        "stream" | "presence" | "default" => {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
           continue;
         }
-        "tag" | "skip" | "json" | "borrow" | "inline" if is_field_word(word, self.front) => {
+        "tag" | "skip" | "json" | "borrow" | "keep_source" | "inline"
+          if is_field_word(word, self.front) =>
+        {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
           continue;
         }

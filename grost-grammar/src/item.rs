@@ -152,9 +152,15 @@ pub struct TypeOptions<S> {
   id: Option<Spanned<u32, S>>,
   repr: Option<Spanned<Repr, S>>,
   reserved: Vec<Spanned<u32, S>>,
+  keep_source: Option<S>,
 }
 
 impl<S> TypeOptions<S> {
+  /// Where `keep_source` stands on the type. It then means each field.
+  pub const fn keep_source(&self) -> Option<&S> {
+    self.keep_source.as_ref()
+  }
+
   /// The numbers of fields, or of members, that are gone.
   ///
   /// A type that implements an interface reserves, in its first version, the tags that the
@@ -479,6 +485,7 @@ struct TypeWords<'e> {
   id: Option<&'e Entry<Span>>,
   repr: Option<&'e Entry<Span>>,
   reserved: Option<&'e Entry<Span>>,
+  keep_source: Option<&'e Entry<Span>>,
   interface: Option<&'e Entry<Span>>,
   implementors: Option<&'e Entry<Span>>,
 }
@@ -496,6 +503,7 @@ impl<'e> TypeWords<'e> {
         "id" => &mut sorted.id,
         "repr" => &mut sorted.repr,
         "reserved" => &mut sorted.reserved,
+        "keep_source" => &mut sorted.keep_source,
         "interface" => &mut sorted.interface,
         "implementors" => &mut sorted.implementors,
         _ => {
@@ -557,6 +565,7 @@ fn owned_forms_alone(words: &mut TypeWords<'_>, name: &str, out: &mut Refusals<'
     &mut words.lazy,
     &mut words.unknown_inline,
     &mut words.interface,
+    &mut words.keep_source,
   ] {
     if let Some(entry) = slot.take() {
       let word = entry.word().value().clone();
@@ -600,7 +609,17 @@ fn options(words: &TypeWords<'_>, flavors: Flavors, out: &mut Refusals<'_>) -> T
   let id = words
     .id
     .and_then(|entry| out.number(entry, 1, 1, |_| RefusalKind::IdRange));
+  let keep_source = words.keep_source.and_then(|entry| {
+    if !flavors.groto() {
+      let word = entry.word().value().clone();
+      out.word(RefusalKind::NoBinaryFlavor(word), entry);
+      return None;
+    }
+    out.bare(entry);
+    Some(*entry.word().span())
+  });
   TypeOptions {
+    keep_source,
     flavors,
     lazy,
     unknown_inline,
@@ -710,6 +729,12 @@ fn place(
 fn placed(words: &TypeWords<'_>, kind: ItemKind, out: &mut Refusals<'_>) {
   use TypeWordFault as Fault;
 
+  if matches!(kind, ItemKind::Enum | ItemKind::Union)
+    && let Some(entry) = words.keep_source
+  {
+    let word = entry.word().value().clone();
+    out.word(RefusalKind::KeepSourceMisplaced(word), entry);
+  }
   let mut refuse = |entry: Option<&Entry<Span>>, fault: Fault| {
     if let Some(entry) = entry {
       out.word(RefusalKind::MisplacedTypeWord(fault), entry);
@@ -766,19 +791,23 @@ fn fields(
   items: Vec<FieldItem>,
   flavors: Flavors,
   lending: &mut Lending<'_>,
+  borrows: bool,
   refusals: &mut Vec<Refusal<Span>>,
 ) -> (Vec<(Ident, FieldModel<Span>)>, Vec<Carried>) {
   let mut carried = Vec::with_capacity(items.len());
   let mut fields = Vec::with_capacity(items.len());
   for item in items {
     let name = plain(&item.name);
-    let cx = FieldCx::new(
+    let mut cx = FieldCx::new(
       Front::Rust,
       item.name.span(),
       name.clone(),
       flavors,
       item.shape,
     );
+    if borrows {
+      cx = cx.in_borrowing_type(lending.name().to_owned());
+    }
     let model = field::read(&item.words, &cx, refusals);
     if let FieldModel::Kept(kept) = &model
       && let Some(span) = lending.look(&item.ty, Some(kept.layer()), kept.borrow().is_some())
@@ -1058,6 +1087,10 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
   }
   let flavors = flavors(words.flavors, &mut out);
   let mut options = options(&words, flavors, &mut out);
+  // An enum or a union does not keep it, and is refused below.
+  if matches!(item.body, Body::Variants(_)) {
+    options.keep_source = None;
+  }
   let body = std::mem::replace(&mut item.body, Body::Unnamed);
   let name = plain(&item.name);
   let mut lending = Lending::new(&name, &item.lifetimes);
@@ -1122,7 +1155,10 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
       placed(&words, kind, &mut out);
       let implementors = implementors(words.implementors, &item.params, &mut out);
       let (fields, carried) = match body {
-        Body::Named(items) => fields(items, flavors, &mut lending, out.0),
+        Body::Named(items) => {
+          let borrows = !item.lifetimes.is_empty();
+          fields(items, flavors, &mut lending, borrows, out.0)
+        }
         _ => {
           out.add(RefusalKind::NoNamedFields, item.name.span());
           (Vec::new(), Vec::new())

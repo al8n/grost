@@ -9,8 +9,8 @@ use grost_grammar::{
   Value, field, name_clash, numbers, places,
 };
 
-const RUST_WORDS: &str = "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `borrow`, \
-   `nullable`, `list`, `set`, `map`, `bytes`, `string`, `wire`, `packed` and `as`";
+const RUST_WORDS: &str = "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `default`, \
+   `borrow`, `keep_source`, `nullable`, `list`, `set`, `map`, `bytes`, `string`, `wire`, `packed` and `as`";
 const SCHEMA_WORDS: &str = "A field takes: `stream`, `presence`, `inline`, `nullable`, `list`, \
    `set`, `map`, `wire` and `packed`";
 
@@ -215,6 +215,8 @@ fn row_18_a_field_word_inside_a_layer() {
     ("presence", ""),
     ("json", "()"),
     ("borrow", ""),
+    ("default", " = f"),
+    ("keep_source", ""),
   ];
   let layers = [
     "list({})",
@@ -322,6 +324,10 @@ fn row_24_a_word_on_a_type_parameter() {
     "struct S<T> { #[grost(tag = 1, «presence»)] a: T }",
     &[text],
   );
+  check(
+    "struct S<T> { #[grost(tag = 1, «keep_source»)] a: T }",
+    &[text],
+  );
 }
 
 #[test]
@@ -329,8 +335,8 @@ fn row_25_stream_on_a_type_parameter() {
   check(
     "struct S<T> { #[grost(tag = 1, «stream»)] a: T }",
     &[
-      "`T` is a type parameter. The type that fills it says how it is sent, and a list that fills \
-       it is always sent in one piece",
+      "`T` is a type parameter. The type that fills it says how it is sent, and in this version a \
+       list that fills it is sent in one piece",
     ],
   );
 }
@@ -374,6 +380,7 @@ fn row_28_a_binary_word_without_a_binary_flavor() {
     ("«wire» = fixed256", "[u8; 32]", "wire"),
     ("list(«packed» = varint)", "Vec<u64>", "packed"),
     ("«stream»", "Vec<u64>", "stream"),
+    ("«keep_source»", "Vec<Vec<u8>>", "keep_source"),
   ] {
     check(
       &format!("#[grost(flavors(json))] struct S {{ #[grost({words})] a: {ty} }}"),
@@ -383,6 +390,10 @@ fn row_28_a_binary_word_without_a_binary_flavor() {
   check(
     "#[grost(flavors(json), «unknown_inline» = 64)] struct S {}",
     &[&text("unknown_inline")],
+  );
+  check(
+    "#[grost(flavors(json), «keep_source»)] struct S {}",
+    &[&text("keep_source")],
   );
 }
 
@@ -432,6 +443,10 @@ fn row_29_a_word_with_the_wrong_value() {
   check(
     "#[grost(«repr»)] enum E {}",
     &["`repr` takes a word: `repr = i32`"],
+  );
+  check(
+    &one("tag = 1, «default» = 3", "u32"),
+    &["`default` takes a path: `default = some::path`"],
   );
   check(
     "#[grost(«crate» = 1)] struct S {}",
@@ -948,12 +963,91 @@ fn row_49_a_form_that_borrowed_fields_do_not_have() {
     ("«lazy»", "lazy"),
     ("«unknown_inline» = 64", "unknown_inline"),
     ("«interface»", "interface"),
+    ("«keep_source»", "keep_source"),
   ] {
     check(
       &format!("#[grost({words})] struct Event<'a> {{ #[grost(tag = 1)] a: &'a str }}"),
       &[&text(word)],
     );
   }
+  check(
+    "struct Event<'a> { #[grost(tag = 1, «keep_source»)] a: Vec<&'a str> }",
+    &[&text("keep_source")],
+  );
+}
+
+#[test]
+fn row_59_keep_source_on_an_enum_or_a_union() {
+  let text = "`keep_source` is a word of a message, or of a field";
+  check("#[grost(«keep_source»)] enum E {}", &[text]);
+  check(
+    "#[grost(«keep_source»)] enum E { #[grost(number = 1)] A(X) }",
+    &[text],
+  );
+}
+
+#[test]
+fn row_60_keep_source_on_what_is_no_list() {
+  for (words, ty) in [
+    ("«keep_source»", "u32"),
+    ("«keep_source»", "Option<String>"),
+    ("«keep_source», bytes", "Vec<u8>"),
+    ("«keep_source», wire = fixed256", "[u8; 32]"),
+    ("«keep_source», nullable(bytes)", "Option<Vec<u8>>"),
+    ("«keep_source»", "Box<bool>"),
+    ("«keep_source»", "Cow<'static, str>"),
+  ] {
+    check(
+      &one(&format!("tag = 1, {words}"), ty),
+      &["only a list, a set or a map keeps its source"],
+    );
+  }
+}
+
+#[test]
+fn row_61_keep_source_on_a_list_that_is_copied() {
+  for (words, ty) in [
+    ("«keep_source»", "Vec<u32>"),
+    ("«keep_source»", "BTreeSet<u64>"),
+    ("«keep_source»", "Option<Vec<f32>>"),
+    ("«keep_source»", "[u8; 4]"),
+    ("«keep_source», list(wire = fixed256)", "Vec<[u8; 32]>"),
+  ] {
+    check(
+      &one(&format!("tag = 1, {words}"), ty),
+      &["such a list is copied in one go already"],
+    );
+  }
+}
+
+#[test]
+fn row_62_default_where_it_cannot_stand() {
+  let beside = "with a default nothing is absent. Write `Option` in the place of `Presence`";
+  for words in ["«default» = f, presence", "presence(list), «default» = f"] {
+    check(
+      &one(&format!("tag = 1, {words}"), "Presence<Vec<u64>>"),
+      &[beside],
+    );
+  }
+  let parameter = "`T` is a type parameter. Only a field whose type is known here has a default";
+  for ty in ["T", "Box<T>", "T::NonNull"] {
+    check(
+      &format!("struct S<T> {{ #[grost(tag = 1, «default» = f)] a: {ty} }}"),
+      &[parameter],
+    );
+  }
+}
+
+#[test]
+fn row_66_default_in_a_directive() {
+  let entries = [word("default", 7, Value::Integer(Spanned::new(3, 8)))];
+  assert_eq!(
+    schema(Front::SchemaInput, &entries),
+    [(
+      7,
+      "a schema writes a default behind the type: `first: i32! = 10`".to_owned()
+    )]
+  );
 }
 
 #[test]

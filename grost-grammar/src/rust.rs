@@ -24,6 +24,12 @@ const ONE: &[&str] = &[
 /// Maps, by the last segment of their path.
 const TWO: &[&str] = &["BTreeMap", "HashMap", "IndexMap"];
 
+/// The primitive types of a number, and `bool` and `char` with them.
+const NUMBERS: &[&str] = &[
+  "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32",
+  "f64", "bool", "char",
+];
+
 /// Reads a derive's input.
 ///
 /// # Errors
@@ -354,7 +360,7 @@ fn assigned(word: &str, tokens: &[TokenTree]) -> Option<Value<Span>> {
     }
     [TokenTree::Literal(literal)] => literal_value(literal.clone()),
     [] => None,
-    [TokenTree::Ident(ident)] if word != "as" && word != "crate" => {
+    [TokenTree::Ident(ident)] if !matches!(word, "as" | "crate" | "default") => {
       Some(Value::Word(Spanned::new(plain(ident), ident.span())))
     }
     [first, ..] => {
@@ -436,6 +442,18 @@ fn shape(ty: &Type, params: &[String]) -> TypeShape {
         ("Cow", Some(lifetime)) => TypeShape::Cow {
           fixed: lifetime.ident == "static",
         },
+        ("String", _) if last.arguments.is_none() => TypeShape::Text,
+        (name, _)
+          if last.arguments.is_none()
+            && path.leading_colon.is_none()
+            && path.segments.len() == 1 =>
+        {
+          match name {
+            "str" => TypeShape::Text,
+            _ if NUMBERS.contains(&name) => TypeShape::Number,
+            _ => TypeShape::Other,
+          }
+        }
         (name, _) => container(name, &last.arguments, params),
       }
     }),
