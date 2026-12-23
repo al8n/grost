@@ -175,19 +175,11 @@ impl<'de> Decode<'de, Groto, Fixed> for Wide {
   fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
     <u32 as Decode<'de, Groto, Fixed>>::decode(r, cx).map(Self)
   }
-
-  fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, Groto, Fixed>>::decode(r, cx)
-  }
 }
 
 impl<'de> Decode<'de, Groto, Varints> for Wide {
   fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
     <u32 as Decode<'de, Groto, Varints>>::decode(r, cx).map(Self)
-  }
-
-  fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, Groto, Varints>>::decode(r, cx)
   }
 }
 

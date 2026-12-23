@@ -29,6 +29,10 @@ pub trait Marker: Sealed {
   type Selector: Selector;
   /// Whether a value may be null.
   const NULLABLE: bool = false;
+  /// Whether a second record of a field adds to the first under
+  /// [`ProtobufMerge`](crate::context::DuplicateFieldPolicy::ProtobufMerge), as with a list, a set, a
+  /// map and a message. Otherwise it takes the place of the first, as with every leaf.
+  const MERGES: bool;
 }
 
 /// What a map's key and a set's element may be: every leaf but a float. Two such values are equal
@@ -124,41 +128,50 @@ impl<M> Sealed for NullMarker<M> {}
 
 impl<S, W> Marker for ScalarMarker<S, W> {
   type Selector = ();
+  const MERGES: bool = false;
 }
 
 impl Marker for StringMarker {
   type Selector = ();
+  const MERGES: bool = false;
 }
 
 impl Marker for BytesMarker {
   type Selector = ();
+  const MERGES: bool = false;
 }
 
 impl<E> Marker for EnumMarker<E> {
   type Selector = ();
+  const MERGES: bool = false;
 }
 
 impl<T: Message> Marker for ObjectMarker<T> {
   type Selector = <T as Selectable>::Selector;
+  const MERGES: bool = true;
 }
 
 impl<M: Marker> Marker for ListMarker<M> {
   type Selector = M::Selector;
+  const MERGES: bool = true;
 }
 
 /// A set is taken whole or not at all.
 impl<M: Marker> Marker for SetMarker<M> {
   type Selector = ();
+  const MERGES: bool = true;
 }
 
 /// A selector is about the values. A key is always whole.
 impl<K: Marker, V: Marker> Marker for MapMarker<K, V> {
   type Selector = V::Selector;
+  const MERGES: bool = true;
 }
 
 impl<M: Marker> Marker for NullMarker<M> {
   type Selector = M::Selector;
   const NULLABLE: bool = true;
+  const MERGES: bool = M::MERGES;
 }
 
 impl<F: Flavor, M: Wire<F>> Wire<F> for ListMarker<M> {

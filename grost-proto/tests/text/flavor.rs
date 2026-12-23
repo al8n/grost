@@ -334,15 +334,6 @@ macro_rules! partial_decode {
       ) -> Result<Self, DecodeError> {
         <Self as Decode<'de, Json, $marker>>::decode(r, cx)
       }
-
-      fn partial_merge(
-        self,
-        r: &mut Reader<'de>,
-        _: &(),
-        cx: &mut DecodeCx<'_, Json>,
-      ) -> Result<Self, DecodeError> {
-        <Self as Decode<'de, Json, $marker>>::decode(r, cx)
-      }
     }
   };
 }
@@ -358,8 +349,6 @@ macro_rules! shape {
     }
 
     impl Shape<Json> for $ty {
-      const MERGES: bool = false;
-
       type Ref<$l>
         = $borrowed
       where
@@ -466,10 +455,6 @@ macro_rules! number {
       fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Json>) -> Result<Self, DecodeError> {
         r.digits()
       }
-
-      fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Json>) -> Result<Self, DecodeError> {
-        <Self as Decode<'de, Json, ScalarMarker<$ty, Number>>>::decode(r, cx)
-      }
     }
 
     partial_encode!(ScalarMarker<$ty, Number>, $ty);
@@ -543,19 +528,11 @@ impl<'de: 'a, 'a> Decode<'de, Json, StringMarker> for &'a str {
   fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Json>) -> Result<Self, DecodeError> {
     r.text()
   }
-
-  fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Json>) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, Json, StringMarker>>::decode(r, cx)
-  }
 }
 
 impl<'de> Decode<'de, Json, StringMarker> for String {
   fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Json>) -> Result<Self, DecodeError> {
     r.text().map(String::from)
-  }
-
-  fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Json>) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, Json, StringMarker>>::decode(r, cx)
   }
 }
 partial_decode!(StringMarker, String);

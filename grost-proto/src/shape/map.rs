@@ -423,8 +423,6 @@ where
   V: Shape<F>,
   <K as Encodable<F>>::Element: KeyMarker,
 {
-  const MERGES: bool = true;
-
   type Ref<'a>
     = Vec<(K::Ref<'a>, V::Ref<'a>)>
   where

@@ -172,8 +172,6 @@ mod shapes {
   use crate::shape::Shape;
 
   impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
-    const MERGES: bool = T::MERGES;
-
     type Ref<'a>
       = Option<T::Ref<'a>>
     where

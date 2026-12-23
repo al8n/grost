@@ -199,14 +199,6 @@ pub trait Shape<F: Flavor>:
   + DecodeOwned<F, <Self as Encodable<F>>::Element>
   + DecodeOwned<F, <Self as Encodable<F>>::Single>
 {
-  /// Whether [`Decode::merge`] adds a second value to the first. It is `false` where the second takes
-  /// the place of the first, as with a number, a text or an enum. An `Option` and a pointer say what
-  /// their `T` says.
-  ///
-  /// A borrowed shape cannot add one value to another. So where this is `true` it refuses the second. It
-  /// has no default, as [`Decode::merge`] has none.
-  const MERGES: bool;
-
   /// The whole value, borrowed.
   type Ref<'a>: Borrowed<F, Self::Element, Self> + Borrowed<F, Self::Single, Self>
   where

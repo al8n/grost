@@ -17,7 +17,7 @@ use crate::{
   error::DecodeErrorKind,
   groto::{Context, Groto},
   limits::Limits,
-  marker::StringMarker,
+  marker::{Marker, StringMarker},
   testing::{Single, borrow, read, read_within, refusals, same, written, written_part},
 };
 
@@ -399,7 +399,11 @@ fn what_a_second_record_is_charged() {
 #[test]
 fn what_adds_up() {
   fn adds<T: Shape<Groto>>() -> bool {
-    <T as Shape<Groto>>::MERGES
+    assert_eq!(
+      <Single<T>>::MERGES,
+      <<T as Encodable<Groto>>::Value>::MERGES
+    );
+    <Single<T>>::MERGES
   }
   assert!(!adds::<u32>() && !adds::<bool>() && !adds::<f64>() && !adds::<char>());
   assert!(!adds::<String>() && !adds::<Cow<'static, str>>() && !adds::<Rc<str>>());

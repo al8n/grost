@@ -438,8 +438,6 @@ macro_rules! groto_codec {
     $($rest:tt)*
   ) => {
     impl<$($generics)*> $crate::shape::Shape<$crate::groto::Groto> for $message {
-      const MERGES: ::core::primitive::bool = true;
-
       type Ref<$a>
         = $lent
       where

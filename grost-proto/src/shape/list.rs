@@ -322,8 +322,6 @@ mod owned {
   }
 
   impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
-    const MERGES: bool = true;
-
     type Ref<'a>
       = T::ListRef<'a>
     where

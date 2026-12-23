@@ -100,15 +100,6 @@ macro_rules! varint_codec {
         let value: Result<$ty, $crate::error::DecodeErrorKind> = $from;
         value.map_err(|kind| $crate::error::DecodeError::new(kind, at))
       }
-
-      #[inline]
-      fn merge(
-        self,
-        r: &mut $crate::groto::Reader<'de>,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
-      ) -> Result<Self, $crate::error::DecodeError> {
-        <Self as $crate::codec::Decode<'de, $crate::groto::Groto, $crate::marker::ScalarMarker<$schema, $crate::groto::encoding::Varint>>>::decode(r, cx)
-      }
     }
 
     $crate::shape::leaf::leaf_partial_encode!(
@@ -170,15 +161,6 @@ macro_rules! fixed_codec {
         let $bytes: [u8; $width] = r.array()?;
         let value: Result<$ty, $crate::error::DecodeErrorKind> = $from;
         value.map_err(|kind| $crate::error::DecodeError::new(kind, at))
-      }
-
-      #[inline]
-      fn merge(
-        self,
-        r: &mut $crate::groto::Reader<'de>,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
-      ) -> Result<Self, $crate::error::DecodeError> {
-        <Self as $crate::codec::Decode<'de, $crate::groto::Groto, $crate::marker::ScalarMarker<$schema, $encoding>>>::decode(r, cx)
       }
     }
 

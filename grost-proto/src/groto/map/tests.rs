@@ -314,11 +314,6 @@ impl<'de> Decode<'de, Groto, StringMarker> for Caseless {
   fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
     <String as Decode<'de, Groto, StringMarker>>::decode(r, cx).map(Self)
   }
-
-  #[inline]
-  fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, Groto, StringMarker>>::decode(r, cx)
-  }
 }
 
 /// Of two keys, or two elements, that are equal, the first one stays, as in every container of std.
@@ -396,11 +391,6 @@ fn a_key_that_is_not_read_whole() {
   impl<'de> Decode<'de, Groto, StringMarker> for Short {
     fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
       r.take(1).map(|_| Self)
-    }
-
-    #[inline]
-    fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-      <Self as Decode<'de, Groto, StringMarker>>::decode(r, cx)
     }
   }
   type Map = MapMarker<StringMarker, ScalarMarker<bool, Fixed8>>;

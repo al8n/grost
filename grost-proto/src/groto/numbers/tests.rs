@@ -113,11 +113,6 @@ impl<'de, const EVERY: bool> Decode<'de, Groto, Fixed> for Counted<EVERY> {
     DECODED.set(DECODED.get() + 1);
     <u32 as Decode<'de, Groto, Fixed>>::decode(r, cx).map(Self)
   }
-
-  #[inline]
-  fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, Groto, Fixed>>::decode(r, cx)
-  }
 }
 
 /// What a view of the list says, and how many numbers were decoded for it.

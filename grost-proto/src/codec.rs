@@ -87,11 +87,11 @@ pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
 
   /// One more record of the same field, under [`ProtobufMerge`], where records add up. A container adds
   /// the new elements, a message reads the record into itself, and an `Option` and a pointer hand it
-  /// inward. Where a later value takes the place of an earlier one, as with a number or a text, it is
-  /// `Self::decode(r, cx)`.
+  /// inward. Nobody asks for it where the marker says that a later value
+  /// [takes the place](crate::marker::Marker::MERGES) of an earlier one, as with a number or a text.
   ///
-  /// There is no default: a container that forgot this would lose what came first, and nobody would
-  /// hear of it.
+  /// So there is a default for those alone. A container that leaves this out does not compile where it
+  /// is read, for it would lose what came first.
   ///
   /// # Errors
   ///
@@ -101,7 +101,11 @@ pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
   /// so is a [`MemoryLimit`](DecodeErrorKind::MemoryLimit) for the two together.
   ///
   /// [`ProtobufMerge`]: crate::context::DuplicateFieldPolicy::ProtobufMerge
-  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError>;
+  #[inline]
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+    const { assert!(!M::MERGES, "what adds up needs a `merge` of its own") }
+    Self::decode(r, cx)
+  }
 }
 
 /// Reads what a selector wants of a value.
@@ -134,13 +138,8 @@ pub trait PartialDecode<'de, F: Flavor, M: Wire<F>>: Sized {
 
   /// One more record of the same field, under [`ProtobufMerge`], where records add up. A container adds
   /// the new elements, a message reads the record into itself, and an `Option` and a pointer hand it
-  /// inward. Where a later value takes the place of an earlier one, as with a number or a text, it is
-  /// `Self::partial_decode(r, sel, cx)`.
-  ///
-  /// There is no default: a container that forgot this would lose what came first, and nobody would
-  /// hear of it.
-  ///
-  /// It has a name of its own, because many types are read in both ways.
+  /// inward. It has a default as [`Decode::merge`] has one, and a name of its own, because many types
+  /// are read in both ways.
   ///
   /// # Errors
   ///
@@ -150,12 +149,21 @@ pub trait PartialDecode<'de, F: Flavor, M: Wire<F>>: Sized {
   /// so is a [`MemoryLimit`](DecodeErrorKind::MemoryLimit) for the two together.
   ///
   /// [`ProtobufMerge`]: crate::context::DuplicateFieldPolicy::ProtobufMerge
+  #[inline]
   fn partial_merge(
     self,
     r: &mut F::Reader<'de>,
     sel: &M::Selector,
     cx: &mut DecodeCx<'_, F>,
-  ) -> Result<Self, DecodeError>;
+  ) -> Result<Self, DecodeError> {
+    const {
+      assert!(
+        !M::MERGES,
+        "what adds up needs a `partial_merge` of its own"
+      )
+    }
+    Self::partial_decode(r, sel, cx)
+  }
 }
 
 /// How one element of a container is written: [whole](Whole), or [through a selector](Select).

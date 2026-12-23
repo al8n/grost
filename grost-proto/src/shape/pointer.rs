@@ -261,8 +261,6 @@ mod owned {
       where
         $($bound)*
       {
-        const MERGES: bool = T::MERGES;
-
         type Ref<'a>
           = Box<T::Ref<'a>>
         where

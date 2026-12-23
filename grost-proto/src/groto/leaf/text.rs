@@ -60,11 +60,6 @@ impl<'de: 'a, 'a> Decode<'de, Groto, StringMarker> for &'a str {
     core::str::from_utf8(text.rest())
       .map_err(|_| DecodeError::new(DecodeErrorKind::InvalidUtf8, text.offset()))
   }
-
-  #[inline]
-  fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, Groto, StringMarker>>::decode(r, cx)
-  }
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -126,11 +121,6 @@ mod owned {
           cx.budget().charge_elements($text.len() + size_of::<$beside>(), 1, at)?;
           Ok($from)
         }
-
-        #[inline]
-        fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-          <Self as Decode<'de, Groto, StringMarker>>::decode(r, cx)
-        }
       }
 
       leaf_partial_decode!(Groto, StringMarker, $ty);
@@ -144,8 +134,6 @@ mod owned {
       }
 
       impl Shape<Groto> for $ty {
-        const MERGES: bool = false;
-
         type Ref<'a>
           = &'a str
         where

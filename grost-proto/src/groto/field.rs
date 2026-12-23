@@ -3,14 +3,14 @@
 //! The derive calls it, and the two are released in one step. So it can change in any release.
 
 use super::{
-  Groto, Key, NULL_ELEMENT, Out, Reader, Record, SingleOf, WireType, identifier, read_entry,
-  stream::StreamIds,
+  Groto, Key, NULL_ELEMENT, Out, Reader, Record, SingleOf, ValueOf, WireType, identifier,
+  read_entry, stream::StreamIds,
 };
 use crate::{
   codec::{Decode, Grow, ItemWriter, PartialDecode, PartialEncode, Select, Whole},
   context::{DecodeCx, DuplicateFieldPolicy, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
-  marker::Wire,
+  marker::{Marker, Wire},
   selector::Want,
   shape::{Encodable, Selectable, Shape},
 };
@@ -361,7 +361,7 @@ pub struct Taken(());
 ///
 /// | `Refuse` | `LastWins` | `ProtobufMerge` |
 /// |---|---|---|
-/// | [`DuplicateField`](DecodeErrorKind::DuplicateField) | it takes the place | it is read into the first one by [`Decode::merge`]. A borrowed shape refuses it, as `Refuse` does, unless it [takes the place](Shape::MERGES) anyway |
+/// | [`DuplicateField`](DecodeErrorKind::DuplicateField) | it takes the place | it is read into the first one by [`Decode::merge`]. A borrowed shape refuses it, as `Refuse` does, unless it [takes the place](Marker::MERGES) anyway |
 ///
 /// A message has a container either as one packed record or as any number of elements:
 ///
@@ -397,7 +397,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     M: Wire<Groto>,
     T: Decode<'de, Groto, M>,
   {
-    self.one(slot, T::decode, T::merge)
+    self.one(slot, M::MERGES, T::decode, T::merge)
   }
 
   /// What `want` wants of one value. Where that is nothing, the record is passed over.
@@ -417,6 +417,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     let read = want.through(|part| {
       self.one(
         slot,
+        M::MERGES,
         |r, cx| T::partial_decode(r, part, cx),
         |old, r, cx| old.partial_merge(r, part, cx),
       )
@@ -435,7 +436,7 @@ impl<'de> Incoming<'_, 'de, '_> {
   where
     T: Shape<Groto> + 'de,
   {
-    self.one_lent(slot, T::MERGES, T::decode_ref)
+    self.one_lent(slot, <SingleOf<T>>::MERGES, T::decode_ref)
   }
 
   /// What `want` wants of one value of a borrowed shape. Where that is nothing, the record is passed
@@ -452,8 +453,11 @@ impl<'de> Incoming<'_, 'de, '_> {
   where
     T: Shape<Groto> + 'de,
   {
-    let read = want
-      .through(|part| self.one_lent(slot, T::MERGES, |r, cx| T::decode_partial_ref(r, part, cx)));
+    let read = want.through(|part| {
+      self.one_lent(slot, <ValueOf<T>>::MERGES, |r, cx| {
+        T::decode_partial_ref(r, part, cx)
+      })
+    });
     read.unwrap_or_else(|| self.skip())
   }
 
@@ -681,10 +685,12 @@ impl<'de> Incoming<'_, 'de, '_> {
     Ok(Taken(()))
   }
 
-  /// One value. `merge` reads a second one into the first, where the policy asks for that.
+  /// One value. `merge` reads a second one into the first, where the policy asks for that and the value
+  /// `merges`.
   fn one<T>(
     &mut self,
     slot: &mut Option<T>,
+    merges: bool,
     decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
     merge: impl FnOnce(T, &mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
   ) -> Result<Taken, DecodeError> {
@@ -694,7 +700,7 @@ impl<'de> Incoming<'_, 'de, '_> {
       (Some(_), DuplicateFieldPolicy::Refuse) => {
         return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
       }
-      (Some(old), DuplicateFieldPolicy::ProtobufMerge) => Some(old),
+      (Some(old), DuplicateFieldPolicy::ProtobufMerge) if merges => Some(old),
       _ => None,
     };
     *slot = Some(match old {

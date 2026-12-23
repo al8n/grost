@@ -281,8 +281,6 @@ where
   T: Shape<F> + OwnedShape<Partial = T> + Selectable<Selector = (), Null = Never> + Ord,
   <T as Encodable<F>>::Element: KeyMarker,
 {
-  const MERGES: bool = true;
-
   type Ref<'a>
     = T::ListRef<'a>
   where
