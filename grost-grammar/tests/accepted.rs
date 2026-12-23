@@ -3,7 +3,9 @@
 mod common;
 
 use common::{field, first_field, kept, model};
-use grost_grammar::{FieldModel, ItemKind, ItemModel, generated_names, inline_capacity};
+use grost_grammar::{
+  FieldModel, ItemKind, ItemModel, Named, generated_names, inline_capacity, name_clash,
+};
 
 #[test]
 fn each_accepted_field() {
@@ -352,7 +354,7 @@ fn handle_sizes() {
 #[test]
 fn the_names_that_an_item_takes() {
   assert_eq!(
-    generated_names(ItemKind::Message, "User"),
+    generated_names(Named::new(ItemKind::Message, "User", false)),
     [
       "User",
       "PartialUser",
@@ -370,10 +372,10 @@ fn the_names_that_an_item_takes() {
     ]
   );
   assert_eq!(
-    generated_names(ItemKind::Union, "User"),
-    generated_names(ItemKind::Message, "User")
+    generated_names(Named::new(ItemKind::Union, "User", false)),
+    generated_names(Named::new(ItemKind::Message, "User", false))
   );
-  let interface = generated_names(ItemKind::Interface, "Node");
+  let interface = generated_names(Named::new(ItemKind::Interface, "Node", false));
   assert_eq!(interface.len(), 28);
   for name in [
     "Node",
@@ -385,5 +387,145 @@ fn the_names_that_an_item_takes() {
   ] {
     assert!(interface.iter().any(|found| found == name), "{name}");
   }
-  assert_eq!(generated_names(ItemKind::Enum, "r#Role"), ["Role"]);
+  assert_eq!(
+    generated_names(Named::new(ItemKind::Enum, "r#Role", false)),
+    ["Role"]
+  );
+}
+
+#[test]
+fn a_type_that_borrows_takes_four_names() {
+  let event = Named::new(ItemKind::Message, "Event", true);
+  assert_eq!(
+    generated_names(event),
+    ["Event", "EventSelector", "EventIndex", "EventEncoder"]
+  );
+  assert_eq!(
+    name_clash([event, Named::new(ItemKind::Message, "EventRef", false)]),
+    None
+  );
+}
+
+/// The `borrows`, `unreadable` and `lent` of the message or union that `src` is, the two spans as
+/// the columns they cover.
+type Borrowed = (Option<(usize, usize)>, Option<(usize, usize)>, Vec<String>);
+
+fn borrowed(src: &str) -> Borrowed {
+  let columns = |span: &proc_macro2::Span| (span.start().column, span.end().column);
+  let (borrows, unreadable, lent) = match model(src) {
+    ItemModel::Message(message) => (
+      message.borrows().map(columns),
+      message.unreadable().map(columns),
+      message.lent().to_vec(),
+    ),
+    ItemModel::Union(union) => (
+      union.borrows().map(columns),
+      union.unreadable().map(columns),
+      union.lent().to_vec(),
+    ),
+    other => panic!("{src}: {other:?}"),
+  };
+  let lent = lent.iter().map(ToString::to_string).collect();
+  (borrows, unreadable, lent)
+}
+
+/// A field of type `ty` under `#[grost(words)]`, in a type with the lifetime `'a`. `«` marks what
+/// cannot be lent.
+#[track_caller]
+fn read_as(words: &str, ty: &str, lent: &[&str]) {
+  let marked = format!("struct E<'a> {{ #[grost(tag = 1{words})] a: {ty} }}");
+  let at = marked.find('«').map(|byte| marked[..byte].chars().count());
+  let src = marked.replace(['«', '»'], "");
+  let end = marked
+    .find('»')
+    .map(|byte| marked[..byte].chars().count() - 1);
+  let (borrows, unreadable, found) = borrowed(&src);
+  assert_eq!(borrows, Some((9, 11)), "{src}");
+  assert_eq!(unreadable, at.zip(end), "{src}");
+  assert_eq!(found, lent, "{src}");
+}
+
+#[test]
+fn what_an_input_can_lend() {
+  read_as("", "&'a str", &["a"]);
+  read_as(", bytes", "&'a [u8]", &["a"]);
+  read_as("", "Address<'a>", &["a"]);
+  read_as("", "Box<&'a str>", &["a"]);
+  read_as("", "Cow<'a, str>", &[]);
+  read_as("", "Cow<'static, str>", &[]);
+  read_as("", "cower::Cow<'a, str, Inline>", &[]);
+  read_as(", list(bytes)", "Vec<&'a [u8]>", &["a"]);
+  read_as(", nullable(list(bytes))", "Option<Vec<&'a [u8]>>", &["a"]);
+  read_as(", presence(bytes)", "Presence<&'a [u8]>", &["a"]);
+  read_as(", list(bytes)", "SmallVec<[&'a [u8]; 4]>", &["a"]);
+  read_as(", map(value(bytes))", "HashMap<&'a str, &'a [u8]>", &["a"]);
+  read_as("", "Lines<'a>", &["a"]);
+}
+
+#[test]
+fn what_no_input_can_lend() {
+  read_as("", "«&»'a User", &[]);
+  read_as("", "Vec<«&»'a User>", &[]);
+  read_as("", "Option<«&»'a [u32]>", &[]);
+  read_as("", "«&»'a [u8]", &[]);
+  read_as("", "«&»'a mut str", &[]);
+  read_as("", "«&»'a &'a str", &[]);
+  read_as("", "«&»'static str", &[]);
+  read_as("", "Page<«&»'a User>", &[]);
+  read_as("", "Page<«&»'a str>", &[]);
+  read_as(", list(bytes)", "Ring<«&»'a [u8]>", &[]);
+  read_as(", map(key(bytes))", "HashMap<&'a [u8], «&»'a [u8]>", &["a"]);
+  read_as("", "Address<«'static»>", &[]);
+}
+
+#[test]
+fn a_skipped_field_is_not_looked_at() {
+  let src = "struct E<'a> { #[grost(skip)] p: PhantomData<&'a ()>, #[grost(tag = 1)] a: u32 }";
+  assert_eq!(borrowed(src), (Some((9, 11)), None, Vec::new()));
+  let src = "struct S { #[grost(skip)] s: &'static str, #[grost(tag = 1)] a: u32 }";
+  assert_eq!(borrowed(src), (None, None, Vec::new()));
+}
+
+#[test]
+fn a_type_that_owns_borrows_nothing() {
+  for (words, ty) in [
+    ("", "Cow<'static, str>"),
+    ("", "Vec<Cow<'static, str>>"),
+    (", nullable(bytes)", "Option<Cow<'static, [u8]>>"),
+  ] {
+    let src = format!("struct S {{ #[grost(tag = 1{words})] a: {ty} }}");
+    assert_eq!(borrowed(&src), (None, None, Vec::new()), "{src}");
+  }
+}
+
+#[test]
+fn each_lifetime_is_lent_by_what_holds_it() {
+  for (words, ty, lent) in [
+    ("", "Cow<'b, str>", &["a"][..]),
+    (", borrow", "Cow<'b, str>", &["a", "b"]),
+    ("", "Address<'b>", &["a", "b"]),
+  ] {
+    let src = format!(
+      "struct E<'a, 'b> {{ #[grost(tag = 1)] a: &'a str, #[grost(tag = 2{words})] b: {ty} }}"
+    );
+    assert_eq!(borrowed(&src).2, lent, "{src}");
+  }
+}
+
+#[test]
+fn borrow_stands_on_a_cow() {
+  read_as(", borrow", "Cow<'a, str>", &["a"]);
+  read_as(", borrow", "Option<Cow<'a, str>>", &["a"]);
+  read_as(", borrow, bytes", "Cow<'a, [u8]>", &["a"]);
+  read_as(", borrow, nullable(bytes)", "Option<Cow<'a, [u8]>>", &["a"]);
+  read_as(", borrow", "cower::Cow<'a, str, Inline>", &["a"]);
+}
+
+#[test]
+fn a_union_borrows_as_a_message_does() {
+  let src = "enum Media<'a> { #[grost(number = 1)] E(Event<'a>) }";
+  assert_eq!(borrowed(src), (Some((11, 13)), None, vec!["a".to_owned()]));
+  let src = "enum Media<'a> { #[grost(number = 1)] U(&'a User) }";
+  let at = src.find('&').expect("a reference");
+  assert_eq!(borrowed(src).1, Some((at, at + 1)));
 }

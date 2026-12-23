@@ -59,8 +59,8 @@ impl Place {
   const fn takes(self) -> &'static str {
     match self {
       Self::RustField => {
-        "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `nullable`, `list`, `set`, \
-         `map`, `bytes`, `string`, `wire`, `packed` and `as`"
+        "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `borrow`, `nullable`, `list`, \
+         `set`, `map`, `bytes`, `string`, `wire`, `packed` and `as`"
       }
       Self::SchemaField => {
         "A field takes: `stream`, `presence`, `inline`, `nullable`, `list`, `set`, `map`, `wire` \
@@ -200,8 +200,19 @@ pub enum RefusalKind {
   NoBinaryFlavor(String),
   /// A word without its value, or with one it does not take.
   WrongValue(String, Takes),
-  /// A type with a lifetime parameter. The type's name.
-  Borrows(String),
+  /// A word that asks for a form that a type with borrowed fields does not have.
+  BorrowedForm {
+    /// The word.
+    word: String,
+    /// The type's name.
+    name: String,
+  },
+  /// A field that borrows, in a type without a lifetime parameter. The type's name.
+  BorrowsWithoutLifetime(String),
+  /// `borrow` on a field that holds no `Cow`.
+  BorrowOfNoCow,
+  /// `borrow` on a `Cow<'static, ..>`.
+  BorrowOfStaticCow,
   /// A struct without named fields, or a `union`.
   NoNamedFields,
   /// Empty variants beside full ones.
@@ -376,11 +387,22 @@ impl fmt::Display for RefusalKind {
           "`{word}` takes types in parentheses: `{word}(User, Post)`"
         ),
       },
-      Self::Borrows(name) => write!(
+      Self::BorrowedForm { word, name } => write!(
         f,
-        "a type that borrows comes from the one that owns. Write `{name}` with owned fields. grost \
-         generates `{name}Ref<'a>` from it, to read without a copy, and `{name}Encoder`, to write \
-         from borrowed data without one"
+        "`{word}` asks for a form that a type with borrowed fields does not have. Write `{name}` \
+         with owned fields: grost generates it from that type"
+      ),
+      Self::BorrowsWithoutLifetime(name) => write!(
+        f,
+        "`{name}` has no lifetime, and this field borrows. Write a type that owns, such as \
+         `String`, or give the type a lifetime: `{name}<'a>`, and `&'a str` here"
+      ),
+      Self::BorrowOfNoCow => f.write_str(
+        "`borrow` stands on a field that holds a `Cow`, which owns what is read without the word",
+      ),
+      Self::BorrowOfStaticCow => f.write_str(
+        "a `Cow<'static, ..>` has no lifetime to borrow for. Write `Cow<'a, ..>`, with a lifetime \
+         of the type",
       ),
       Self::NoNamedFields => {
         f.write_str("a message has named fields. For a type around one number, see `grost::leaf!`")

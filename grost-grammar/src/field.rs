@@ -135,6 +135,7 @@ pub struct KeptField<S> {
   tag: Option<Spanned<u32, S>>,
   presence: Option<S>,
   stream: Option<S>,
+  borrow: Option<S>,
   layer: Layer<S>,
   inline: Option<Spanned<u32, S>>,
   json: Vec<Entry<S>>,
@@ -154,6 +155,11 @@ impl<S> KeptField<S> {
   /// Where `stream` stands.
   pub const fn stream(&self) -> Option<&S> {
     self.stream.as_ref()
+  }
+
+  /// Where `borrow` stands: a `Cow` is then read as borrowed.
+  pub const fn borrow(&self) -> Option<&S> {
+    self.borrow.as_ref()
   }
 
   /// The layers of the field's type. With `presence`, the layer inside it.
@@ -197,6 +203,7 @@ struct Own<'e, S> {
   stream: Option<&'e Entry<S>>,
   presence: Option<&'e Entry<S>>,
   json: Option<&'e Entry<S>>,
+  borrow: Option<&'e Entry<S>>,
   inline: Option<&'e Entry<S>>,
 }
 
@@ -219,6 +226,7 @@ pub(crate) fn read<S: Clone>(
     stream: None,
     presence: None,
     json: None,
+    borrow: None,
     inline: None,
   };
   let mut rest = Vec::new();
@@ -228,6 +236,7 @@ pub(crate) fn read<S: Clone>(
       "tag" if rust => &mut own.tag,
       "skip" if rust => &mut own.skip,
       "json" if rust => &mut own.json,
+      "borrow" if rust => &mut own.borrow,
       "stream" => &mut own.stream,
       "presence" => &mut own.presence,
       "inline" if !rust => &mut own.inline,
@@ -292,6 +301,24 @@ pub(crate) fn read<S: Clone>(
     Some(entry.word().span().clone())
   });
 
+  let borrow = own.borrow.and_then(|entry| {
+    if !matches!(entry.value(), Value::Bare) {
+      reader.wrong_value(entry, Takes::Nothing);
+      return None;
+    }
+    match cow(&cx.shape) {
+      Some(false) => Some(entry.word().span().clone()),
+      Some(true) => {
+        reader.refuse_word(RefusalKind::BorrowOfStaticCow, entry);
+        None
+      }
+      None => {
+        reader.refuse_word(RefusalKind::BorrowOfNoCow, entry);
+        None
+      }
+    }
+  });
+
   let json = own.json.map_or_else(Vec::new, |entry| {
     let Value::Group(words) = entry.value() else {
       reader.wrong_value(entry, Takes::Group);
@@ -345,6 +372,7 @@ pub(crate) fn read<S: Clone>(
     tag,
     presence: presence.map(|entry| entry.word().span().clone()),
     stream,
+    borrow,
     layer,
     inline,
     json,
@@ -410,6 +438,15 @@ fn under_presence<S: Clone>(
     }
   }
   reader.layer(&entries, Level::Presence, at)
+}
+
+/// The `Cow` that a field holds, itself or in an `Option`, and whether its lifetime is `'static`.
+fn cow(shape: &TypeShape) -> Option<bool> {
+  match shape {
+    TypeShape::Cow { fixed } => Some(*fixed),
+    TypeShape::One(Some(name), element) if name == "Option" => cow(element),
+    _ => None,
+  }
 }
 
 /// Whether the words leave it possible that the layer is a list, a set or a map.

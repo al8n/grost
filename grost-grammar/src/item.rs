@@ -8,6 +8,7 @@ use crate::{
   field::{self, FieldCx, FieldModel, Flavors, Front, inline_capacity},
   layer::TypeShape,
   refusal::{Place, Refusal, RefusalKind, Takes, TypeWordFault},
+  rust::Lending,
 };
 
 /// What an item is.
@@ -73,14 +74,40 @@ pub enum ItemModel<S> {
   Union(UnionModel<S>),
 }
 
+/// What a type borrows.
+#[derive(Debug, Clone)]
+struct Borrowing<S> {
+  borrows: Option<S>,
+  unreadable: Option<S>,
+  lent: Vec<Ident>,
+}
+
 /// A message.
 #[derive(Debug, Clone)]
 pub struct MessageModel<S> {
   options: TypeOptions<S>,
+  borrowing: Borrowing<S>,
   fields: Vec<(Ident, FieldModel<S>)>,
 }
 
 impl<S> MessageModel<S> {
+  /// The first lifetime parameter. `None`: the type owns what it holds.
+  pub const fn borrows(&self) -> Option<&S> {
+    self.borrowing.borrows.as_ref()
+  }
+
+  /// In a type that borrows, the first thing that no input can lend. With one, the type is written
+  /// and never read.
+  pub const fn unreadable(&self) -> Option<&S> {
+    self.borrowing.unreadable.as_ref()
+  }
+
+  /// The lifetime parameters that an input has to outlive, for the type to be read from it. Without
+  /// their `'`.
+  pub fn lent(&self) -> &[Ident] {
+    &self.borrowing.lent
+  }
+
   /// The options of the type.
   pub const fn options(&self) -> &TypeOptions<S> {
     &self.options
@@ -146,11 +173,29 @@ impl<S> EnumModel<S> {
 #[derive(Debug, Clone)]
 pub struct UnionModel<S> {
   options: TypeOptions<S>,
+  borrowing: Borrowing<S>,
   members: Vec<(Ident, Option<Spanned<u32, S>>)>,
   unknown: Option<Ident>,
 }
 
 impl<S> UnionModel<S> {
+  /// The first lifetime parameter. `None`: the type owns what it holds.
+  pub const fn borrows(&self) -> Option<&S> {
+    self.borrowing.borrows.as_ref()
+  }
+
+  /// In a type that borrows, the first thing that no input can lend. With one, the type is written
+  /// and never read.
+  pub const fn unreadable(&self) -> Option<&S> {
+    self.borrowing.unreadable.as_ref()
+  }
+
+  /// The lifetime parameters that an input has to outlive, for the type to be read from it. Without
+  /// their `'`.
+  pub fn lent(&self) -> &[Ident] {
+    &self.borrowing.lent
+  }
+
   /// The options of the type.
   pub const fn options(&self) -> &TypeOptions<S> {
     &self.options
@@ -170,8 +215,8 @@ impl<S> UnionModel<S> {
 /// A derive's input, taken apart.
 pub(crate) struct Item {
   pub(crate) name: Ident,
-  /// The `'a` of each lifetime parameter.
-  pub(crate) lifetimes: Vec<Span>,
+  /// The lifetime parameters, as they are declared.
+  pub(crate) lifetimes: Vec<syn::Lifetime>,
   pub(crate) params: Vec<String>,
   pub(crate) words: Vec<Entry<Span>>,
   pub(crate) body: Body,
@@ -189,6 +234,7 @@ pub(crate) struct FieldItem {
   pub(crate) name: Ident,
   pub(crate) words: Vec<Entry<Span>>,
   pub(crate) shape: TypeShape,
+  pub(crate) ty: syn::Type,
 }
 
 pub(crate) struct VariantItem {
@@ -198,6 +244,8 @@ pub(crate) struct VariantItem {
   pub(crate) holds: usize,
   /// Whether the one thing it holds has a name.
   pub(crate) named: bool,
+  /// The types of what it holds.
+  pub(crate) types: Vec<syn::Type>,
   /// The type parameter that is all the variant holds, and where it is written.
   pub(crate) parameter: Option<(String, Span)>,
 }
@@ -333,6 +381,25 @@ fn flavors(entry: Option<&Entry<Span>>, out: &mut Refusals<'_>) -> Flavors {
   }
 }
 
+/// Refuses the words that ask for a form that a type with borrowed fields does not have, and drops
+/// them.
+fn owned_forms_alone(words: &mut TypeWords<'_>, name: &str, out: &mut Refusals<'_>) {
+  for slot in [
+    &mut words.lazy,
+    &mut words.unknown_inline,
+    &mut words.interface,
+  ] {
+    if let Some(entry) = slot.take() {
+      let word = entry.word().value().clone();
+      let kind = RefusalKind::BorrowedForm {
+        word,
+        name: name.to_owned(),
+      };
+      out.word(kind, entry);
+    }
+  }
+}
+
 fn options(words: &TypeWords<'_>, flavors: Flavors, out: &mut Refusals<'_>) -> TypeOptions<Span> {
   let lazy = words.lazy.map(|entry| {
     out.bare(entry);
@@ -428,6 +495,7 @@ fn implementors(
 fn fields(
   items: Vec<FieldItem>,
   flavors: Flavors,
+  lending: &mut Lending<'_>,
   refusals: &mut Vec<Refusal<Span>>,
 ) -> Vec<(Ident, FieldModel<Span>)> {
   let mut tags: Vec<(u32, String)> = Vec::new();
@@ -442,6 +510,12 @@ fn fields(
       item.shape,
     );
     let model = field::read(&item.words, &cx, refusals);
+    if let FieldModel::Kept(kept) = &model
+      && let Some(span) = lending.look(&item.ty, Some(kept.layer()), kept.borrow().is_some())
+    {
+      let kind = RefusalKind::BorrowsWithoutLifetime(lending.name().to_owned());
+      refusals.push(Refusal::new(kind, span));
+    }
     if let FieldModel::Kept(kept) = &model
       && let Some(tag) = kept.tag()
     {
@@ -617,17 +691,29 @@ fn variants(
   Variants { numbers, unknown }
 }
 
+/// What the walk over the fields found.
+fn borrowing(lending: Lending<'_>, item: &Item) -> Borrowing<Span> {
+  Borrowing {
+    borrows: item.lifetimes.first().map(syn::Lifetime::span),
+    unreadable: lending.unreadable(),
+    lent: lending.lent(),
+  }
+}
+
 /// Reads an item, adding its faults to `refusals`. The model is meaningful only if it added none.
 pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemModel<Span> {
   let mut out = Refusals(refusals);
-  for lifetime in &item.lifetimes {
-    out.add(RefusalKind::Borrows(plain(&item.name)), *lifetime);
-  }
   let entries = std::mem::take(&mut item.words);
-  let words = TypeWords::sort(&entries, &mut out);
+  let mut words = TypeWords::sort(&entries, &mut out);
+  let interface = words.interface.is_some();
+  if !item.lifetimes.is_empty() {
+    owned_forms_alone(&mut words, &plain(&item.name), &mut out);
+  }
   let flavors = flavors(words.flavors, &mut out);
   let options = options(&words, flavors, &mut out);
   let body = std::mem::replace(&mut item.body, Body::Unnamed);
+  let name = plain(&item.name);
+  let mut lending = Lending::new(&name, &item.lifetimes);
 
   match body {
     Body::Variants(items) => {
@@ -635,7 +721,15 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
       placed(&words, kind, &mut out);
       let read = variants(&items, kind, &item, flavors, &mut out);
       if kind == ItemKind::Union {
+        for variant in &items {
+          for ty in &variant.types {
+            if let Some(span) = lending.look::<Span>(ty, None, false) {
+              out.add(RefusalKind::BorrowsWithoutLifetime(name.clone()), span);
+            }
+          }
+        }
         ItemModel::Union(UnionModel {
+          borrowing: borrowing(lending, &item),
           options,
           members: read.numbers,
           unknown: read.unknown,
@@ -652,7 +746,6 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
       if let Some(entry) = words.interface {
         out.bare(entry);
       }
-      let interface = words.interface.is_some();
       let kind = if interface {
         ItemKind::Interface
       } else {
@@ -661,7 +754,7 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
       placed(&words, kind, &mut out);
       let implementors = implementors(words.implementors, &item.params, &mut out);
       let fields = match body {
-        Body::Named(items) => fields(items, flavors, out.0),
+        Body::Named(items) => fields(items, flavors, &mut lending, out.0),
         _ => {
           out.add(RefusalKind::NoNamedFields, item.name.span());
           Vec::new()
@@ -674,7 +767,11 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
           implementors,
         })
       } else {
-        ItemModel::Message(MessageModel { options, fields })
+        ItemModel::Message(MessageModel {
+          borrowing: borrowing(lending, &item),
+          options,
+          fields,
+        })
       }
     }
   }

@@ -143,6 +143,11 @@ pub enum TypeShape {
   One(Option<String>, Box<TypeShape>),
   /// A map: its name, where it has one, and the key and the value.
   Two(Option<String>, Box<(TypeShape, TypeShape)>),
+  /// A `Cow`, and whether its lifetime is `'static`.
+  Cow {
+    /// Whether the lifetime is `'static`.
+    fixed: bool,
+  },
   /// Anything else. No rule says anything of it.
   Other,
 }
@@ -300,7 +305,7 @@ pub(crate) fn is_field_word(word: &str, front: Front) -> bool {
   match word {
     "stream" | "presence" | "nullable" | "list" | "set" | "map" | "key" | "value" | "wire"
     | "packed" => true,
-    "tag" | "skip" | "json" | "bytes" | "string" | "as" => front == Front::Rust,
+    "tag" | "skip" | "json" | "borrow" | "bytes" | "string" | "as" => front == Front::Rust,
     "inline" => front != Front::Rust,
     _ => false,
   }
@@ -457,7 +462,7 @@ impl<S: Clone> Reader<'_, S> {
         "key" | "value" => {
           self.refuse_word(RefusalKind::OutsideMap(word.to_owned()), entry);
         }
-        "tag" | "skip" | "json" if rust && level != Level::Field => {
+        "tag" | "skip" | "json" | "borrow" if rust && level != Level::Field => {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
         }
         "inline" if !rust && level != Level::Field => {
@@ -660,7 +665,7 @@ impl<S: Clone> Reader<'_, S> {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
           continue;
         }
-        "tag" | "skip" | "json" | "inline" if is_field_word(word, self.front) => {
+        "tag" | "skip" | "json" | "borrow" | "inline" if is_field_word(word, self.front) => {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
           continue;
         }

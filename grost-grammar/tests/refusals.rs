@@ -5,11 +5,12 @@ mod common;
 
 use common::check;
 use grost_grammar::{
-  Entry, FieldCx, Flavors, Front, ItemKind, Refusal, Spanned, TypeShape, Value, field, name_clash,
+  Entry, FieldCx, Flavors, Front, ItemKind, Named, Refusal, Spanned, TypeShape, Value, field,
+  name_clash,
 };
 
-const RUST_WORDS: &str = "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `nullable`, \
-   `list`, `set`, `map`, `bytes`, `string`, `wire`, `packed` and `as`";
+const RUST_WORDS: &str = "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `borrow`, \
+   `nullable`, `list`, `set`, `map`, `bytes`, `string`, `wire`, `packed` and `as`";
 const SCHEMA_WORDS: &str = "A field takes: `stream`, `presence`, `inline`, `nullable`, `list`, \
    `set`, `map`, `wire` and `packed`";
 
@@ -213,6 +214,7 @@ fn row_18_a_field_word_inside_a_layer() {
     ("stream", ""),
     ("presence", ""),
     ("json", "()"),
+    ("borrow", ""),
   ];
   let layers = [
     "list({})",
@@ -424,15 +426,6 @@ fn row_29_a_word_with_the_wrong_value() {
     "enum E { #[grost(«number»)] A }",
     &["`number` takes a number: `number = 1`"],
   );
-}
-
-#[test]
-fn row_30_a_type_that_borrows() {
-  let text = "a type that borrows comes from the one that owns. Write `Event` with owned fields. \
-              grost generates `EventRef<'a>` from it, to read without a copy, and `EventEncoder`, \
-              to write from borrowed data without one";
-  check("struct Event<«'a»> { #[grost(tag = 1)] id: u64 }", &[text]);
-  check("enum Event<«'a»> { #[grost(number = 1)] A }", &[text]);
 }
 
 #[test]
@@ -697,13 +690,13 @@ fn row_47_a_rust_word_in_a_directive() {
 fn row_48_two_items_and_one_name() {
   let cases = [
     (
-      (ItemKind::Message, "User"),
-      (ItemKind::Message, "UserJson"),
+      Named::new(ItemKind::Message, "User", false),
+      Named::new(ItemKind::Message, "UserJson", false),
       "UserJsonRef",
     ),
     (
-      (ItemKind::Interface, "Node"),
-      (ItemKind::Message, "NodeDispatch"),
+      Named::new(ItemKind::Interface, "Node", false),
+      Named::new(ItemKind::Message, "NodeDispatch", false),
       "NodeDispatch",
     ),
   ];
@@ -711,7 +704,7 @@ fn row_48_two_items_and_one_name() {
     let clash = name_clash([first, second]).expect("a clash");
     assert_eq!(
       (clash.first(), clash.second(), clash.name()),
-      (first.1, second.1, name)
+      (first.name(), second.name(), name)
     );
     // A program reports it at both names.
     for at in [1, 2] {
@@ -724,8 +717,73 @@ fn row_48_two_items_and_one_name() {
     }
   }
   assert_eq!(
-    name_clash([(ItemKind::Message, "User"), (ItemKind::Enum, "Role")]),
+    name_clash([
+      Named::new(ItemKind::Message, "User", false),
+      Named::new(ItemKind::Enum, "Role", false),
+    ]),
     None
+  );
+}
+
+#[test]
+fn row_49_a_form_that_borrowed_fields_do_not_have() {
+  let text = |word: &str| {
+    format!(
+      "`{word}` asks for a form that a type with borrowed fields does not have. Write `Event` with \
+       owned fields: grost generates it from that type"
+    )
+  };
+  for (words, word) in [
+    ("«lazy»", "lazy"),
+    ("«unknown_inline» = 64", "unknown_inline"),
+    ("«interface»", "interface"),
+  ] {
+    check(
+      &format!("#[grost({words})] struct Event<'a> {{ #[grost(tag = 1)] a: &'a str }}"),
+      &[&text(word)],
+    );
+  }
+}
+
+#[test]
+fn row_63_a_borrow_in_a_type_without_a_lifetime() {
+  let text = "`Config` has no lifetime, and this field borrows. Write a type that owns, such as \
+              `String`, or give the type a lifetime: `Config<'a>`, and `&'a str` here";
+  for ty in [
+    "«&»'static str",
+    "Vec<«&»'static str>",
+    "Address<«'static»>",
+    "HashMap<«&»'static str, &'static str>",
+  ] {
+    check(
+      &format!("struct Config {{ #[grost(tag = 1)] a: {ty} }}"),
+      &[text],
+    );
+  }
+  check(
+    "enum Config { #[grost(number = 1)] A(«&»'static User) }",
+    &[text],
+  );
+}
+
+#[test]
+fn row_64_borrow_without_a_cow() {
+  for ty in ["String", "&'a str", "Vec<Cow<'a, str>>"] {
+    check(
+      &format!("struct S<'a> {{ #[grost(tag = 1, «borrow»)] a: {ty} }}"),
+      &["`borrow` stands on a field that holds a `Cow`, which owns what is read without the word"],
+    );
+  }
+}
+
+#[test]
+fn row_65_borrow_of_a_static_cow() {
+  check(
+    &one("tag = 1, «borrow»", "Cow<'static, str>"),
+    &[
+      "a `Cow<'static, ..>` has no lifetime to borrow for. Write `Cow<'a, ..>`, with a lifetime of \
+       the type",
+    ],
   );
 }
 

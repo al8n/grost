@@ -2,13 +2,14 @@
 
 use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use syn::{
-  Attribute, Data, DeriveInput, Fields, GenericArgument, Lit, Meta, PathArguments, Type, TypePath,
+  Attribute, Data, DeriveInput, Fields, GenericArgument, Ident, Lifetime, Lit, Meta, PathArguments,
+  Type, TypePath, TypeReference,
 };
 
 use crate::{
   entry::{Entry, Spanned, Value},
   item::{self, Body, FieldItem, Item, ItemModel, VariantItem, plain},
-  layer::TypeShape,
+  layer::{Inside, Layer, LeafWord, TypeShape},
   refusal::{Refusal, RefusalKind},
 };
 
@@ -56,7 +57,7 @@ fn take_apart(input: &DeriveInput, refusals: &mut Vec<Refusal<Span>>) -> Item {
   let lifetimes = input
     .generics
     .lifetimes()
-    .map(|param| param.lifetime.span())
+    .map(|param| param.lifetime.clone())
     .collect();
   for param in &input.generics.params {
     let attrs = match param {
@@ -79,6 +80,7 @@ fn take_apart(input: &DeriveInput, refusals: &mut Vec<Refusal<Span>>) -> Item {
               name,
               words,
               shape: shape(&field.ty, &params),
+              ty: field.ty.clone(),
             })
           })
           .collect(),
@@ -100,6 +102,11 @@ fn take_apart(input: &DeriveInput, refusals: &mut Vec<Refusal<Span>>) -> Item {
             words,
             holds: variant.fields.len(),
             named: matches!(variant.fields, Fields::Named(_)),
+            types: variant
+              .fields
+              .iter()
+              .map(|field| field.ty.clone())
+              .collect(),
             parameter: first
               .filter(|_| variant.fields.len() == 1)
               .and_then(|field| {
@@ -410,7 +417,12 @@ fn shape(ty: &Type, params: &[String]) -> TypeShape {
     Type::Path(TypePath {
       qself: None, path, ..
     }) => path.segments.last().map_or(TypeShape::Other, |last| {
-      container(&plain(&last.ident), &last.arguments, params)
+      match (plain(&last.ident).as_str(), cow_lifetime(&last.arguments)) {
+        ("Cow", Some(lifetime)) => TypeShape::Cow {
+          fixed: lifetime.ident == "static",
+        },
+        (name, _) => container(name, &last.arguments, params),
+      }
     }),
     _ => TypeShape::Other,
   }
@@ -442,5 +454,310 @@ fn container(name: &str, arguments: &PathArguments, params: &[String]) -> TypeSh
     TypeShape::Two(Some(name.to_owned()), Box::new(pair))
   } else {
     TypeShape::Other
+  }
+}
+
+/// The first lifetime among the arguments of a path's segment.
+fn cow_lifetime(arguments: &PathArguments) -> Option<&Lifetime> {
+  let PathArguments::AngleBracketed(arguments) = arguments else {
+    return None;
+  };
+  arguments.args.iter().find_map(|argument| match argument {
+    GenericArgument::Lifetime(lifetime) => Some(lifetime),
+    _ => None,
+  })
+}
+
+/// The types among the arguments of a path's segment.
+fn type_arguments(arguments: &PathArguments) -> Vec<&Type> {
+  let PathArguments::AngleBracketed(arguments) = arguments else {
+    return Vec::new();
+  };
+  arguments
+    .args
+    .iter()
+    .filter_map(|argument| match argument {
+      GenericArgument::Type(ty) => Some(ty),
+      GenericArgument::AssocType(binding) => Some(&binding.ty),
+      _ => None,
+    })
+    .collect()
+}
+
+/// The layer that stands for the type at `index` among the types of a container: what a layer
+/// holds, or a map's key and value.
+fn held<'l, S>(layer: Option<&'l Layer<S>>, index: usize) -> Option<&'l Layer<S>> {
+  match (layer?.inside(), index) {
+    (Inside::Nullable(inner) | Inside::List(inner) | Inside::Set(inner), 0) => Some(inner),
+    (Inside::Map(pair), 0) => Some(pair.key()),
+    (Inside::Map(pair), 1) => Some(pair.value()),
+    _ => None,
+  }
+}
+
+/// Where the walk is.
+struct Walk<'l, S> {
+  layer: Option<&'l Layer<S>>,
+  /// Whether an input could lend a reference that stands here. It cannot inside a type that grost
+  /// does not know: nothing in the tokens says whether that type can be read by borrowing.
+  lends: bool,
+  /// Whether `borrow` stands for a `Cow` here.
+  borrow: bool,
+}
+
+// A derived impl would ask `S` to be `Copy`.
+impl<S> Clone for Walk<'_, S> {
+  fn clone(&self) -> Self {
+    *self
+  }
+}
+
+impl<S> Copy for Walk<'_, S> {}
+
+/// What an item borrows, gathered field by field.
+pub(crate) struct Lending<'n> {
+  name: &'n str,
+  declared: &'n [Lifetime],
+  /// Which of the declared lifetimes an input has to outlive.
+  lent: Vec<bool>,
+  /// The first thing that no input can lend.
+  unreadable: Option<Span>,
+  /// The first such thing in the field that is being looked at.
+  found: Option<Span>,
+}
+
+impl<'n> Lending<'n> {
+  pub(crate) fn new(name: &'n str, declared: &'n [Lifetime]) -> Self {
+    Self {
+      name,
+      declared,
+      lent: vec![false; declared.len()],
+      unreadable: None,
+      found: None,
+    }
+  }
+
+  pub(crate) const fn name(&self) -> &'n str {
+    self.name
+  }
+
+  pub(crate) const fn unreadable(&self) -> Option<Span> {
+    self.unreadable
+  }
+
+  /// The lifetimes that an input has to outlive, without their `'`.
+  pub(crate) fn lent(&self) -> Vec<Ident> {
+    self
+      .declared
+      .iter()
+      .zip(&self.lent)
+      .filter(|(_, lent)| **lent)
+      .map(|(lifetime, _)| lifetime.ident.clone())
+      .collect()
+  }
+
+  /// Looks at one field, whose words say `layer`. In a type without a lifetime parameter, gives the
+  /// first place where the field borrows, to be refused.
+  pub(crate) fn look<S>(
+    &mut self,
+    ty: &Type,
+    layer: Option<&Layer<S>>,
+    borrow: bool,
+  ) -> Option<Span> {
+    self.found = None;
+    let at = Walk {
+      layer,
+      lends: true,
+      borrow,
+    };
+    self.walk(ty, at);
+    let found = self.found?;
+    if self.declared.is_empty() {
+      return Some(found);
+    }
+    self.unreadable.get_or_insert(found);
+    None
+  }
+
+  fn refuse(&mut self, span: Span) {
+    self.found.get_or_insert(span);
+  }
+
+  /// The declared lifetime that `lifetime` is.
+  fn index(&self, lifetime: &Lifetime) -> Option<usize> {
+    self
+      .declared
+      .iter()
+      .position(|declared| declared.ident == lifetime.ident)
+  }
+
+  fn lend(&mut self, lifetime: &Lifetime) {
+    if let Some(index) = self.index(lifetime) {
+      self.lent[index] = true;
+    }
+  }
+
+  fn walk<S>(&mut self, ty: &Type, at: Walk<'_, S>) {
+    let under_nothing = Walk {
+      layer: None,
+      borrow: false,
+      ..at
+    };
+    match ty {
+      Type::Paren(inner) => self.walk(&inner.elem, at),
+      Type::Group(inner) => self.walk(&inner.elem, at),
+      Type::Reference(reference) => self.reference(reference, at),
+      Type::Array(array) => self.walk(
+        &array.elem,
+        Walk {
+          layer: held(at.layer, 0),
+          borrow: false,
+          ..at
+        },
+      ),
+      Type::Slice(slice) => self.walk(
+        &slice.elem,
+        Walk {
+          layer: held(at.layer, 0),
+          borrow: false,
+          ..at
+        },
+      ),
+      Type::Tuple(tuple) => {
+        for element in &tuple.elems {
+          self.walk(element, under_nothing);
+        }
+      }
+      Type::Path(path) => self.path(path, at),
+      _ => {}
+    }
+  }
+
+  fn reference<S>(&mut self, reference: &TypeReference, at: Walk<'_, S>) {
+    let referent = &*reference.elem;
+    let bytes = at.layer.is_some_and(
+      |layer| matches!(layer.inside(), Inside::Leaf(leaf) if *leaf.value() == LeafWord::Bytes),
+    );
+    let lendable = is_name(referent, "str")
+      || bytes && matches!(referent, Type::Slice(slice) if is_name(&slice.elem, "u8"));
+    let index = reference
+      .lifetime
+      .as_ref()
+      .and_then(|lifetime| self.index(lifetime));
+    match index {
+      Some(index) if at.lends && lendable && reference.mutability.is_none() => {
+        self.lent[index] = true;
+      }
+      _ => self.refuse(reference.and_token.spans[0]),
+    }
+  }
+
+  /// A lifetime that stands as an argument of a type. `'static` can be lent by no input.
+  fn argument(&mut self, lifetime: &Lifetime) {
+    if lifetime.ident == "static" {
+      self.refuse(lifetime.span());
+    } else {
+      self.lend(lifetime);
+    }
+  }
+
+  fn path<S>(&mut self, path: &TypePath, at: Walk<'_, S>) {
+    let Some(last) = path.path.segments.last() else {
+      return;
+    };
+    let name = plain(&last.ident);
+    let types = type_arguments(&last.arguments);
+    let known = path.qself.is_none();
+
+    if known
+      && name == "Cow"
+      && let Some(lifetime) = cow_lifetime(&last.arguments)
+    {
+      if at.borrow {
+        self.lend(lifetime);
+      }
+      for ty in types {
+        self.walk(
+          ty,
+          Walk {
+            layer: None,
+            borrow: false,
+            ..at
+          },
+        );
+      }
+      return;
+    }
+
+    let pointer = known && matches!(name.as_str(), "Box" | "Rc" | "Arc" | "Presence");
+    let container =
+      known && !types.is_empty() && (ONE.contains(&name.as_str()) || TWO.contains(&name.as_str()));
+    if pointer || container {
+      self.lifetimes_of(&last.arguments);
+      for (index, ty) in types.into_iter().enumerate() {
+        let layer = if pointer && index == 0 {
+          at.layer
+        } else if pointer {
+          None
+        } else {
+          held(at.layer, index)
+        };
+        // `SmallVec<[T; 4]>` is a list of `T`.
+        let ty = match ty {
+          Type::Array(array) if index == 0 && matches!(name.as_str(), "SmallVec" | "ArrayVec") => {
+            &*array.elem
+          }
+          _ => ty,
+        };
+        let borrow = at.borrow && (pointer || name == "Option");
+        self.walk(
+          ty,
+          Walk {
+            layer,
+            borrow,
+            ..at
+          },
+        );
+      }
+      return;
+    }
+
+    let unknown = Walk {
+      layer: None,
+      lends: false,
+      borrow: false,
+    };
+    if let Some(qself) = &path.qself {
+      self.walk(&qself.ty, unknown);
+    }
+    for segment in &path.path.segments {
+      self.lifetimes_of(&segment.arguments);
+      for ty in type_arguments(&segment.arguments) {
+        self.walk(ty, unknown);
+      }
+    }
+  }
+
+  fn lifetimes_of(&mut self, arguments: &PathArguments) {
+    let PathArguments::AngleBracketed(arguments) = arguments else {
+      return;
+    };
+    for argument in &arguments.args {
+      if let GenericArgument::Lifetime(lifetime) = argument {
+        self.argument(lifetime);
+      }
+    }
+  }
+}
+
+/// Whether `ty` is the single name `name`.
+fn is_name(ty: &Type, name: &str) -> bool {
+  match ty {
+    Type::Paren(inner) => is_name(&inner.elem, name),
+    Type::Group(inner) => is_name(&inner.elem, name),
+    Type::Path(TypePath {
+      qself: None, path, ..
+    }) => path.is_ident(name),
+    _ => false,
   }
 }
