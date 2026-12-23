@@ -315,3 +315,18 @@ pub enum AByteInFourBytes {}
 /// }
 /// ```
 pub enum ThePartsOfAViewWithoutAZero {}
+
+/// An opaque value without its label. Without one an array of bytes is a list of numbers.
+///
+/// ```
+/// use grost_proto::{groto::Groto, shape::Encodable};
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<u128>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{groto::Groto, shape::Encodable};
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<[u8; 16]>();
+/// ```
+pub enum AnArrayWithoutItsLabel {}

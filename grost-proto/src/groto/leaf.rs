@@ -4,6 +4,7 @@
 #[macro_use]
 mod scalar;
 
+mod bytes;
 mod float;
 mod integer;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]

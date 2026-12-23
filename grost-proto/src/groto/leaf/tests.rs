@@ -1,4 +1,6 @@
-use DecodeErrorKind::{IntegerOverflow, InvalidBool, InvalidChar, OverlongVarint, UnexpectedEnd};
+use DecodeErrorKind::{
+  IntegerOverflow, InvalidBool, InvalidChar, InvalidUtf8, OverlongVarint, UnexpectedEnd,
+};
 use core::{
   fmt::Debug,
   num::{
@@ -6,7 +8,9 @@ use core::{
     NonZeroU64, NonZeroU128,
   },
 };
-use std::{vec, vec::Vec};
+#[cfg(target_has_atomic = "ptr")]
+use std::sync::Arc;
+use std::{borrow::Cow, boxed::Box, rc::Rc, string::String, vec, vec::Vec};
 
 use crate::{
   codec::{Decode, Encode},
@@ -14,12 +18,12 @@ use crate::{
   error::{DecodeErrorKind, Rejected},
   groto::{
     Context, Groto, Reader,
-    encoding::{Fixed8, Fixed16, Fixed32, Fixed64, Varint},
+    encoding::{Fixed8, Fixed16, Fixed32, Fixed64, Fixed128, Fixed256, Varint},
   },
-  marker::{Leaf, ListMarker, NullMarker, ScalarMarker},
+  marker::{BytesMarker, Leaf, ListMarker, NullMarker, ScalarMarker},
   numbers::Numbers,
   shape::{Encodable, Shape},
-  testing::{Single, borrow, read, refused, same, written},
+  testing::{Single, borrow, read, read_within, refused, same, written, written_part},
 };
 
 type Element<T> = <T as Encodable<Groto>>::Element;
@@ -262,6 +266,124 @@ fn lists_under_a_marker_by_name() {
     read::<Short, Numbers<'_, u32>>(&overlong).err(),
     Some((OverlongVarint, 2))
   );
+}
+
+type Opaque16 = ScalarMarker<[u8; 16], Fixed128>;
+type Opaque32 = ScalarMarker<[u8; 32], Fixed256>;
+
+/// `0, 1, 2` and so on, `N` of them.
+fn counting<const N: usize>() -> [u8; N] {
+  core::array::from_fn(|i| i as u8)
+}
+
+#[test]
+fn texts_bytes_and_opaque_values_at_their_limits() {
+  same(String::new(), &[0x00]);
+  same(String::from("é"), &[0x02, 0xc3, 0xa9]);
+  same(Box::<str>::from("é"), &[0x02, 0xc3, 0xa9]);
+  same(Rc::<str>::from("é"), &[0x02, 0xc3, 0xa9]);
+  #[cfg(target_has_atomic = "ptr")]
+  same(Arc::<str>::from("é"), &[0x02, 0xc3, 0xa9]);
+  same(
+    vec![Some(Box::<str>::from("")), None],
+    &[0x05, 0x05, 0x01, 0x00, 0x00],
+  );
+
+  let bytes = vec![0xde_u8, 0xad];
+  assert_eq!(written::<BytesMarker, Vec<u8>>(&bytes), [0x02, 0xde, 0xad]);
+  assert_eq!(written::<BytesMarker, [u8]>(&bytes), [0x02, 0xde, 0xad]);
+  assert_eq!(
+    written_part::<BytesMarker, Vec<u8>>(&bytes),
+    [0x02, 0xde, 0xad]
+  );
+  assert_eq!(read::<BytesMarker, Vec<u8>>(&[0x02, 0xde, 0xad]), Ok(bytes));
+
+  let value = counting::<16>();
+  assert_eq!(written::<Opaque16, [u8; 16]>(&value), value);
+  assert_eq!(read::<Opaque16, [u8; 16]>(&value), Ok(value));
+  let value = counting::<32>();
+  assert_eq!(written::<Opaque32, [u8; 32]>(&value), value);
+  assert_eq!(read::<Opaque32, [u8; 32]>(&value), Ok(value));
+}
+
+#[test]
+fn texts_and_bytes_that_are_refused() {
+  assert_eq!(refused::<String>(&[0x01, 0xff]), (InvalidUtf8, 1));
+  assert_eq!(refused::<Box<str>>(&[0x01, 0xff]), (InvalidUtf8, 1));
+  assert_eq!(refused::<String>(&[0x03, 0x61]), (UnexpectedEnd, 1));
+  let long = [0x80, 0x80, 0x80, 0x80, 0x80];
+  assert_eq!(
+    read::<BytesMarker, Vec<u8>>(&long),
+    Err((IntegerOverflow, 0))
+  );
+}
+
+/// The same three bytes, as bytes and as a list of numbers.
+#[test]
+fn a_label_decides() {
+  let value = vec![1_u8, 2, 3];
+  assert_eq!(written::<BytesMarker, Vec<u8>>(&value), [3, 1, 2, 3]);
+  same::<Vec<u8>>(value, &[0x04, 0x03, 1, 2, 3]);
+}
+
+/// A `Cow` of bytes is a copy, so it can outlive what it was read from, and it is charged.
+#[test]
+fn a_cow_of_bytes_owns() {
+  let read = {
+    let input = written::<BytesMarker, [u8]>(&[7; 100]);
+    assert_eq!(
+      read_within::<BytesMarker, Cow<'static, [u8]>>(&input, 99),
+      Err((DecodeErrorKind::MemoryLimit, 0))
+    );
+    read_within::<BytesMarker, Cow<'static, [u8]>>(&input, 100).unwrap()
+  };
+  assert!(matches!(&read, Cow::Owned(owned) if *owned == [7; 100]));
+}
+
+/// What a `&[u8]` points to stands in the input.
+#[test]
+fn what_the_input_lends_as_bytes() {
+  let input = [0x02, 0xde, 0xad];
+  let bytes = read::<BytesMarker, &[u8]>(&input).unwrap();
+  assert_eq!(bytes.as_ptr(), &raw const input[1]);
+}
+
+#[test]
+fn lists_of_texts_bytes_and_opaque_values() {
+  list(
+    vec![Some(String::new()), None, Some(String::from("hi"))],
+    &[0x07, 0x07, 0x05, 0x00, 0x00, 0x02, b'h', b'i'],
+  );
+
+  type Strings = ListMarker<BytesMarker>;
+  let value = vec![vec![], vec![0_u8]];
+  let bytes = [0x04, 0x02, 0x00, 0x01, 0x00];
+  assert_eq!(written::<Strings, Vec<Vec<u8>>>(&value), bytes);
+  assert_eq!(read::<Strings, Vec<Vec<u8>>>(&bytes), Ok(value));
+  assert_eq!(
+    read::<Strings, Vec<&[u8]>>(&bytes),
+    Ok(vec![&[][..], &[0][..]])
+  );
+  for end in 0..bytes.len() {
+    assert!(read::<Strings, Vec<&[u8]>>(&bytes[..end]).is_err());
+  }
+
+  type Sixteen = ListMarker<NullMarker<Opaque16>>;
+  let value = vec![None, Some(counting::<16>())];
+  let mut bytes = vec![0x22, 0x05, 0x02];
+  bytes.extend_from_slice(&[0; 16]);
+  bytes.extend_from_slice(&counting::<16>());
+  assert_eq!(written::<Sixteen, Vec<Option<[u8; 16]>>>(&value), bytes);
+  assert_eq!(
+    read::<Sixteen, Vec<Option<[u8; 16]>>>(&bytes),
+    Ok(value.clone())
+  );
+  let view = read_within::<Sixteen, Numbers<'_, Option<[u8; 16]>>>(&bytes, 0).unwrap();
+  assert_eq!(view.to_vec(), value);
+  assert_eq!(written::<Sixteen, _>(&view), bytes);
+  for end in 0..bytes.len() {
+    assert!(read::<Sixteen, Vec<Option<[u8; 16]>>>(&bytes[..end]).is_err());
+  }
 }
 
 #[test]

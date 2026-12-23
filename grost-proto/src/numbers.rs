@@ -165,6 +165,22 @@ picky! {
   NonZeroI128: u128, |r| NonZeroI128::new(r.cast_signed());
 }
 
+// The opaque values. They are no `Plain` numbers: nothing reads them as an integer or a float.
+macro_rules! opaque {
+  ($($width:literal),*) => {$(
+    impl Number for [u8; $width] {
+      type Raw = [u8; $width];
+      const EVERY_PATTERN: bool = true;
+
+      #[inline]
+      fn from_raw(raw: [u8; $width]) -> Option<Self> {
+        Some(raw)
+      }
+    }
+  )*};
+}
+opaque!(16, 32);
+
 /// The zigzag form of a signed number: 0, -1, 1 and -2 become 0, 1, 2 and 3.
 #[inline]
 pub(crate) const fn zigzag32(n: i32) -> u32 {

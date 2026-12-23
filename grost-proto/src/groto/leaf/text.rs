@@ -63,7 +63,9 @@ impl<'de: 'a, 'a> Decode<'de, Groto, StringMarker> for &'a str {
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod owned {
-  use std::{borrow::Cow, string::String};
+  #[cfg(target_has_atomic = "ptr")]
+  use std::sync::Arc;
+  use std::{borrow::Cow, boxed::Box, rc::Rc, string::String};
 
   use super::*;
   use crate::shape::{
@@ -171,5 +173,12 @@ mod owned {
   owned_text! {
     String, [] String: |text| String::from(text);
     Cow<'_, str>, ['t] Cow<'t, str>: |text| Cow::Owned(String::from(text));
+    Box<str>, [] Box<str>: |text| Box::from(text);
+    Rc<str>, [] Rc<str>: |text| Rc::from(text);
+  }
+  // What points to a `str` is written by the impls of the pointers, as `Selectable` is.
+  #[cfg(target_has_atomic = "ptr")]
+  owned_text! {
+    Arc<str>, [] Arc<str>: |text| Arc::from(text);
   }
 }

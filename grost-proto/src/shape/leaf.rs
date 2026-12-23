@@ -244,8 +244,14 @@ impl Keep<()> for &str {
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod owned {
-  use std::{borrow::Cow, string::String};
+  #[cfg(target_has_atomic = "ptr")]
+  use std::sync::Arc;
+  use std::{borrow::Cow, boxed::Box, rc::Rc, string::String};
 
   whole_leaf!(String);
   whole_leaf!(Cow<'_, str>);
+  owned_leaf!(Box<str>);
+  owned_leaf!(Rc<str>);
+  #[cfg(target_has_atomic = "ptr")]
+  owned_leaf!(Arc<str>);
 }
