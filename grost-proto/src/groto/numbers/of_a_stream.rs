@@ -1,6 +1,8 @@
 //! A list of numbers that came as one record for each element. With a heap the view holds the
 //! numbers, and without one it walks the records. No test here needs the heap for its own sake.
 
+use core::fmt::{self, Debug, Write};
+
 use crate::{
   codec::{Decode, Encode},
   context::{Common, DecodeCx, DuplicateFieldPolicy, WriteCx},
@@ -13,7 +15,7 @@ use crate::{
   },
   limits::Limits,
   marker::{ListMarker, NullMarker, ScalarMarker, Wire},
-  numbers::{NumberItem, Numbers},
+  numbers::{Number, NumberItem, Numbers},
 };
 
 type Fixed = ScalarMarker<u32, Fixed32>;
@@ -69,6 +71,25 @@ fn within(memory: usize) -> Common {
   Common::default().with_limits(Limits::DEFAULT.with_element_memory(memory))
 }
 
+/// `Debug` says `text`. It is compared as it is written, so that this needs no heap.
+#[track_caller]
+fn prints(value: &dyn Debug, text: &str) {
+  struct Rest<'t>(&'t str);
+  impl Write for Rest<'_> {
+    fn write_str(&mut self, part: &str) -> fmt::Result {
+      self.0 = self.0.strip_prefix(part).ok_or(fmt::Error)?;
+      Ok(())
+    }
+  }
+  let mut rest = Rest(text);
+  assert!(
+    write!(rest, "{value:?}").is_ok(),
+    "what is left of {text}: {}",
+    rest.0
+  );
+  assert_eq!(rest.0, "");
+}
+
 /// The elements 1, null and 300, with a record of another field between the first two.
 const STREAM: &[u8] = &[0x18, 0x01, 0x08, 0x09, 0x1f, 0x02, 0x00, 0x18, 0xac, 0x02];
 
@@ -85,6 +106,11 @@ fn the_view_of_a_stream() {
   assert_eq!(view.get(3), None);
   assert!(view.iter().eq(list));
   assert!(view.parts().is_none());
+
+  prints(&view, "[Some(1), None, Some(300)]");
+  let mut left = view.iter();
+  assert_eq!(left.next(), Some(Some(1)));
+  prints(&left, "[None, Some(300)]");
 
   // As a stream again, without the record of the other field.
   let context = Context::default();
@@ -131,6 +157,52 @@ fn each_encoding_of_an_element() {
   let body = [0x1d, 1, 0, 0, 0, 0x1d, 0x2c, 0x01, 0, 0];
   let view = read::<Fixed, Fixed, u32>(&body, Common::default()).unwrap();
   assert!(view.iter().eq([1, 300]));
+}
+
+/// A number whose raw value is wider than the bytes that its elements stand in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Wide(u32);
+
+impl Number for Wide {
+  type Raw = u64;
+
+  fn from_raw(raw: u64) -> Option<Self> {
+    u32::try_from(raw).ok().map(Self)
+  }
+}
+
+impl<'de> Decode<'de, Groto, Fixed> for Wide {
+  fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    <u32 as Decode<'de, Groto, Fixed>>::decode(r, cx).map(Self)
+  }
+
+  fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    <Self as Decode<'de, Groto, Fixed>>::decode(r, cx)
+  }
+}
+
+impl<'de> Decode<'de, Groto, Varints> for Wide {
+  fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    <u32 as Decode<'de, Groto, Varints>>::decode(r, cx).map(Self)
+  }
+
+  fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    <Self as Decode<'de, Groto, Varints>>::decode(r, cx)
+  }
+}
+
+/// What the view cannot walk it does not show, and never as another number.
+#[test]
+fn an_element_of_another_width() {
+  let body = [0x1d, 1, 0, 0, 0, 0x1d, 2, 0, 0, 0];
+  let view = read::<Fixed, Varints, Wide>(&body, Common::default()).unwrap();
+  assert_eq!(view.len(), 2);
+  if HEAP {
+    assert!(view.iter().eq([Wide(1), Wide(2)]));
+  } else {
+    assert_eq!(view.get(0), None);
+    assert_eq!(view.iter().next(), None);
+  }
 }
 
 /// A packed record and elements add up with a heap, and nowhere without one.

@@ -407,7 +407,7 @@ fn a_map_and_a_set_that_come_twice() {
     ],
   );
 
-  let lenient = Common::default().with_flags(Flags::empty());
+  let lenient = Common::default().without_flag(Flags::all());
   let later = Counts::from([(text("a"), Some(2))]);
   assert_eq!(counts(twice_a, lenient), Ok(Some(later)));
   assert_eq!(
@@ -490,7 +490,7 @@ fn a_repeat_costs_nothing() {
   let full = within(tree::memory::<u32, ()>(11));
 
   assert_eq!(
-    marks(&body, full.with_flags(Flags::empty())),
+    marks(&body, full.without_flag(Flags::all())),
     Ok(Some((1..=11).collect()))
   );
   assert_eq!(marks(&body, full), Err((DuplicateElement, 22)));

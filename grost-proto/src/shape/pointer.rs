@@ -64,6 +64,9 @@ macro_rules! points_to {
 points_to!(&T, &mut T);
 
 #[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) use owned::Counted;
+
+#[cfg(any(feature = "std", feature = "alloc"))]
 mod owned {
   #[cfg(target_has_atomic = "ptr")]
   use std::sync::Arc;
@@ -77,6 +80,13 @@ mod owned {
     limits::Budget,
     shape::{IntoOwnedShape, Keep, OwnedShape, Shape, list::vec_lists},
   };
+
+  /// What a `Box` allocates.
+  type Alone<T> = T;
+
+  /// What an `Rc` and an `Arc` allocate: the count of what owns the value, that of what refers to it,
+  /// and the value.
+  pub(crate) type Counted<T> = ([usize; 2], T);
 
   points_to!(Box<T>, Rc<T>);
   #[cfg(target_has_atomic = "ptr")]
@@ -145,7 +155,7 @@ mod owned {
           let Some(value) = T::absent(budget)? else {
             return Ok(None);
           };
-          budget.charge_growth::<(), T>(1)?;
+          budget.charge_growth::<(), Counted<T>>(1)?;
           Ok(Some($ptr::new(value)))
         }
 
@@ -158,7 +168,7 @@ mod owned {
         }
 
         fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
-          budget.charge_growth::<T::Partial, T>(1)?;
+          budget.charge_growth::<Counted<T::Partial>, Counted<T>>(1)?;
           T::complete($ptr::unwrap_or_clone(partial), budget).map($ptr::new)
         }
 
@@ -166,7 +176,7 @@ mod owned {
           partial: Self::PartialValue,
           budget: &mut Budget,
         ) -> Result<Self, CompleteError> {
-          budget.charge_growth::<T::PartialValue, T>(1)?;
+          budget.charge_growth::<Counted<T::PartialValue>, Counted<T>>(1)?;
           T::complete_value($ptr::unwrap_or_clone(partial), budget).map($ptr::new)
         }
       }
@@ -177,12 +187,12 @@ mod owned {
   shared_pointer!(Arc);
 
   /// What reads a pointer. A borrowed value stands behind a `Box`, whatever pointer its owned form
-  /// has.
+  /// has. An owned one is what `$ptr` allocates, a `$held`.
   ///
   /// `$pointee` takes the value out of the pointer `$this`, so that a second record can be read into
   /// it. `Rc` and `Arc` need the `$clone` for that, though what was just read is never shared.
   macro_rules! pointer {
-    ($ptr:ident [$($clone:tt)*] |$this:ident| $pointee:expr, [$($bound:tt)*]) => {
+    ($ptr:ident of $held:ident [$($clone:tt)*] |$this:ident| $pointee:expr, [$($bound:tt)*]) => {
       impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M> $($clone)*> Decode<'de, F, M>
         for $ptr<T>
       {
@@ -190,12 +200,12 @@ mod owned {
           let Some(null) = T::null(at, cx)? else {
             return Ok(None);
           };
-          cx.charge_pointee::<T>(at)?;
+          cx.charge_pointee::<$held<T>>(at)?;
           Ok(Some($ptr::new(null)))
         }
 
         fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
-          cx.charge_pointee::<T>(F::offset(r))?;
+          cx.charge_pointee::<$held<T>>(F::offset(r))?;
           T::decode(r, cx).map($ptr::new)
         }
 
@@ -216,7 +226,7 @@ mod owned {
           let Some(null) = T::null(at, cx)? else {
             return Ok(None);
           };
-          cx.charge_pointee::<T>(at)?;
+          cx.charge_pointee::<$held<T>>(at)?;
           Ok(Some($ptr::new(null)))
         }
 
@@ -225,7 +235,7 @@ mod owned {
           sel: &M::Selector,
           cx: &mut DecodeCx<'_, F>,
         ) -> Result<Self, DecodeError> {
-          cx.charge_pointee::<T>(F::offset(r))?;
+          cx.charge_pointee::<$held<T>>(F::offset(r))?;
           T::partial_decode(r, sel, cx).map($ptr::new)
         }
 
@@ -242,7 +252,7 @@ mod owned {
 
       impl<F: Flavor, T, R: IntoOwnedShape<F, T>> IntoOwnedShape<F, $ptr<T>> for Box<R> {
         fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<$ptr<T>, DecodeError> {
-          cx.charge_copy(1, size_of::<T>())?;
+          cx.charge_copy(1, size_of::<$held<T>>())?;
           (**self).to_owned_shape(cx).map($ptr::new)
         }
       }
@@ -355,14 +365,14 @@ mod owned {
       }
     };
   }
-  pointer!(Box [] |this| *this, []);
-  pointer!(Rc [+ Clone] |this| Rc::unwrap_or_clone(this), [
+  pointer!(Box of Alone [] |this| *this, []);
+  pointer!(Rc of Counted [+ Clone] |this| Rc::unwrap_or_clone(this), [
     T: Clone,
     <T as OwnedShape>::Partial: Clone,
     <T as OwnedShape>::PartialValue: Clone,
   ]);
   #[cfg(target_has_atomic = "ptr")]
-  pointer!(Arc [+ Clone] |this| Arc::unwrap_or_clone(this), [
+  pointer!(Arc of Counted [+ Clone] |this| Arc::unwrap_or_clone(this), [
     T: Clone,
     <T as OwnedShape>::Partial: Clone,
     <T as OwnedShape>::PartialValue: Clone,
