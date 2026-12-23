@@ -4,6 +4,7 @@ use crate::{
   context::{DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
   flavor::Flavor,
+  limits::Budget,
   marker::Wire,
 };
 
@@ -209,11 +210,12 @@ pub trait Elements<'de, F: Flavor> {
   ) -> Result<(), DecodeError>;
 
   /// Reads one element that is there. Where [`begin`](Self::begin) was told no count, this charges it
-  /// first.
+  /// once it is read, and before it is kept.
   ///
   /// # Errors
   ///
-  /// Those of the element's codec.
+  /// Those of the element's codec, and [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the element
+  /// needs more memory than is left.
   fn value(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
 
   /// A null. Its slot begins at `at`. Where [`begin`](Self::begin) was told no count, this charges
@@ -246,12 +248,13 @@ pub trait Entries<'de, F: Flavor> {
   ) -> Result<(), DecodeError>;
 
   /// Reads the key of the next entry. Where [`begin`](Self::begin) was told no count, this charges the
-  /// entry first.
+  /// entry once its key is read, and before it is kept.
   ///
   /// # Errors
   ///
-  /// Those of the key's codec, and [`DuplicateKey`](DecodeErrorKind::DuplicateKey) at a key that was
-  /// there before.
+  /// Those of the key's codec, [`DuplicateKey`](DecodeErrorKind::DuplicateKey) at a key that was
+  /// there before, and [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the entry needs more memory
+  /// than is left.
   fn key(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
 
   /// Reads the value of that key, one that is there.
@@ -275,12 +278,12 @@ pub trait Entries<'de, F: Flavor> {
 /// `E` is what an element becomes: `T`, `Option<T>` or `(K, V)`. A container of another crate can have
 /// it too.
 ///
-/// A container that grows so doubles its room now and then. It can hold twice what was charged.
+/// What the container takes for an element is charged before it is taken.
 pub trait Grow<'a, F: Flavor, E>: Sized {
   /// Adds one element, and makes the container for the first one.
   ///
   /// `at` is where the element's record begins, and `record` runs from the field's first record to the
-  /// end of this one. The element is charged before it is added.
+  /// end of this one. What the element takes in the container is charged before it is added.
   ///
   /// # Errors
   ///
@@ -364,11 +367,11 @@ impl<N, D, P> Each<N, D, P> {
 
 /// Where an [`Each`] puts its elements.
 pub(crate) trait Put<R> {
-  /// The memory that one element takes there.
-  const SIZE: usize;
+  /// Makes room for exactly `n` elements, and takes what that costs from the `budget` first.
+  fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError>;
 
-  /// Makes room for exactly `n` elements.
-  fn reserve(&mut self, n: usize);
+  /// The same for `item` alone, when nobody said how many will come.
+  fn room_for(&mut self, item: &R, at: usize, budget: &mut Budget) -> Result<(), DecodeError>;
 
   /// `at` is where the element began.
   fn put(&mut self, item: R, at: usize) -> Result<(), DecodeError>;
@@ -390,8 +393,7 @@ where
   ) -> Result<(), DecodeError> {
     self.counted = count.is_some();
     if let Some(count) = count {
-      cx.budget().charge_elements(count, P::SIZE, at)?;
-      self.put.reserve(count);
+      self.put.reserve(count, at, cx.budget())?;
     }
     Ok(())
   }
@@ -399,10 +401,10 @@ where
   #[inline]
   fn value(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
     let at = F::offset(r);
-    if !self.counted {
-      cx.budget().charge_elements(1, P::SIZE, at)?;
-    }
     let item = (self.one)(r, cx)?;
+    if !self.counted {
+      self.put.room_for(&item, at, cx.budget())?;
+    }
     self.put.put(item, at)
   }
 
@@ -411,7 +413,7 @@ where
     let item =
       (self.null)(at, cx)?.ok_or(DecodeError::new(DecodeErrorKind::UnexpectedNullElement, at))?;
     if !self.counted {
-      cx.budget().charge_elements(1, P::SIZE, at)?;
+      self.put.room_for(&item, at, cx.budget())?;
     }
     self.put.put(item, at)
   }
@@ -451,11 +453,11 @@ mod pairs {
 
   /// Where a [`Pairs`] puts its entries.
   pub(crate) trait PutEntry<K, V> {
-    /// The memory that one entry takes there.
-    const SIZE: usize;
+    /// Makes room for exactly `n` entries, and takes what that costs from the `budget` first.
+    fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError>;
 
-    /// Makes room for exactly `n` entries, where the container can.
-    fn reserve(&mut self, n: usize);
+    /// The same for the entry of `key` alone, when nobody said how many will come.
+    fn room_for(&mut self, key: &K, at: usize, budget: &mut Budget) -> Result<(), DecodeError>;
 
     /// Whether this key is there already, and may not come again.
     fn refuses(&self, key: &K) -> bool;
@@ -492,8 +494,7 @@ mod pairs {
     ) -> Result<(), DecodeError> {
       self.counted = count.is_some();
       if let Some(count) = count {
-        cx.budget().charge_elements(count, P::SIZE, at)?;
-        self.put.reserve(count);
+        self.put.reserve(count, at, cx.budget())?;
       }
       Ok(())
     }
@@ -503,12 +504,13 @@ mod pairs {
     #[inline]
     fn key(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
       let at = F::offset(r);
-      if !self.counted {
-        cx.budget().charge_elements(1, P::SIZE, at)?;
-      }
       let key = (self.one_key)(r, cx)?;
       if self.put.refuses(&key) {
         return Err(DecodeError::new(DecodeErrorKind::DuplicateKey, at));
+      }
+      // Behind the question above, so that a repeat is never a matter of memory.
+      if !self.counted {
+        self.put.room_for(&key, at, cx.budget())?;
       }
       self.key = Some(key);
       Ok(())

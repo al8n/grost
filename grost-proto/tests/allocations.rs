@@ -13,8 +13,9 @@ use grost_proto::{
   codec::{Decode, Encode},
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{CompleteError, DecodeError, DecodeErrorKind, Edited, Incomplete},
-  groto::{Body, Context, Groto, Out, Reader},
+  groto::{Body, Context, Groto, Out, Reader, encoding::Fixed32},
   limits::{Budget, Limits},
+  marker::{MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker, Wire},
   shape::{Encodable, Keep, Never, OwnedShape, Selectable, Shape},
 };
 
@@ -383,6 +384,125 @@ fn a_small_value_is_written_without_an_allocation() {
   assert_eq!(counted(|| write(&list)).1, (0, 0));
   let list = vec![vec![7]; 16];
   assert_eq!(counted(|| write(&list)).1.0, 1);
+}
+
+/// How `count` keys come.
+#[derive(Debug, Clone, Copy)]
+enum Order {
+  Up,
+  Down,
+  /// From both ends in turn.
+  Ends,
+}
+
+impl Order {
+  fn keys(self, count: u32) -> Vec<u32> {
+    (0..count)
+      .map(|i| match self {
+        Self::Up => i,
+        Self::Down => count - 1 - i,
+        Self::Ends if i % 2 == 0 => i / 2,
+        Self::Ends => count - 1 - i / 2,
+      })
+      .collect()
+  }
+}
+
+/// The bytes of `list` under `M`.
+fn written<M: Wire<Groto>, T: Encode<Groto, M>>(list: &T) -> Vec<u8> {
+  let context = Context::default();
+  let mut sizes = SizeCx::new(&context);
+  let mut memory = vec![0; list.encoded_len(&mut sizes)];
+  let mut cx = WriteCx::after(sizes).unwrap();
+  list.encode(&mut Out::new(&mut memory), &mut cx).unwrap();
+  cx.finish().unwrap();
+  memory
+}
+
+/// Reading `bytes` as a `T` is refused with one byte less than it asks the allocator for, and it is
+/// done with twice as much.
+#[track_caller]
+fn pays_for_what_it_takes<M, T>(bytes: &[u8], what: &str)
+where
+  M: Wire<Groto>,
+  T: for<'de> Decode<'de, Groto, M>,
+{
+  let read = |context: &Context| {
+    T::decode(&mut Reader::new(bytes), &mut DecodeCx::new(context)).map_err(|error| error.kind())
+  };
+  let context = Context::default();
+  let (value, (_, taken)) = counted(|| read(&context));
+  assert!(value.is_ok(), "{what}");
+
+  let context = within(taken - 1);
+  assert_eq!(
+    read(&context).err(),
+    Some(DecodeErrorKind::MemoryLimit),
+    "{what}: it takes {taken}"
+  );
+  let context = within(2 * taken);
+  assert!(read(&context).is_ok(), "{what}: it takes {taken}");
+}
+
+/// The numbers that `tree::memory` says are what std's nodes take.
+#[test]
+fn a_tree_pays_for_its_nodes() {
+  type Key = ScalarMarker<u32, Fixed32>;
+  type Value = NullMarker<Key>;
+  for count in (1..=40).chain([300]) {
+    for order in [Order::Up, Order::Down, Order::Ends] {
+      let what = format!("{count} entries, {order:?}");
+      let keys = order.keys(count);
+
+      let bytes = written::<SetMarker<Key>, _>(&keys);
+      pays_for_what_it_takes::<SetMarker<Key>, BTreeSet<u32>>(&bytes, &what);
+
+      let entries: Vec<(u32, u32)> = keys.iter().map(|&key| (key, key)).collect();
+      let bytes = written::<MapMarker<Key, Key>, _>(&entries);
+      pays_for_what_it_takes::<MapMarker<Key, Key>, BTreeMap<u32, u32>>(&bytes, &what);
+
+      let entries: Vec<(String, Option<u32>)> = keys
+        .iter()
+        .map(|&key| (format!("{key:03}"), (key % 3 != 0).then_some(key)))
+        .collect();
+      let bytes = written::<MapMarker<StringMarker, Value>, _>(&entries);
+      pays_for_what_it_takes::<MapMarker<StringMarker, Value>, BTreeMap<String, Option<u32>>>(
+        &bytes, &what,
+      );
+    }
+  }
+}
+
+/// `count` entries, each put into the tree by itself.
+fn tree_of<V>(count: u32, value: impl Fn(u32) -> V) -> BTreeMap<u32, V> {
+  let mut map = BTreeMap::new();
+  for key in 0..count {
+    map.insert(key, value(key));
+  }
+  map
+}
+
+/// A map pays for what its nodes grow by when its values are completed.
+#[test]
+fn completing_a_map() {
+  let row = |id| Row {
+    id,
+    cache: [0; 1_024],
+  };
+  let partial_row = |id| PartialRow { id: Some(id) };
+
+  // Ten entries stand in one node.
+  let (whole, (_, wide)) = counted(|| tree_of(10, row));
+  let (partial, (_, narrow)) = counted(|| tree_of(10, partial_row));
+  completing_costs::<BTreeMap<u32, Row>>(&partial, &whole, wide - narrow);
+
+  // It inserts them one by one, and gathers them in no list on the way.
+  let (_, (_, inserted)) = counted(|| tree_of(300, row));
+  let partial = tree_of(300, partial_row);
+  let (whole, (_, completed)) =
+    counted(|| <BTreeMap<u32, Row>>::complete(partial, &mut budget(usize::MAX)));
+  assert_eq!(whole.unwrap().len(), 300);
+  assert_eq!(completed, inserted);
 }
 
 /// A message of one record.

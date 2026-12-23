@@ -22,7 +22,7 @@ use crate::{
   },
   marker::{MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker},
   numbers::Numbers,
-  shape::{IntoOwnedShape, Shape},
+  shape::{IntoOwnedShape, Shape, tree},
   testing::{
     Refusal, Single, borrow, read, read_within, refusals, refused, same, written, written_part,
   },
@@ -285,13 +285,17 @@ fn a_flag_that_is_off() {
   );
 }
 
-/// The keys and the values are charged at the header, all of them at once.
+/// A tree pays for its nodes, at the header. The entries of a borrowed map are a list, and pay for
+/// themselves.
 #[test]
 fn what_a_map_is_charged() {
   type Map = BTreeMap<u32, Option<u64>>;
   let map: Map = (0..10).map(|key| (key, Some(1))).collect();
   let bytes = written::<Single<Map>, Map>(&map);
-  let cost = 10 * (size_of::<u32>() + size_of::<Option<u64>>());
+  // Ten entries stand in one node.
+  let cost = tree::memory::<u32, Option<u64>>(10);
+  #[cfg(target_pointer_width = "64")]
+  assert_eq!(cost, 232);
   assert_eq!(read_within::<Single<Map>, Map>(&bytes, cost), Ok(map));
   assert_eq!(
     read_within::<Single<Map>, Map>(&bytes, cost - 1),
@@ -309,9 +313,12 @@ fn what_a_map_is_charged() {
   type Set = BTreeSet<u32>;
   let set: Set = (0..10).collect();
   let bytes = written::<Single<Set>, Set>(&set);
-  assert_eq!(read_within::<Single<Set>, Set>(&bytes, 40), Ok(set));
+  let cost = tree::memory::<u32, ()>(10);
+  #[cfg(target_pointer_width = "64")]
+  assert_eq!(cost, 56);
+  assert_eq!(read_within::<Single<Set>, Set>(&bytes, cost), Ok(set));
   assert_eq!(
-    read_within::<Single<Set>, Set>(&bytes, 39),
+    read_within::<Single<Set>, Set>(&bytes, cost - 1),
     Err((MemoryLimit, 1))
   );
 }

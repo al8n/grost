@@ -14,6 +14,7 @@ use crate::{
   },
   context::{DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, Edited, EncodeError},
+  limits::Budget,
   marker::{ListMarker, Marker, SetMarker, Wire},
   numbers::{Layout, Number, NumberItem, Numbers},
   shape::{IntoOwnedList, Keep},
@@ -174,11 +175,7 @@ impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<(), DecodeError> {
     let list = container.get_or_insert_with(Numbers::collected);
-    // A packed record that is added to has cost nothing yet.
-    let count = list.not_collected().saturating_add(1);
-    cx.budget().charge_elements(count, size_of::<E>(), at)?;
-    list.add([item]);
-    Ok(())
+    list.add([item].into_iter(), cx.budget(), at)
   }
 
   fn join(
@@ -188,9 +185,7 @@ impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
     _: Record<'a>,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
-    let count = self.not_collected().saturating_add(more.not_collected());
-    cx.budget().charge_elements(count, size_of::<E>(), at)?;
-    self.add(more.iter());
+    self.add(more.iter(), cx.budget(), at)?;
     Ok(self)
   }
 }
@@ -281,11 +276,17 @@ fn view<M: Wire<Groto>, E: NumberItem>(list: Packed<'_>) -> Numbers<'_, E> {
 /// Lets each element go.
 struct Nowhere;
 
+/// It makes no room, and pays nothing.
 impl<E> Put<E> for Nowhere {
-  const SIZE: usize = 0;
+  #[inline]
+  fn reserve(&mut self, _: usize, _: usize, _: &mut Budget) -> Result<(), DecodeError> {
+    Ok(())
+  }
 
   #[inline]
-  fn reserve(&mut self, _: usize) {}
+  fn room_for(&mut self, _: &E, _: usize, _: &mut Budget) -> Result<(), DecodeError> {
+    Ok(())
+  }
 
   #[inline]
   fn put(&mut self, _: E, _: usize) -> Result<(), DecodeError> {

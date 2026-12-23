@@ -29,6 +29,8 @@ mod pointer;
 mod set;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) mod tree;
 
 /// A type that has a null. It has no values.
 #[derive(Debug, Clone, Copy)]

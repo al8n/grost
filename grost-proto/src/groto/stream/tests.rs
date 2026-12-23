@@ -23,7 +23,7 @@ use crate::{
     read_entry,
   },
   limits::Limits,
-  shape::Encodable,
+  shape::{Encodable, tree},
   testing::{Refusal, Single, both_ways},
 };
 
@@ -430,10 +430,41 @@ fn what_a_stream_is_charged() {
   assert_eq!(sizes(&two, merge(8)), Ok(Some(vec![1, 1])));
   assert_eq!(sizes(&two, merge(7)), Err((MemoryLimit, 9)));
 
+  // The node of the tree, and the byte of the key.
   let entry = [0x2a, 0x03, 0x0a, 1, b'a'];
-  let cost = size_of::<String>() + size_of::<Option<u32>>() + 1;
+  let cost = tree::memory::<String, Option<u32>>(1) + 1;
   assert!(counts(&entry, within(cost)).is_ok());
   assert_eq!(counts(&entry, within(cost - 1)), Err((MemoryLimit, 0)));
+}
+
+/// An element that a set has already takes no memory, so it is named as what it is.
+#[test]
+fn a_repeat_costs_nothing() {
+  // The elements 1 to 11 fill one node. A twelfth would split it.
+  let mut body: Vec<u8> = (1..=11).flat_map(|element| [0x30, element]).collect();
+  body.extend_from_slice(&[0x30, 11].repeat(1_000));
+  let full = within(tree::memory::<u32, ()>(11));
+
+  assert_eq!(
+    marks(&body, full.with_flags(Flags::empty())),
+    Ok(Some((1..=11).collect()))
+  );
+  assert_eq!(marks(&body, full), Err((DuplicateElement, 22)));
+}
+
+/// Two trees that are joined pay for the nodes that they need together.
+#[test]
+fn two_trees_joined() {
+  let packed = |from: u32| {
+    let mut record = vec![0x33, 0x2d, 0x0b];
+    record.extend((from..from + 11).flat_map(u32::to_le_bytes));
+    record
+  };
+  let body = [packed(0), packed(11)].concat();
+  let merge = |memory| within(memory).with_duplicates(ProtobufMerge);
+  let cost = tree::memory::<u32, ()>(22);
+  assert_eq!(marks(&body, merge(cost)), Ok(Some((0..22).collect())));
+  assert_eq!(marks(&body, merge(cost - 1)), Err((MemoryLimit, 47)));
 }
 
 /// A container that keeps where its records stand, and nothing else.

@@ -143,11 +143,16 @@ mod owned {
   list!(Vec<T>);
 
   impl<T> Put<T> for &mut Vec<T> {
-    const SIZE: usize = size_of::<T>();
+    #[inline]
+    fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+      budget.charge_elements(n, size_of::<T>(), at)?;
+      self.reserve_exact(n);
+      Ok(())
+    }
 
     #[inline]
-    fn reserve(&mut self, n: usize) {
-      self.reserve_exact(n);
+    fn room_for(&mut self, _: &T, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+      budget.make_room(self, 1, 0, at)
     }
 
     #[inline]
@@ -167,18 +172,22 @@ mod owned {
       _: F::Record<'a>,
       cx: &mut DecodeCx<'_, F>,
     ) -> Result<(), DecodeError> {
-      cx.budget().charge_elements(1, size_of::<R>(), at)?;
-      container.get_or_insert_default().push(item);
+      let list = container.get_or_insert_default();
+      cx.budget().make_room(list, 1, 0, at)?;
+      list.push(item);
       Ok(())
     }
 
     fn join(
       mut self,
       mut more: Self,
-      _: usize,
+      at: usize,
       _: F::Record<'a>,
-      _: &mut DecodeCx<'_, F>,
+      cx: &mut DecodeCx<'_, F>,
     ) -> Result<Self, DecodeError> {
+      // What `more` holds is paid for.
+      cx.budget()
+        .make_room(&mut self, more.len(), more.capacity(), at)?;
       self.append(&mut more);
       Ok(self)
     }

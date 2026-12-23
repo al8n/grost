@@ -10,6 +10,7 @@ use crate::{
   shape::{
     Encodable, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
     list::{one_form, vec_lists},
+    tree,
   },
 };
 
@@ -91,11 +92,17 @@ impl<K: OwnedShape + Selectable<Null = Never> + Ord, V: OwnedShape> OwnedShape f
   }
 
   fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
-    budget.charge_growth::<V::Partial, V>(partial.len())?;
-    partial
-      .into_iter()
-      .map(|(key, value)| V::complete(value, budget).map(|value| (key, value)))
-      .collect()
+    let count = partial.len();
+    budget.charge_growth_of(
+      tree::memory::<K, V::Partial>(count),
+      tree::memory::<K, V>(count),
+    )?;
+    // `collect` would gather all entries in a vector first, for which nobody has paid.
+    let mut map = BTreeMap::new();
+    for (key, value) in partial {
+      map.insert(key, V::complete(value, budget)?);
+    }
+    Ok(map)
   }
 
   fn complete_value(
@@ -134,11 +141,16 @@ where
 
 /// A borrowed map. It keeps what comes twice, because to look for it would need memory.
 impl<K, V> PutEntry<K, V> for &mut Vec<(K, V)> {
-  const SIZE: usize = size_of::<(K, V)>();
+  #[inline]
+  fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+    budget.charge_elements(n, size_of::<(K, V)>(), at)?;
+    self.reserve_exact(n);
+    Ok(())
+  }
 
   #[inline]
-  fn reserve(&mut self, n: usize) {
-    self.reserve_exact(n);
+  fn room_for(&mut self, _: &K, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+    budget.make_room(self, 1, 0, at)
   }
 
   #[inline]
@@ -179,11 +191,21 @@ impl<K: Ord, V> Unique<'_, K, V> {
 }
 
 impl<K: Ord, V> PutEntry<K, V> for Unique<'_, K, V> {
-  const SIZE: usize = size_of::<K>() + size_of::<V>();
-
-  /// A tree has no room to make ahead.
+  /// A tree makes its nodes as they are needed, and all of them are paid for here.
   #[inline]
-  fn reserve(&mut self, _: usize) {}
+  fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+    budget.charge_elements(1, tree::memory::<K, V>(n), at)
+  }
+
+  /// Most entries find room in a node that is there. A key that comes again takes none.
+  #[inline]
+  fn room_for(&mut self, key: &K, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+    let growth = tree::growth::<K, V>(self.map.len());
+    if growth == 0 || self.map.contains_key(key) {
+      return Ok(());
+    }
+    budget.charge_elements(1, growth, at)
+  }
 
   #[inline]
   fn refuses(&self, key: &K) -> bool {
@@ -279,9 +301,9 @@ impl<'a, F: Flavor, K: Ord, V> Grow<'a, F, (K, V)> for BTreeMap<K, V> {
     _: F::Record<'a>,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<(), DecodeError> {
-    cx.budget()
-      .charge_elements(1, size_of::<K>() + size_of::<V>(), at)?;
-    Unique::new(container.get_or_insert_default(), cx).put_whole(item, at)
+    let mut put = Unique::new(container.get_or_insert_default(), cx);
+    put.room_for(&item.0, at, cx.budget())?;
+    put.put_whole(item, at)
   }
 
   fn join(
@@ -291,6 +313,12 @@ impl<'a, F: Flavor, K: Ord, V> Grow<'a, F, (K, V)> for BTreeMap<K, V> {
     _: F::Record<'a>,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError> {
+    // The nodes of each are paid for, and the two together can need more.
+    let (a, b) = (self.len(), more.len());
+    let extra = tree::memory::<K, V>(a + b)
+      .saturating_sub(tree::memory::<K, V>(a))
+      .saturating_sub(tree::memory::<K, V>(b));
+    cx.budget().charge_elements(1, extra, at)?;
     // One by one, and not by `append`, which walks all of `self` each time.
     let mut put = Unique::new(&mut self, cx);
     more
@@ -309,7 +337,7 @@ where
   VR: IntoOwnedShape<F, V>,
 {
   fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<BTreeMap<K, V>, DecodeError> {
-    cx.charge_copy(self.len(), size_of::<K>() + size_of::<V>())?;
+    cx.charge_copy(1, tree::memory::<K, V>(self.len()))?;
     let mut map = BTreeMap::new();
     let mut put = Unique::new(&mut map, cx);
     for (key, value) in self {

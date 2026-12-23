@@ -1,3 +1,7 @@
+// The tests have `std` in every build, also where the crate has none.
+#[cfg(not(feature = "std"))]
+extern crate std;
+
 use super::*;
 
 #[test]
@@ -94,4 +98,32 @@ fn depth() {
     budget.leave();
   }
   assert_eq!(budget, Budget::new(Limits::DEFAULT));
+}
+
+/// A list that grows takes each of its rooms before it makes it: four elements, twice as many each
+/// time, and no more than the limit allows.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn rooms() {
+  use std::vec::Vec;
+
+  let mut budget = Budget::new(Limits::DEFAULT.with_element_memory(80));
+  let mut list = Vec::new();
+  let mut capacities = Vec::new();
+  for element in 0..20_u32 {
+    budget.make_room(&mut list, 1, 0, 7).unwrap();
+    list.push(element);
+    if capacities.last() != Some(&list.capacity()) {
+      capacities.push(list.capacity());
+    }
+  }
+  assert_eq!(capacities, [4, 8, 16, 20]);
+  let refused = DecodeError::new(DecodeErrorKind::MemoryLimit, 7);
+  assert_eq!(budget.make_room(&mut list, 1, 0, 7), Err(refused));
+  assert_eq!(list.capacity(), 20);
+
+  // Of elements of more than a kilobyte there is room for one at first.
+  let mut list = Vec::<[u8; 2_000]>::new();
+  Budget::default().make_room(&mut list, 1, 0, 0).unwrap();
+  assert_eq!(list.capacity(), 1);
 }

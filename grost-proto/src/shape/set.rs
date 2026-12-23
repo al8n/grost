@@ -12,6 +12,7 @@ use crate::{
   shape::{
     Encodable, IntoOwnedList, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
     list::{one_form, vec_lists},
+    tree,
   },
 };
 
@@ -139,11 +140,21 @@ impl<'s, T> Unique<'s, T> {
 }
 
 impl<T: Ord> Put<T> for Unique<'_, T> {
-  const SIZE: usize = size_of::<T>();
-
-  /// A tree has no room to make ahead.
+  /// A tree makes its nodes as they are needed, and all of them are paid for here.
   #[inline]
-  fn reserve(&mut self, _: usize) {}
+  fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+    budget.charge_elements(1, tree::memory::<T, ()>(n), at)
+  }
+
+  /// Most elements find room in a node that is there. One that comes again takes none.
+  #[inline]
+  fn room_for(&mut self, item: &T, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+    let growth = tree::growth::<T, ()>(self.set.len());
+    if growth == 0 || self.set.contains(item) {
+      return Ok(());
+    }
+    budget.charge_elements(1, growth, at)
+  }
 
   #[inline]
   fn put(&mut self, item: T, at: usize) -> Result<(), DecodeError> {
@@ -186,8 +197,9 @@ impl<'a, F: Flavor, T: Ord> Grow<'a, F, T> for BTreeSet<T> {
     _: F::Record<'a>,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<(), DecodeError> {
-    cx.budget().charge_elements(1, size_of::<T>(), at)?;
-    Unique::new(container.get_or_insert_default(), cx).put(item, at)
+    let mut put = Unique::new(container.get_or_insert_default(), cx);
+    put.room_for(&item, at, cx.budget())?;
+    put.put(item, at)
   }
 
   fn join(
@@ -197,6 +209,12 @@ impl<'a, F: Flavor, T: Ord> Grow<'a, F, T> for BTreeSet<T> {
     _: F::Record<'a>,
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError> {
+    // The nodes of each are paid for, and the two together can need more.
+    let (a, b) = (self.len(), more.len());
+    let extra = tree::memory::<T, ()>(a + b)
+      .saturating_sub(tree::memory::<T, ()>(a))
+      .saturating_sub(tree::memory::<T, ()>(b));
+    cx.budget().charge_elements(1, extra, at)?;
     // One by one, and not by `append`, which walks all of `self` each time.
     let mut put = Unique::new(&mut self, cx);
     more.into_iter().try_for_each(|item| put.put(item, at))?;
@@ -208,7 +226,8 @@ impl<'a, F: Flavor, T: Ord> Grow<'a, F, T> for BTreeSet<T> {
 /// conversion reads no input.
 impl<F: Flavor, T: Ord, L: IntoOwnedList<F, T>> IntoOwnedShape<F, BTreeSet<T>> for L {
   fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<BTreeSet<T>, DecodeError> {
-    cx.charge_copy(<L as IntoOwnedList<F, T>>::len(self), size_of::<T>())?;
+    let count = <L as IntoOwnedList<F, T>>::len(self);
+    cx.charge_copy(1, tree::memory::<T, ()>(count))?;
     let mut set = BTreeSet::new();
     let mut put = Unique::new(&mut set, cx);
     <L as IntoOwnedList<F, T>>::each_owned(self, cx, |item| put.put(item, 0))?;

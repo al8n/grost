@@ -1,5 +1,8 @@
 //! What one input may cost.
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::vec::Vec;
+
 use crate::error::{CompleteError, DecodeError, DecodeErrorKind};
 
 /// What one input may cost. Each limit is checked before the cost is paid.
@@ -11,8 +14,7 @@ pub struct Limits {
 }
 
 impl Limits {
-  /// 100 messages inside each other, 32 MiB for the elements of containers, and 1,000,000 unknown
-  /// fields.
+  /// 100 messages inside each other, 32 MiB for containers, and 1,000,000 unknown fields.
   pub const DEFAULT: Self = Self {
     depth: 100,
     element_memory: 32 << 20,
@@ -26,7 +28,7 @@ impl Limits {
     self.depth
   }
 
-  /// How many bytes the elements of containers may take in memory.
+  /// How many bytes containers may take in memory.
   #[inline]
   pub const fn element_memory(&self) -> usize {
     self.element_memory
@@ -48,14 +50,15 @@ impl Limits {
     Self { depth, ..self }
   }
 
-  /// Sets how many bytes the elements of all containers together may take in memory. An element of
-  /// one byte in the input can take many more than that here. A partial value that is completed is
-  /// counted too, by how much it grows.
+  /// Sets how many bytes all containers together may take in memory, and the texts and bytes that
+  /// are copied. An element of one byte in the input can take many more than that here. A partial
+  /// value that is completed is counted too, by how much it grows.
   ///
-  /// It counts the elements, and not the room that a container keeps beside them. A container whose
-  /// elements come in records of their own doubles its room as it grows, and a `BTreeMap` or a
-  /// `BTreeSet` keeps free places in each of its nodes, so one of few elements takes several times
-  /// what is counted.
+  /// Each room is counted before it is made, so a message can be refused though its elements alone
+  /// would fit. A list whose length nobody knew ahead makes a room twice as large when one is full.
+  /// A `BTreeMap` and a `BTreeSet` allocate whole nodes, and are counted by the most that so many
+  /// entries can fill, which can be a little more than twice what they take. While a list moves into
+  /// a new room the old one is there too, and is not counted.
   #[inline]
   #[must_use]
   pub const fn with_element_memory(self, bytes: usize) -> Self {
@@ -135,11 +138,48 @@ impl Budget {
   /// `usize`.
   #[inline]
   pub fn charge_growth<Old, New>(&mut self, count: usize) -> Result<(), CompleteError> {
-    let left = size_of::<New>()
+    let growth = size_of::<New>()
       .saturating_sub(size_of::<Old>())
       .checked_mul(count)
-      .and_then(|bytes| self.element_memory.checked_sub(bytes));
+      .ok_or(CompleteError::MemoryLimit)?;
+    self.charge_growth_of(0, growth)
+  }
+
+  /// As [`charge_growth`](Self::charge_growth), for what took `old` bytes and will take `new`.
+  pub(crate) fn charge_growth_of(&mut self, old: usize, new: usize) -> Result<(), CompleteError> {
+    let left = self.element_memory.checked_sub(new.saturating_sub(old));
     self.element_memory = left.ok_or(CompleteError::MemoryLimit)?;
+    Ok(())
+  }
+
+  /// Makes room in `list` for `n` elements more, and takes what the room costs from the limit first.
+  /// Of that room, `paid` elements cost nothing, because somebody has paid for them.
+  ///
+  /// The room doubles, as it does when a `Vec` grows by itself, so that one element at a time stays
+  /// linear. Where the limit has less left than that, the room is as large as the limit allows.
+  ///
+  /// # Errors
+  ///
+  /// [`MemoryLimit`](DecodeErrorKind::MemoryLimit) at `offset`.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub(crate) fn make_room<T>(
+    &mut self,
+    list: &mut Vec<T>,
+    n: usize,
+    paid: usize,
+    offset: usize,
+  ) -> Result<(), DecodeError> {
+    let free = list.capacity() - list.len();
+    // A list of elements without a size is never full, so `size` is not 0 below.
+    if n <= free {
+      return Ok(());
+    }
+    let size = size_of::<T>();
+    let first = if size <= 1_024 { 4 } else { 1 };
+    let left = (self.element_memory / size).saturating_add(paid);
+    let more = list.capacity().max(first).min(left).max(n - free);
+    self.charge_elements(more.saturating_sub(paid), size, offset)?;
+    list.reserve_exact(free + more);
     Ok(())
   }
 

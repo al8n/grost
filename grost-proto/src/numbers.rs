@@ -14,6 +14,8 @@ use std::vec::Vec;
 use crate::error::WrongLength;
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 use crate::groto::{NULL_ELEMENT, Reader, WireType};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::{error::DecodeError, limits::Budget};
 
 mod sealed {
   /// How a number stands in the input: its little-endian bytes, or a varint.
@@ -355,28 +357,29 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
     }
   }
 
-  /// How many numbers [`add`](Self::add) would have to copy before it adds any: those of a view that
-  /// does not hold them in a vector of its own.
+  /// Adds `more` behind the numbers that are there, all in one vector. The room is taken from the
+  /// `budget` before it is made. A view that does not hold its numbers in a vector has paid for none
+  /// of them, and gets one with room for them and for the new ones.
   #[cfg(any(feature = "std", feature = "alloc"))]
-  #[inline]
-  pub(crate) const fn not_collected(&self) -> usize {
-    match self.form {
-      Form::Collected(_) => 0,
-      _ => self.count,
-    }
-  }
-
-  /// Adds `more` behind the numbers that are there, all in one vector.
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  pub(crate) fn add(&mut self, more: impl IntoIterator<Item = E>) {
-    if !matches!(self.form, Form::Collected(_)) {
-      let held = self.iter().collect();
-      self.form = Form::Collected(held);
-    }
+  pub(crate) fn add(
+    &mut self,
+    more: impl ExactSizeIterator<Item = E>,
+    budget: &mut Budget,
+    at: usize,
+  ) -> Result<(), DecodeError> {
     if let Form::Collected(items) = &mut self.form {
+      budget.make_room(items, more.len(), 0, at)?;
       items.extend(more);
       self.count = items.len();
+      return Ok(());
     }
+    let mut items = Vec::new();
+    budget.make_room(&mut items, self.count.saturating_add(more.len()), 0, at)?;
+    items.extend(self.iter());
+    items.extend(more);
+    self.count = items.len();
+    self.form = Form::Collected(items);
+    Ok(())
   }
 
   /// How many bytes a number takes in [`Layout::Fixed`].

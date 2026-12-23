@@ -1,7 +1,7 @@
 //! Reads any bytes as a list, a set, a map or one entry of a map, owned and borrowed. The first byte
 //! picks the type. What is read is written again, and has to give the bytes that were read; an owned
 //! set or map writes them in its own order, and has to give as many. A refusal stands inside the
-//! input. No read takes more memory than its limit, but for an owned set or map.
+//! input. No read takes more memory than its limit.
 
 #![no_main]
 
@@ -110,17 +110,20 @@ where
 
 /// Reads the front of `input` as an owned set or map, which writes its elements in their order and
 /// not as they came.
-///
-/// What it takes from the allocator is not compared with the limit: a tree allocates whole nodes, and
-/// is charged for its elements alone.
 fn read_tree<'a, M, T>(input: &'a [u8])
 where
   M: Wire<Groto>,
   T: Encode<Groto, M> + Decode<'a, Groto, M>,
 {
-  let context = Context::default();
+  let limits = Limits::DEFAULT.with_element_memory(MEMORY);
+  let context = Context::default().with_common(Common::default().with_limits(limits));
   let mut r = Reader::new(input);
-  match T::decode(&mut r, &mut DecodeCx::new(&context)) {
+
+  let before = counting::bytes();
+  let value = T::decode(&mut r, &mut DecodeCx::new(&context));
+  assert!(counting::bytes() - before <= MEMORY);
+
+  match value {
     Ok(value) => {
       let mut sizes = SizeCx::new(&context);
       let mut written = vec![0; value.encoded_len(&mut sizes)];

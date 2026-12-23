@@ -126,8 +126,8 @@ fn a_second_flavor() {
   round_trip::<Groto, _>(sets);
 }
 
-/// A key that comes twice is refused here too, and a flavor that knows no count charges each entry
-/// when it comes.
+/// A key that comes twice is refused here too, and a flavor that knows no count pays for a node of
+/// the tree when it needs one.
 #[test]
 fn a_map_of_a_second_flavor() {
   type Map = BTreeMap<String, Option<u32>>;
@@ -146,13 +146,13 @@ fn a_map_of_a_second_flavor() {
     Err((DecodeErrorKind::DuplicateKey, 7))
   );
 
+  // Two entries stand in the node that one needs, and that node is paid for at the first key.
+  let least = (0..4_096)
+    .find(|&memory| read(r#"{"a":1}"#, memory).is_ok())
+    .expect("a node is small");
   let two = r#"{"a":1,"b":null}"#;
-  let entry = size_of::<String>() + size_of::<Option<u32>>();
-  assert_eq!(read(two, 2 * entry).unwrap().len(), 2);
-  assert_eq!(
-    read(two, 2 * entry - 1),
-    Err((DecodeErrorKind::MemoryLimit, 7))
-  );
+  assert_eq!(read(two, least).unwrap().len(), 2);
+  assert_eq!(read(two, least - 1), Err((DecodeErrorKind::MemoryLimit, 1)));
 }
 
 /// A set and a map of borrows are written as their owned twins are, in either flavor.

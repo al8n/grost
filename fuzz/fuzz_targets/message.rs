@@ -5,11 +5,12 @@
 //! refuses it, a key or an element came twice, which a borrowed map and set keep. A refusal stands
 //! inside the input.
 //!
-//! What a read takes from the allocator is not compared with the limit: the owned shape holds a tree,
-//! which allocates whole nodes and is charged for its elements alone.
+//! Each body is read within a limit that random bodies reach. No read asks the allocator for more than
+//! three times that: a list goes from room to room as it grows, and the counter adds up each of them.
 
 #![no_main]
 
+mod counting;
 #[path = "../../grost-proto/tests/sample/mod.rs"]
 mod sample;
 
@@ -17,9 +18,13 @@ use grost_proto::{
   context::{Common, DuplicateFieldPolicy},
   error::DecodeErrorKind,
   groto::{Context, decode, to_vec},
+  limits::Limits,
 };
 use libfuzzer_sys::fuzz_target;
 use sample::{Sample, SampleRef};
+
+/// The memory that the containers of one read may take.
+const MEMORY: usize = 16 << 10;
 
 fuzz_target!(|data: &[u8]| {
   let Some((&policy, body)) = data.split_first() else {
@@ -30,15 +35,29 @@ fuzz_target!(|data: &[u8]| {
     1 => DuplicateFieldPolicy::LastWins,
     _ => DuplicateFieldPolicy::ProtobufMerge,
   };
-  let context = Context::default().with_common(Common::default().with_duplicates(policy));
+  let common = Common::default().with_duplicates(policy);
+  // What was written is read again under the default limits. A list that came packed can be written
+  // as a stream, and then needs more.
+  let context = Context::default().with_common(common);
+  let limited =
+    Context::default().with_common(common.with_limits(Limits::DEFAULT.with_element_memory(MEMORY)));
 
-  let owned = decode::<Sample>(body, &context);
-  let borrowed = decode::<SampleRef<'_>>(body, &context);
+  let before = counting::bytes();
+  let owned = decode::<Sample>(body, &limited);
+  assert!(counting::bytes() - before <= 3 * MEMORY);
+
+  let before = counting::bytes();
+  let borrowed = decode::<SampleRef<'_>>(body, &limited);
+  assert!(counting::bytes() - before <= 3 * MEMORY);
   for error in [owned.as_ref().err(), borrowed.as_ref().err()]
     .into_iter()
     .flatten()
   {
     assert!(error.offset() <= body.len());
+    // The two shapes need not take the same memory.
+    if error.kind() == DecodeErrorKind::MemoryLimit {
+      return;
+    }
   }
   match (owned, borrowed) {
     (Ok(owned), Ok(borrowed)) => {
