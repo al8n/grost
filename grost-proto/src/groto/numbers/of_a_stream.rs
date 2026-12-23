@@ -146,15 +146,11 @@ fn a_stream_and_a_packed_record() {
     (&element_before, [1, 2], 2),
     (&two_packed, [2, 2], PACKED.len()),
   ] {
-    match read::<Varints, Fixed, u32>(body, merge) {
-      Ok(view) => {
-        assert!(HEAP);
-        assert!(view.iter().eq(list));
-      }
-      Err(refusal) => {
-        assert!(!HEAP);
-        assert_eq!(refusal, (DecodeErrorKind::MixedDelivery, at));
-      }
+    let said = read::<Varints, Fixed, u32>(body, merge);
+    if HEAP {
+      assert!(said.unwrap().iter().eq(list));
+    } else {
+      assert_eq!(said.err(), Some((DecodeErrorKind::MixedDelivery, at)));
     }
   }
 }

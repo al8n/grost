@@ -401,7 +401,7 @@ impl Order {
       .map(|i| match self {
         Self::Up => i,
         Self::Down => count - 1 - i,
-        Self::Ends if i % 2 == 0 => i / 2,
+        Self::Ends if i.is_multiple_of(2) => i / 2,
         Self::Ends => count - 1 - i / 2,
       })
       .collect()
@@ -463,7 +463,7 @@ fn a_tree_pays_for_its_nodes() {
 
       let entries: Vec<(String, Option<u32>)> = keys
         .iter()
-        .map(|&key| (format!("{key:03}"), (key % 3 != 0).then_some(key)))
+        .map(|&key| (format!("{key:03}"), (!key.is_multiple_of(3)).then_some(key)))
         .collect();
       let bytes = written::<MapMarker<StringMarker, Value>, _>(&entries);
       pays_for_what_it_takes::<MapMarker<StringMarker, Value>, BTreeMap<String, Option<u32>>>(

@@ -632,7 +632,7 @@ fn take_varint<R: sealed::Raw>(values: &mut &[u8], zigzag: bool) -> Option<R> {
 /// The records were checked when the message was read, so no read fails here.
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 fn take_record<E: NumberItem>(stretch: &mut &[u8], element: u32, zigzag: bool) -> Option<E> {
-  let mut r = Reader::new(*stretch);
+  let mut r = Reader::new(stretch);
   let found = loop {
     let key = r.key().ok()??;
     if key.identifier() == element {
