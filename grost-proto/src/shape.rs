@@ -397,17 +397,25 @@ impl<F: Flavor, M: Wire<F>, T: PartialEncode<F, M> + for<'de> PartialDecode<'de,
 {
 }
 
-/// What a borrowed value can do. `T` is what it becomes when it is copied.
+/// What a borrowed value can do. `T` is what it becomes when it is copied. It can be printed and cloned,
+/// so whatever holds it can be.
 ///
 /// It only names a set of bounds, and every type that meets them has it.
-pub trait Borrowed<F: Flavor, M: Wire<F>, T>: PartialEncode<F, M> + IntoOwnedShape<F, T> {}
-
-impl<F: Flavor, M: Wire<F>, T, R: PartialEncode<F, M> + IntoOwnedShape<F, T>> Borrowed<F, M, T>
-  for R
+pub trait Borrowed<F: Flavor, M: Wire<F>, T>:
+  PartialEncode<F, M> + IntoOwnedShape<F, T> + Debug + Clone
 {
 }
 
-/// What a borrowed list can do. Its elements are `R`, and become `T` when they are copied.
+impl<F, M, T, R> Borrowed<F, M, T> for R
+where
+  F: Flavor,
+  M: Wire<F>,
+  R: PartialEncode<F, M> + IntoOwnedShape<F, T> + Debug + Clone,
+{
+}
+
+/// What a borrowed list can do. Its elements are `R`, and become `T` when they are copied. It can be printed
+/// and cloned, as [`Borrowed`] can.
 ///
 /// A set borrows as a list does, so it is written as either. A list that comes as one record for each
 /// element grows one [at a time](Grow), and is written so from [each element](EachRef).
@@ -420,6 +428,8 @@ pub trait BorrowedList<'a, F: Flavor, M: Wire<F>, T, R>:
   + ReadList<'a, F, M, R>
   + Grow<'a, F, R>
   + EachRef<R>
+  + Debug
+  + Clone
 {
 }
 
@@ -432,6 +442,8 @@ where
     + IntoOwnedList<F, T>
     + ReadList<'a, F, M, R>
     + Grow<'a, F, R>
-    + EachRef<R>,
+    + EachRef<R>
+    + Debug
+    + Clone,
 {
 }

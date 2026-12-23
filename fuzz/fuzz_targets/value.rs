@@ -36,7 +36,7 @@ use libfuzzer_sys::fuzz_target;
 const MEMORY: usize = 64 << 10;
 
 /// A closed enum with numbers of 32 bits.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Color {
   Red,
   Far,
@@ -64,7 +64,7 @@ impl Enum for Color {
 enum_leaf!(Color: Groto);
 
 /// An open enum with numbers that have a sign.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Level(i8);
 
 impl Enum for Level {
