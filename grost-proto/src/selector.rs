@@ -75,6 +75,10 @@ pub trait Held<S>: sealed::Sealed + Clone + Eq + Hash + Debug {
 
   /// Holds a part, which is not everything.
   fn hold(part: S) -> Self;
+
+  /// Holds everything, and lends it, so that a part can be read into its place. It must not stay
+  /// everything.
+  fn hold_all(&mut self) -> &mut S;
 }
 
 impl sealed::Sealed for () {}
@@ -95,6 +99,11 @@ impl Held<()> for () {
 
   #[inline]
   fn hold(_: ()) -> Self {}
+
+  #[inline]
+  fn hold_all(&mut self) -> &mut () {
+    self
+  }
 }
 
 impl Selector for () {
@@ -156,6 +165,12 @@ impl<S: Selector> Held<S> for Part<S> {
   fn hold(part: S) -> Self {
     Self(Some(Box::new(part)))
   }
+
+  // The frame of whoever reads into it must have no room for an `S`.
+  #[inline(never)]
+  fn hold_all(&mut self) -> &mut S {
+    self.0.insert(Box::new(S::ALL))
+  }
 }
 
 #[cfg(not(any(feature = "std", feature = "alloc")))]
@@ -175,6 +190,13 @@ impl<S: Selector> Held<S> for Part<S> {
   #[inline]
   fn hold(part: S) -> Self {
     Self(part)
+  }
+
+  // The frame of whoever reads into it must have no room for an `S`.
+  #[inline(never)]
+  fn hold_all(&mut self) -> &mut S {
+    self.0 = S::ALL;
+    &mut self.0
   }
 }
 

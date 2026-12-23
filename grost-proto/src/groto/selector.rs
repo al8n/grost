@@ -23,7 +23,7 @@ use super::{Context, Groto, Out, Reader, message::exactly};
 use crate::{
   context::DecodeCx,
   error::{DecodeError, DecodeErrorKind, EncodeError, NoRoom},
-  selector::{Selector, Want},
+  selector::{Held, Places, Selector, Want},
   window::Tail,
 };
 
@@ -49,9 +49,9 @@ pub trait WireSelector: Selector {
   /// known.
   fn says_nothing(&self) -> bool;
 
-  /// Reads one where the reader stands, and nothing behind it. What is not known of it goes to the end
-  /// of `unknown`: a new one, or that of the selector around this one. After an error it means
-  /// nothing.
+  /// Reads one where the reader stands, and nothing behind it, in place of this one. What is not known
+  /// of it goes to the end of `unknown`: a new one, or that of the selector around this one. After an
+  /// error neither means anything.
   ///
   /// # Errors
   ///
@@ -66,26 +66,32 @@ pub trait WireSelector: Selector {
   /// - [`MemoryLimit`](DecodeErrorKind::MemoryLimit) where a selector begins that takes too much, or
   ///   whose report does.
   fn read(
+    &mut self,
     r: &mut Reader<'_>,
     unknown: &mut Unknown,
     cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError>;
+  ) -> Result<(), DecodeError>;
 
-  /// The same for the own selector of a field. It is neither nothing nor everything, because the
-  /// field's bit says that. It is one level deeper, and its size in memory is charged.
+  /// Reads the own selector of a field into `held`, which stands beside the field's bit. It is neither
+  /// nothing nor everything, because the bit says that. It is one level deeper, and its size in memory
+  /// is charged before there is room for it.
+  ///
+  /// It is read where it stays. So a level takes little of the stack, however many fields the message
+  /// has.
   ///
   /// # Errors
   ///
   /// As for [`read`](Self::read).
   fn read_own(
+    held: &mut Self::Held,
     r: &mut Reader<'_>,
     unknown: &mut Unknown,
     cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError> {
+  ) -> Result<(), DecodeError> {
     let at = begin_own(r)?;
     deeper(at, cx, |cx| {
       cx.budget().charge_elements(1, size_of::<Self>(), at)?;
-      Self::read(r, unknown, cx)
+      held.hold_all().read(r, unknown, cx)
     })
   }
 }
@@ -107,24 +113,27 @@ impl WireSelector for () {
     false
   }
 
+  /// It has one row. What stands behind another one than that is not looked at.
   fn read(
+    &mut self,
     r: &mut Reader<'_>,
     _: &mut Unknown,
     _: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError> {
+  ) -> Result<(), DecodeError> {
     let at = r.offset();
-    match head(r)? {
-      Head::Everything => Ok(()),
+    match Bits::read(r)?.0 {
+      [1] => Ok(()),
       _ => Err(invalid(at)),
     }
   }
 
   /// A leaf has no parts. That is said before anything is read.
   fn read_own(
+    _: &mut (),
     r: &mut Reader<'_>,
     _: &mut Unknown,
     _: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError> {
+  ) -> Result<(), DecodeError> {
     Err(invalid(r.offset()))
   }
 }
@@ -324,7 +333,9 @@ pub fn decode<S: WireSelector>(
 ) -> Result<(S, Unknown), DecodeError> {
   let mut r = Reader::new(input);
   let mut unknown = Unknown::default();
-  let sel = S::read(&mut r, &mut unknown, &mut DecodeCx::new(context))?;
+  // The only selector that lies on the stack.
+  let mut sel = S::ALL;
+  sel.read(&mut r, &mut unknown, &mut DecodeCx::new(context))?;
   if !r.is_empty() {
     return Err(invalid(r.offset()));
   }
@@ -373,12 +384,9 @@ impl LastBits {
 // ---- What the macro writes for a message, and the functions over it that do the work.
 
 /// The selector of a message, as [`read_message`] and [`write_message`] see it.
-/// [`message_selector!`](crate::message_selector) writes it.
+/// [`message_selector!`](crate::message_selector) writes it. Its set of places has `BYTES` bytes.
 #[doc(hidden)]
-pub trait Fields: WireSelector {
-  /// Nothing.
-  const NOTHING: Self;
-
+pub trait Fields<const BYTES: usize>: WireSelector {
   /// The places of the fields that are wanted, the lowest first. Nobody asks for them where everything
   /// is.
   fn places(&self) -> impl Iterator<Item = u32>;
@@ -386,11 +394,18 @@ pub trait Fields: WireSelector {
   /// Shows what is wanted of each field, in the order of the places.
   fn each<V: Visit>(&self, visit: &mut V) -> Result<(), V::Stop>;
 
+  /// Whether a field has this place.
+  fn knows(place: u32) -> bool;
+
+  /// Wants nothing any more. It clears one field after the other, so that no whole selector stands on
+  /// the stack.
+  fn clear(&mut self);
+
   /// Adds all of the field at this place. `false`: no field has it.
   fn insert_place(&mut self, place: u32) -> bool;
 
-  /// Reads the own selector of the field at this place. `false`: no field has the place, and nothing
-  /// was read.
+  /// Reads the own selector of the field at this place into what stands beside its bit. `false`: no
+  /// field has the place, and nothing was read.
   fn read_part(
     &mut self,
     place: u32,
@@ -421,7 +436,7 @@ fn spelled<S: WireSelector>(want: Want<'_, S>) -> Want<'_, S> {
 
 /// Whether the selector of a message is written as *nothing*.
 #[doc(hidden)]
-pub fn message_says_nothing<S: Fields>(sel: &S) -> bool {
+pub fn message_says_nothing<const BYTES: usize, S: Fields<BYTES>>(sel: &S) -> bool {
   struct Something;
   struct Look;
 
@@ -441,7 +456,7 @@ pub fn message_says_nothing<S: Fields>(sel: &S) -> bool {
 
 /// How many bytes [`write_message`] writes.
 #[doc(hidden)]
-pub fn message_len<S: Fields>(sel: &S) -> usize {
+pub fn message_len<const BYTES: usize, S: Fields<BYTES>>(sel: &S) -> usize {
   struct Measure<I> {
     places: I,
     named: u64,
@@ -519,7 +534,10 @@ impl Row {
 
 /// Writes the selector of a message.
 #[doc(hidden)]
-pub fn write_message<S: Fields>(sel: &S, out: &mut Out<'_>) -> Result<(), EncodeError> {
+pub fn write_message<const BYTES: usize, S: Fields<BYTES>>(
+  sel: &S,
+  out: &mut Out<'_>,
+) -> Result<(), EncodeError> {
   /// Looks for a field that has a selector of its own.
   struct AnyPart;
   struct Found;
@@ -536,14 +554,14 @@ pub fn write_message<S: Fields>(sel: &S, out: &mut Out<'_>) -> Result<(), Encode
   }
 
   /// Writes the places behind the `flags`.
-  struct Places<'o, 'b, I> {
+  struct Named<'o, 'b, I> {
     out: &'o mut Out<'b>,
     row: Row,
     flags: u64,
     places: I,
   }
 
-  impl<I: Iterator<Item = u32>> Visit for Places<'_, '_, I> {
+  impl<I: Iterator<Item = u32>> Visit for Named<'_, '_, I> {
     type Stop = EncodeError;
 
     fn field<S: WireSelector>(&mut self, want: Want<'_, S>) -> Result<(), EncodeError> {
@@ -601,7 +619,7 @@ pub fn write_message<S: Fields>(sel: &S, out: &mut Out<'_>) -> Result<(), Encode
   if parts {
     row.set(0, out)?;
   }
-  let mut places = Places {
+  let mut places = Named {
     out: &mut *out,
     row,
     flags: if parts { 2 } else { 1 },
@@ -624,26 +642,41 @@ pub fn write_message<S: Fields>(sel: &S, out: &mut Out<'_>) -> Result<(), Encode
   sel.each(&mut Parts(out))
 }
 
-/// Reads the selector of a message.
+/// Makes a selector everything. It stands apart, because it needs room for one on the stack.
+#[inline(never)]
+fn want_all<S: Selector>(sel: &mut S) {
+  *sel = S::ALL;
+}
+
+/// Reads the selector of a message into `sel`, whatever that wanted before.
+///
+/// It calls itself for each level, so nothing here holds an `S`, not even for a moment.
 #[doc(hidden)]
-pub fn read_message<S: Fields>(
+pub fn read_message<const BYTES: usize, S: Fields<BYTES>>(
+  sel: &mut S,
   r: &mut Reader<'_>,
   unknown: &mut Unknown,
   cx: &mut DecodeCx<'_, Groto>,
-) -> Result<S, DecodeError> {
+) -> Result<(), DecodeError> {
   let at = r.offset();
   let named = match head(r)? {
-    Head::Nothing => return Ok(S::NOTHING),
-    Head::Everything => return Ok(S::ALL),
+    Head::Nothing => {
+      sel.clear();
+      return Ok(());
+    }
+    Head::Everything => {
+      want_all(sel);
+      return Ok(());
+    }
     // A message has no types.
     Head::ByType(_) => return Err(invalid(at)),
     Head::Fields(named) => named,
   };
 
+  sel.clear();
   let start = unknown.len();
-  let mut sel = S::NOTHING;
   // The fields that are known, and in which something is not.
-  let mut partly = S::NOTHING;
+  let mut partly = Places::<BYTES>::NOTHING;
   let (mut last, mut reported) = (None::<LastBits>, 0_u64);
   for (rank, place) in (0_u64..).zip(named.places()) {
     let end = unknown.len();
@@ -657,9 +690,7 @@ pub fn read_message<S: Fields>(
       match read {
         // All of it is known.
         Some(_) if unknown.len() == end => continue,
-        Some(known) => {
-          partly.insert_place(known);
-        }
+        Some(known) => partly = partly.with(known),
         None => {
           let before = r.clone();
           pass_over_own(r, cx)?;
@@ -680,19 +711,16 @@ pub fn read_message<S: Fields>(
 
   if let Some(last) = last {
     // Which places those were is asked again, so that no list of them is kept.
-    let mut fields = S::NOTHING;
-    let mut partly = partly.places().peekable();
     let again = (0_u64..).zip(named.places()).filter_map(|(rank, place)| {
-      let known = u32::try_from(place).ok();
-      if partly.next_if(|partly| Some(*partly) == known).is_some() {
-        return Some((place, true));
+      let known = u32::try_from(place).ok().filter(|known| S::knows(*known));
+      match known {
+        Some(known) => partly.has(known).then_some((place, true)),
+        None => Some((place, named.has_own(rank))),
       }
-      let known = known.is_some_and(|known| fields.insert_place(known));
-      (!known).then(|| (place, named.has_own(rank)))
     });
     unknown.put_rows(start, last, again, at, cx)?;
   }
-  Ok(sel)
+  Ok(())
 }
 
 // ---- What stands in the input.

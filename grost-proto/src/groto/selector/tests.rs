@@ -328,6 +328,9 @@ fn a_leaf_by_itself() {
   for (bytes, kind) in [
     (&[0x00][..], DecodeErrorKind::InvalidSelector),
     (&[0x02], DecodeErrorKind::InvalidSelector),
+    // One row, and nothing is said of a second one.
+    (&[0x05], DecodeErrorKind::InvalidSelector),
+    (&[0x45, 0x82], DecodeErrorKind::InvalidSelector),
     (&[0x07], DecodeErrorKind::InvalidSelector),
     (&[0x81, 0x00], DecodeErrorKind::OverlongVarint),
     (&[], DecodeErrorKind::UnexpectedEnd),
@@ -354,6 +357,17 @@ fn a_gap_between_two_messages() {
   same(sel.clone(), &[0x15, 0x03, 0x04, 0x08]);
   sel.insert(PairIndex::First);
   same(sel, &[0x15, 0x02, 0x08]);
+
+  // Who still asks for what stood between them is told so.
+  for (bytes, report) in [
+    (&[0x06][..], &[0x04][..]),
+    (&[0x0d, 0x02, 0x04], &[0x09, 0x01, 0x04]),
+  ] {
+    let (sel, unknown) = read::<PairSelector>(bytes).unwrap();
+    assert_eq!(sel, PairSelector::of(&[PairIndex::First]));
+    written(&sel, &[0x02]);
+    reports(&unknown, report);
+  }
 }
 
 /// A type parameter, filled with a leaf and with a message.
@@ -433,6 +447,26 @@ fn nothing_is_lost() {
     assert_eq!(together, later, "{input:02x?}");
   });
   assert!(both_read > 1_000);
+}
+
+/// What a selector wanted before it is read into does not stay, at any level.
+#[test]
+fn read_in_place_of_another_one() {
+  let context = Context::default();
+  for bytes in [&[0x00][..], &[0x01], &[0x02], &[0x45, 0x02, 0x04]] {
+    let (want, _) = read::<NineSelector>(bytes).unwrap();
+    let mut sel = EVERY_FIELD;
+    sel.set_inner(InnerSelector::of(&[InnerIndex::One, InnerIndex::Three]));
+    let mut unknown = Unknown::default();
+    sel
+      .read(
+        &mut Reader::new(bytes),
+        &mut unknown,
+        &mut DecodeCx::new(&context),
+      )
+      .unwrap();
+    assert_eq!(sel, want, "{bytes:02x?}");
+  }
 }
 
 /// Each level that a selector goes down costs one, and is given back.

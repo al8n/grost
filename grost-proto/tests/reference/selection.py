@@ -81,6 +81,7 @@ def one(r, kind, limit, inside=False, typed=False):
         if not ok: r.fail(name, at)
     if inside: check(not r.left() or r.b[start] > 1)
     check(limit >= 0, name='DepthLimit'); x = row(r)
+    if kind is LEAF: check(x == 1); return EVERYTHING
     if x < 2: return EVERYTHING if x else {}
     if x & 1 == 0: return {p: EVERYTHING for p in range((x >> 1).bit_length()) if x >> 1 + p & 1}
     if x & 2:
@@ -184,6 +185,8 @@ READ_TOO = [
     ('an interface', '07 05 02 00', ByType(named(0), {5: {}}), {}),
     ('an interface', '07 ad 02 0a 02', named(0), ByType(named(2), {301: {}})),
     ('an interface', '07 ad 02 10 10', {}, ByType(named(3), {301: named(3)})),
+    ('a message with a gap', '06', named(0), named(1)),
+    ('a message with a gap', '0d 02 04', named(0), named(p1=named(1))),
 ]
 BAD = [         # (for, the bytes, the name)
     ('a message', '05 00', 'InvalidSelector'), ('a message', '05 02', 'InvalidSelector'),
@@ -198,10 +201,10 @@ BAD = [         # (for, the bytes, the name)
 ]
 # What is wrong for an interface is wrong at a place that a reader does not know, too. Here that is place 10 of the message.
 HIDDEN = [('85 20 02 ' + b, name) for what, b, name in BAD if what == 'an interface']
-FOR = {'a message': MESSAGE, 'an interface': NODE}
+BETWEEN = [[LEAF] * 3, RESERVED, [LEAF] * 3]               # two messages, and a tag between them that is gone
+FOR = {'a message': MESSAGE, 'an interface': NODE, 'a message with a gap': BETWEEN}
 LEVELS = write_selector({10: named(0), 11: named(0)})      # two parts, of fields that this reader does not know: one level each
 PARENTS = write_selector({0: {0: {0: named(1)}}})                                    # of a parent's parent's parent, the field 2
-BETWEEN = [[LEAF] * 3, RESERVED, [LEAF] * 3]               # two messages, and a tag between them that is gone
 # A common field that an interface gets later, whose tag is above the interface's own and below two of a type that implements it.
 CONTACT = [Interface(dict.fromkeys(common), {300: dict.fromkeys(own)}) for common, own in (((1, 2), (1, 2, 5, 6)), ((1, 2, 3), (1, 2, 3, 5, 6)))]
 MAIL = write_selector(of_interface(CONTACT[0], {}, {300: named(3)}))                 # the tag 6 of the type 300
@@ -290,6 +293,8 @@ def check():
         s = read_selector(bytes.fromhex(b), FOR[what]); got = resolve(s, FOR[what]), unknown(s, FOR[what]); assert got == (want, rest), (b, got)
     for what, b, name in BAD + [('a message', *row) for row in HIDDEN] + [('a message', '05 01', 'InvalidSelector')]: assert refusal(b, what) == name, (what, b, refusal(b, what))
     assert resolve(read_selector(LEVELS, MESSAGE, 1), MESSAGE) == {}
+    # What is wanted of a number stands in the message around it. By itself it is wanted whole, and nothing else can be said.
+    assert read_selector(b'\1', LEAF) == EVERYTHING and {said(bytes.fromhex(b), LEAF) for b in ('00', '02', '05', '0500', '4582')} == {'InvalidSelector@0'}
     # A field in which nothing is known has no bytes, however deep it stands.
     assert write_selector({0: EVERYTHING, 4: {}}) == b'\2' and write_selector({4: {1: {}}}) == b'\0'
     held = lambda s: 1 + sum(held(x) for x in s.values() if x != EVERYTHING); assert held(read_selector(PARENTS)) == 4
