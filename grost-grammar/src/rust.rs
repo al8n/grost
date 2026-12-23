@@ -35,7 +35,7 @@ const NUMBERS: &[&str] = &[
 /// # Errors
 ///
 /// Every refusal of the input, combined into one error, each at its own token.
-pub fn parse(input: &DeriveInput) -> syn::Result<ItemModel<Span>> {
+pub fn parse(input: &DeriveInput) -> syn::Result<ItemModel> {
   let mut refusals = Vec::new();
   let item = take_apart(input, &mut refusals);
   let model = item::read(item, &mut refusals);

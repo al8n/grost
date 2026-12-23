@@ -14,13 +14,19 @@ pub struct Named<'m> {
 }
 
 impl<'m> Named<'m> {
-  /// The item called `name`, and whether it has a lifetime parameter.
-  pub const fn new(kind: ItemKind, name: &'m str, borrows: bool) -> Self {
+  /// The item called `name`.
+  pub const fn new(kind: ItemKind, name: &'m str) -> Self {
     Self {
       kind,
       name,
-      borrows,
+      borrows: false,
     }
+  }
+
+  /// The same item, with a lifetime parameter.
+  pub const fn borrowing(mut self) -> Self {
+    self.borrows = true;
+    self
   }
 
   /// What the item is.

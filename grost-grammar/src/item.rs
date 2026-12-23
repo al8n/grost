@@ -7,7 +7,7 @@ use syn::Ident;
 
 use crate::{
   entry::{Entry, Spanned, Value},
-  field::{self, FieldCx, FieldModel, Flavors, Front, inline_capacity},
+  field::{self, FieldCx, FieldModel, Flavors, Front, SkippedField, inline_capacity},
   layer::TypeShape,
   places::{Carrier, Places, places},
   refusal::{Opened, Place, Refusal, RefusalKind, Takes, TypeWordFault},
@@ -211,35 +211,93 @@ impl<S> TypeOptions<S> {
 
 /// An item as its words describe it.
 #[derive(Debug, Clone)]
-pub enum ItemModel<S> {
+pub enum ItemModel {
   /// A message.
-  Message(MessageModel<S>),
+  Message(MessageModel),
   /// An interface.
-  Interface(InterfaceModel<S>),
+  Interface(InterfaceModel),
   /// An enum.
-  Enum(EnumModel<S>),
+  Enum(EnumModel),
   /// A union.
-  Union(UnionModel<S>),
+  Union(UnionModel),
 }
 
 /// What a type borrows.
 #[derive(Debug, Clone)]
-struct Borrowing<S> {
-  borrows: Option<S>,
-  unreadable: Option<S>,
+struct Borrowing {
+  borrows: Option<Span>,
+  unreadable: Option<Span>,
   lent: Vec<Ident>,
+}
+
+/// A field of a message or an interface.
+#[derive(Debug, Clone)]
+pub struct Field {
+  name: Ident,
+  model: FieldModel,
+}
+
+impl Field {
+  /// The field's name.
+  pub const fn name(&self) -> &Ident {
+    &self.name
+  }
+
+  /// What its words say.
+  pub const fn model(&self) -> &FieldModel {
+    &self.model
+  }
+}
+
+/// A value of an enum.
+#[derive(Debug, Clone)]
+pub struct EnumValue {
+  name: Ident,
+  number: Option<Spanned<i64, Span>>,
+}
+
+impl EnumValue {
+  /// The value's name.
+  pub const fn name(&self) -> &Ident {
+    &self.name
+  }
+
+  /// Its number, inside the range of the enum's [`repr`](EnumModel::repr). `None` where no binary
+  /// flavor is on.
+  pub const fn number(&self) -> Option<&Spanned<i64, Span>> {
+    self.number.as_ref()
+  }
+}
+
+/// A member of a union.
+#[derive(Debug, Clone)]
+pub struct UnionMember {
+  name: Ident,
+  number: Option<Spanned<u32, Span>>,
+}
+
+impl UnionMember {
+  /// The member's name.
+  pub const fn name(&self) -> &Ident {
+    &self.name
+  }
+
+  /// Its number. `None` where no binary flavor is on.
+  pub const fn number(&self) -> Option<&Spanned<u32, Span>> {
+    self.number.as_ref()
+  }
 }
 
 /// A message.
 #[derive(Debug, Clone)]
-pub struct MessageModel<S> {
-  options: TypeOptions<S>,
-  borrowing: Borrowing<S>,
-  fields: Vec<(Ident, FieldModel<S>)>,
+pub struct MessageModel {
+  options: TypeOptions<Span>,
+  borrowing: Borrowing,
+  fields: Vec<Field>,
   places: Option<Places>,
 }
 
-impl<S> MessageModel<S> {
+impl MessageModel {
   /// The places of the fields. `None` where there are fields and none has a tag: a place is then a
   /// position in the source.
   pub const fn places(&self) -> Option<&Places> {
@@ -247,13 +305,13 @@ impl<S> MessageModel<S> {
   }
 
   /// The first lifetime parameter. `None`: the type owns what it holds.
-  pub const fn borrows(&self) -> Option<&S> {
+  pub const fn borrows(&self) -> Option<&Span> {
     self.borrowing.borrows.as_ref()
   }
 
   /// In a type that borrows, the first thing that no input can lend. With one, the type is written
   /// and never read.
-  pub const fn unreadable(&self) -> Option<&S> {
+  pub const fn unreadable(&self) -> Option<&Span> {
     self.borrowing.unreadable.as_ref()
   }
 
@@ -264,58 +322,58 @@ impl<S> MessageModel<S> {
   }
 
   /// The options of the type.
-  pub const fn options(&self) -> &TypeOptions<S> {
+  pub const fn options(&self) -> &TypeOptions<Span> {
     &self.options
   }
 
   /// The fields, in the order they are written.
-  pub fn fields(&self) -> &[(Ident, FieldModel<S>)] {
+  pub fn fields(&self) -> &[Field] {
     &self.fields
   }
 }
 
 /// An interface.
 #[derive(Debug, Clone)]
-pub struct InterfaceModel<S> {
-  options: TypeOptions<S>,
-  fields: Vec<(Ident, FieldModel<S>)>,
-  implementors: Vec<Spanned<syn::Path, S>>,
+pub struct InterfaceModel {
+  options: TypeOptions<Span>,
+  fields: Vec<Field>,
+  implementors: Vec<Spanned<syn::Path, Span>>,
   places: Option<Places>,
 }
 
-impl<S> InterfaceModel<S> {
+impl InterfaceModel {
   /// The places of the common fields. `None` where there are fields and none has a tag.
   pub const fn places(&self) -> Option<&Places> {
     self.places.as_ref()
   }
 
   /// The options of the type.
-  pub const fn options(&self) -> &TypeOptions<S> {
+  pub const fn options(&self) -> &TypeOptions<Span> {
     &self.options
   }
 
   /// The common fields, in the order they are written.
-  pub fn fields(&self) -> &[(Ident, FieldModel<S>)] {
+  pub fn fields(&self) -> &[Field] {
     &self.fields
   }
 
   /// The types that `implementors(..)` names.
-  pub fn implementors(&self) -> &[Spanned<syn::Path, S>] {
+  pub fn implementors(&self) -> &[Spanned<syn::Path, Span>] {
     &self.implementors
   }
 }
 
 /// An enum.
 #[derive(Debug, Clone)]
-pub struct EnumModel<S> {
-  options: TypeOptions<S>,
-  values: Vec<(Ident, Option<Spanned<i64, S>>)>,
+pub struct EnumModel {
+  options: TypeOptions<Span>,
+  values: Vec<EnumValue>,
   unknown: Option<Ident>,
 }
 
-impl<S> EnumModel<S> {
+impl EnumModel {
   /// The options of the type.
-  pub const fn options(&self) -> &TypeOptions<S> {
+  pub const fn options(&self) -> &TypeOptions<Span> {
     &self.options
   }
 
@@ -328,9 +386,8 @@ impl<S> EnumModel<S> {
       .map_or_else(Repr::default, |repr| *repr.value())
   }
 
-  /// The values and their numbers, each inside the range of [`Self::repr`]. A number is `None`
-  /// where no binary flavor is on.
-  pub fn values(&self) -> &[(Ident, Option<Spanned<i64, S>>)] {
+  /// The values, in the order they are written.
+  pub fn values(&self) -> &[EnumValue] {
     &self.values
   }
 
@@ -342,28 +399,28 @@ impl<S> EnumModel<S> {
 
 /// A union.
 #[derive(Debug, Clone)]
-pub struct UnionModel<S> {
-  options: TypeOptions<S>,
-  borrowing: Borrowing<S>,
-  members: Vec<(Ident, Option<Spanned<u32, S>>)>,
+pub struct UnionModel {
+  options: TypeOptions<Span>,
+  borrowing: Borrowing,
+  members: Vec<UnionMember>,
   unknown: Option<Ident>,
   places: Option<Places>,
 }
 
-impl<S> UnionModel<S> {
+impl UnionModel {
   /// The places of the members. `None` where there are members and none has a number.
   pub const fn places(&self) -> Option<&Places> {
     self.places.as_ref()
   }
 
   /// The first lifetime parameter. `None`: the type owns what it holds.
-  pub const fn borrows(&self) -> Option<&S> {
+  pub const fn borrows(&self) -> Option<&Span> {
     self.borrowing.borrows.as_ref()
   }
 
   /// In a type that borrows, the first thing that no input can lend. With one, the type is written
   /// and never read.
-  pub const fn unreadable(&self) -> Option<&S> {
+  pub const fn unreadable(&self) -> Option<&Span> {
     self.borrowing.unreadable.as_ref()
   }
 
@@ -374,12 +431,12 @@ impl<S> UnionModel<S> {
   }
 
   /// The options of the type.
-  pub const fn options(&self) -> &TypeOptions<S> {
+  pub const fn options(&self) -> &TypeOptions<Span> {
     &self.options
   }
 
-  /// The members and their numbers. A number is `None` where no binary flavor is on.
-  pub fn members(&self) -> &[(Ident, Option<Spanned<u32, S>>)] {
+  /// The members, in the order they are written.
+  pub fn members(&self) -> &[UnionMember] {
     &self.members
   }
 
@@ -502,27 +559,27 @@ pub struct TypeCx<S> {
 }
 
 impl<S> TypeCx<S> {
-  /// The type called `name`, of the form `kind`, and whether it has a lifetime parameter. A schema
-  /// gives its `flavors` here. In Rust the word `flavors` takes their place.
-  pub const fn new(
-    front: Front,
-    kind: ItemKind,
-    name: Spanned<String, S>,
-    flavors: Flavors,
-    borrows: bool,
-  ) -> Self {
+  /// The type called `name`, of the form `kind`, with `flavors`.
+  pub const fn new(kind: ItemKind, name: Spanned<String, S>, flavors: Flavors) -> Self {
     Self {
-      front,
+      front: Front::SchemaOutput,
       kind,
       name,
       flavors,
-      borrows,
+      borrows: false,
     }
   }
 
-  /// The program that wrote the words.
-  pub const fn front(&self) -> Front {
-    self.front
+  /// A derive's input, and whether it has a lifetime parameter. Its flavors are those that the word
+  /// `flavors` names.
+  pub(crate) const fn rust(kind: ItemKind, name: Spanned<String, S>, borrows: bool) -> Self {
+    Self {
+      front: Front::Rust,
+      kind,
+      name,
+      flavors: Flavors::GROTO,
+      borrows,
+    }
   }
 
   /// What the type is.
@@ -539,14 +596,10 @@ impl<S> TypeCx<S> {
   pub const fn flavors(&self) -> Flavors {
     self.flavors
   }
-
-  /// Whether the type has a lifetime parameter.
-  pub const fn borrows(&self) -> bool {
-    self.borrows
-  }
 }
 
-/// Reads the words of a type.
+/// Reads the words of a type. Numbers that a file beside the schema reserves go into the entry
+/// `reserved`, with those that the schema writes.
 ///
 /// # Errors
 ///
@@ -724,7 +777,7 @@ fn flavors<S: Clone>(entry: &Entry<S>, out: &mut Refusals<'_, S>) -> Flavors {
   }
   // A list with no flavor in it has been refused, and the fields are read as if it were not there.
   if groto || json {
-    Flavors::new(groto, json)
+    Flavors::of(groto, json)
   } else {
     Flavors::default()
   }
@@ -964,37 +1017,39 @@ fn fields(
   lending: &mut Lending<'_>,
   borrows: bool,
   refusals: &mut Vec<Refusal<Span>>,
-) -> (Vec<(Ident, FieldModel<Span>)>, Vec<Carried>) {
+) -> (Vec<Field>, Vec<Carried>) {
   let mut carried = Vec::with_capacity(items.len());
   let mut fields = Vec::with_capacity(items.len());
   for item in items {
     let name = plain(&item.name);
-    let mut cx = FieldCx::new(
-      Front::Rust,
-      item.name.span(),
-      name.clone(),
-      flavors,
-      item.shape,
-    );
+    let span = item.name.span();
+    let skipped = item.words.iter().any(|word| word.word().value() == "skip");
+    if skipped && let Some(at) = field::skip(&item.words, flavors, refusals) {
+      fields.push(Field {
+        name: item.name,
+        model: FieldModel::Skipped(SkippedField::new(at)),
+      });
+      continue;
+    }
+    let mut cx = FieldCx::rust(span, name.clone(), flavors, item.shape);
     if borrows {
       cx = cx.in_borrowing_type(lending.name().to_owned());
     }
     let model = field::read(&item.words, &cx, refusals);
-    if let FieldModel::Kept(kept) = &model
-      && let Some(span) = lending.look(&item.ty, Some(kept.layer()), kept.borrow().is_some())
-    {
+    if let Some(found) = lending.look(&item.ty, Some(model.layer()), model.borrow().is_some()) {
       let kind = RefusalKind::BorrowsWithoutLifetime(lending.name().to_owned());
-      refusals.push(Refusal::new(kind, span));
+      refusals.push(Refusal::new(kind, found));
     }
-    if let FieldModel::Kept(kept) = &model {
-      carried.push(Carried {
-        name,
-        span: item.name.span(),
-        worded: item.words.iter().any(|word| word.word().value() == "tag"),
-        number: kept.tag().cloned(),
-      });
-    }
-    fields.push((item.name, model));
+    carried.push(Carried {
+      name,
+      span,
+      worded: item.words.iter().any(|word| word.word().value() == "tag"),
+      number: model.tag().cloned(),
+    });
+    fields.push(Field {
+      name: item.name,
+      model: FieldModel::Kept(model),
+    });
   }
   (fields, carried)
 }
@@ -1085,9 +1140,9 @@ fn unmixed(variants: &[VariantItem], out: &mut Refusals<'_, Span>) {
 
 struct Variants {
   /// The members of a union, and their numbers.
-  members: Vec<(Ident, Option<Spanned<u32, Span>>)>,
+  members: Vec<UnionMember>,
   /// The values of an enum, and their numbers.
-  values: Vec<(Ident, Option<Spanned<i64, Span>>)>,
+  values: Vec<EnumValue>,
   unknown: Option<Ident>,
   /// The members again, for their places.
   carried: Vec<Carried>,
@@ -1141,7 +1196,7 @@ fn variants(
   let place = if union { Place::Member } else { Place::Value };
   unmixed(items, out);
   let mut members = Vec::new();
-  let mut values: Vec<(Ident, Option<Spanned<i64, Span>>)> = Vec::new();
+  let mut values: Vec<EnumValue> = Vec::new();
   let mut carried = Vec::new();
   let mut unknown = None;
   for variant in items {
@@ -1183,7 +1238,10 @@ fn variants(
         let kind = RefusalKind::MissingNumber(plain(&variant.name));
         out.add(kind, &variant.name.span());
       }
-      values.push((variant.name.clone(), number));
+      values.push(EnumValue {
+        name: variant.name.clone(),
+        number,
+      });
       continue;
     }
     let number = match words.number {
@@ -1208,22 +1266,26 @@ fn variants(
       worded: words.number.is_some(),
       number: number.clone(),
     });
-    members.push((variant.name.clone(), number));
+    members.push(UnionMember {
+      name: variant.name.clone(),
+      number,
+    });
   }
   if !union {
     let names: Vec<(String, Spanned<i64, Span>)> = values
       .iter()
-      .filter_map(|(name, number)| Some((plain(name), number.clone()?)))
+      .filter_map(|value| Some((plain(&value.name), value.number.clone()?)))
       .collect();
     let numbers = names.iter().map(|(name, number)| (name.as_str(), number));
     check_numbers(&plain(&item.name), repr, numbers, out.0);
     let range = repr.unwrap_or_default().range();
-    for (_, number) in &mut values {
-      if number
+    for value in &mut values {
+      if value
+        .number
         .as_ref()
         .is_some_and(|number| !range.contains(number.value()))
       {
-        *number = None;
+        value.number = None;
       }
     }
   }
@@ -1239,7 +1301,7 @@ fn variants(
 }
 
 /// What the walk over the fields found.
-fn borrowing(lending: Lending<'_>, item: &Item) -> Borrowing<Span> {
+fn borrowing(lending: Lending<'_>, item: &Item) -> Borrowing {
   Borrowing {
     borrows: item.lifetimes.first().map(syn::Lifetime::span),
     unreadable: lending.unreadable(),
@@ -1248,7 +1310,7 @@ fn borrowing(lending: Lending<'_>, item: &Item) -> Borrowing<Span> {
 }
 
 /// Reads an item, adding its faults to `refusals`. The model is meaningful only if it added none.
-pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemModel<Span> {
+pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemModel {
   let mut out = Refusals(refusals);
   let entries = std::mem::take(&mut item.words);
   let kind = match &item.body {
@@ -1262,11 +1324,9 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
     _ => ItemKind::Message,
   };
   let name = plain(&item.name);
-  let cx = TypeCx::new(
-    Front::Rust,
+  let cx = TypeCx::rust(
     kind,
     Spanned::new(name.clone(), item.name.span()),
-    Flavors::default(),
     !item.lifetimes.is_empty(),
   );
   let TypeRead {

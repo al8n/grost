@@ -4,8 +4,8 @@ mod common;
 
 use common::{first_field, kept, model};
 use grost_grammar::{
-  Carrier, Entry, FieldCx, FieldModel, Flavors, Front, ItemKind, ItemModel, KeptField, Repr,
-  Spanned, TypeCx, TypeOptions, TypeShape, Value, field, places, type_words,
+  Carrier, Entry, FieldCx, Flavors, ItemKind, ItemModel, KeptField, Repr, Spanned, TypeCx,
+  TypeOptions, TypeShape, Value, field, places, type_words,
 };
 
 /// Reads `name: value, ..` up to the `}` or `)` that closes it. A position is the number of
@@ -78,20 +78,11 @@ fn entries(text: &str) -> Vec<Entry<usize>> {
 
 /// The field of an input that `text` stands at.
 fn kept_field(text: &str, arguments: bool) -> KeptField<usize> {
-  let mut cx = FieldCx::new(
-    Front::SchemaInput,
-    0,
-    "a".to_owned(),
-    Flavors::default(),
-    TypeShape::Other,
-  );
+  let mut cx = FieldCx::new(0, "a".to_owned(), Flavors::default(), TypeShape::Other).in_input();
   if arguments {
     cx = cx.with_arguments();
   }
-  match field(&entries(text), &cx) {
-    Ok(FieldModel::Kept(field)) => field,
-    other => panic!("{text}: {other:?}"),
-  }
+  field(&entries(text), &cx).unwrap_or_else(|refusals| panic!("{text}: {refusals:?}"))
 }
 
 fn directive(text: &str) -> String {
@@ -100,7 +91,7 @@ fn directive(text: &str) -> String {
 
 fn schema_type(kind: ItemKind, text: &str) -> TypeOptions<usize> {
   let name = Spanned::new("T".to_owned(), 0);
-  let cx = TypeCx::new(Front::SchemaOutput, kind, name, Flavors::default(), false);
+  let cx = TypeCx::new(kind, name, Flavors::default());
   type_words(&entries(text), &cx).unwrap_or_else(|refusals| panic!("{text}: {refusals:?}"))
 }
 

@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use grost_grammar::{FieldModel, Inside, ItemModel, KeptField, Layer, parse};
-use proc_macro2::{Group, Span, TokenStream, TokenTree};
+use proc_macro2::{Group, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::DeriveInput;
 
@@ -38,13 +38,13 @@ fn never_panics(src: &str) {
   }
 }
 
-pub fn parse_src(src: &str) -> syn::Result<ItemModel<Span>> {
+pub fn parse_src(src: &str) -> syn::Result<ItemModel> {
   never_panics(src);
   let input: DeriveInput = syn::parse_str(src).unwrap_or_else(|error| panic!("{src}: {error}"));
   parse(&input)
 }
 
-pub fn model(src: &str) -> ItemModel<Span> {
+pub fn model(src: &str) -> ItemModel {
   parse_src(src).unwrap_or_else(|error| panic!("{src}: {error}"))
 }
 
@@ -140,7 +140,7 @@ pub fn kept<S>(field: &KeptField<S>) -> String {
 }
 
 /// A field as one line, with its tag, or `-` for none.
-pub fn field<S>(field: &FieldModel<S>) -> String {
+pub fn field(field: &FieldModel) -> String {
   match field {
     FieldModel::Skipped(_) => "skip".to_owned(),
     FieldModel::Kept(field) => {
@@ -155,7 +155,7 @@ pub fn field<S>(field: &FieldModel<S>) -> String {
 /// The first field of the message that `src` is.
 pub fn first_field(src: &str) -> String {
   match model(src) {
-    ItemModel::Message(message) => field(&message.fields()[0].1),
+    ItemModel::Message(message) => field(message.fields()[0].model()),
     other => panic!("not a message: {other:?}"),
   }
 }

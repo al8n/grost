@@ -4,7 +4,20 @@ use core::fmt;
 
 use crate::{item::Repr, layer::LeafWord, places::Carrier};
 
-/// Why the words were refused, and where. [`Display`](fmt::Display) gives the text.
+/// Why the words were refused, and where. [`Display`](fmt::Display) gives the text, which may change
+/// in any release.
+///
+/// What a refusal holds is the crate's own, so that a case can change what it carries:
+///
+/// ```compile_fail
+/// use grost_grammar::RefusalKind;
+/// ```
+///
+/// So is the program that wrote the words, which each function knows by itself:
+///
+/// ```compile_fail
+/// use grost_grammar::Front;
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal<S> {
   kind: RefusalKind,
@@ -13,13 +26,8 @@ pub struct Refusal<S> {
 
 impl<S> Refusal<S> {
   /// A refusal of `kind`, at `span`.
-  pub const fn new(kind: RefusalKind, span: S) -> Self {
+  pub(crate) const fn new(kind: RefusalKind, span: S) -> Self {
     Self { kind, span }
-  }
-
-  /// Why.
-  pub const fn kind(&self) -> &RefusalKind {
-    &self.kind
   }
 
   /// Where.
@@ -38,7 +46,7 @@ impl<S: fmt::Debug> std::error::Error for Refusal<S> {}
 
 /// Where a word stands, for the list of words that may stand there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
+pub(crate) enum Place {
   /// A field of a Rust type.
   RustField,
   /// A field of a schema type.
@@ -90,7 +98,7 @@ impl Place {
 
 /// The kind of value that a word takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Takes {
+pub(crate) enum Takes {
   /// A number. The field is one that the word accepts.
   Number(u32),
   /// Nothing.
@@ -111,7 +119,7 @@ pub enum Takes {
 
 /// A layer whose inside is one leaf, and is never null.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Holder {
+pub(crate) enum Holder {
   /// The key of a map.
   Key,
   /// The element of a set.
@@ -120,7 +128,7 @@ pub enum Holder {
 
 /// What an `unknown` variant opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Opened {
+pub(crate) enum Opened {
   /// An enum, whose numbers have this type.
   Enum(Repr),
   /// A union.
@@ -129,7 +137,7 @@ pub enum Opened {
 
 /// A word of a type that the type's form does not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TypeWordFault {
+pub(crate) enum TypeWordFault {
   /// `id` on an enum.
   IdOnEnum,
   /// `lazy` on an enum.
@@ -152,8 +160,7 @@ pub enum TypeWordFault {
 
 /// Why words were refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum RefusalKind {
+pub(crate) enum RefusalKind {
   /// A word that does not stand here.
   UnknownWord(String, Place),
   /// A bare `name`.

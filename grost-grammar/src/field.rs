@@ -1,5 +1,7 @@
 //! A field: its own words, the layers of its type, and what may stand together.
 
+use proc_macro2::Span;
+
 use crate::{
   entry::{Entry, Spanned, Value},
   item::{ItemKind, TypeCx, TypeOptions, type_words_into},
@@ -26,7 +28,7 @@ pub fn inline_capacity(size: i128) -> Option<u32> {
 
 /// The program that wrote the words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Front {
+pub(crate) enum Front {
   /// A derive, over Rust tokens.
   Rust,
   /// A schema compiler, over a field of an input type.
@@ -43,9 +45,18 @@ pub struct Flavors {
 }
 
 impl Flavors {
-  /// The flavors that a type lists.
-  pub const fn new(groto: bool, json: bool) -> Self {
+  /// The binary flavor. A type that names none has this one.
+  pub const GROTO: Self = Self::of(true, false);
+  /// JSON.
+  pub const JSON: Self = Self::of(false, true);
+
+  pub(crate) const fn of(groto: bool, json: bool) -> Self {
     Self { groto, json }
+  }
+
+  /// These flavors, and those of `other`.
+  pub const fn with(self, other: Self) -> Self {
+    Self::of(self.groto || other.groto, self.json || other.json)
   }
 
   /// Whether the type has the binary flavor.
@@ -62,7 +73,7 @@ impl Flavors {
 impl Default for Flavors {
   /// A type that names no flavor has `groto`.
   fn default() -> Self {
-    Self::new(true, false)
+    Self::GROTO
   }
 }
 
@@ -82,15 +93,11 @@ pub struct FieldCx<S> {
 impl<S> FieldCx<S> {
   /// The field called `name`, at `span`, of a type with `flavors`, whose type has `shape`. The span
   /// is where a refusal about a word that is missing stands.
-  pub const fn new(
-    front: Front,
-    span: S,
-    name: String,
-    flavors: Flavors,
-    shape: TypeShape,
-  ) -> Self {
+  ///
+  /// The field is one of a type that is no input, and has no arguments.
+  pub const fn new(span: S, name: String, flavors: Flavors, shape: TypeShape) -> Self {
     Self {
-      front,
+      front: Front::SchemaOutput,
       span,
       name,
       flavors,
@@ -98,6 +105,19 @@ impl<S> FieldCx<S> {
       borrowing: None,
       arguments: false,
     }
+  }
+
+  /// A field of a derive's input.
+  pub(crate) const fn rust(span: S, name: String, flavors: Flavors, shape: TypeShape) -> Self {
+    let mut cx = Self::new(span, name, flavors, shape);
+    cx.front = Front::Rust;
+    cx
+  }
+
+  /// The same field, of an input. An argument is one too. `presence` is right there alone.
+  pub const fn in_input(mut self) -> Self {
+    self.front = Front::SchemaInput;
+    self
   }
 
   /// The same field, with arguments.
@@ -110,11 +130,6 @@ impl<S> FieldCx<S> {
   pub(crate) fn in_borrowing_type(mut self, name: String) -> Self {
     self.borrowing = Some(name);
     self
-  }
-
-  /// The program that wrote the words.
-  pub const fn front(&self) -> Front {
-    self.front
   }
 
   /// The field itself.
@@ -138,17 +153,34 @@ impl<S> FieldCx<S> {
   }
 }
 
-/// A field as its words describe it.
+/// A field of a derive's input as its words describe it.
 #[derive(Debug, Clone)]
 #[allow(
   clippy::large_enum_variant,
   reason = "nearly every field is `Kept` and the enum is taken apart at once, so a box would cost an allocation a field and save little"
 )]
-pub enum FieldModel<S> {
-  /// `skip`, and where it stands.
-  Skipped(S),
+pub enum FieldModel {
+  /// `skip`.
+  Skipped(SkippedField),
   /// A field that is sent.
-  Kept(KeptField<S>),
+  Kept(KeptField<Span>),
+}
+
+/// A field that says `skip`.
+#[derive(Debug, Clone)]
+pub struct SkippedField {
+  span: Span,
+}
+
+impl SkippedField {
+  pub(crate) const fn new(span: Span) -> Self {
+    Self { span }
+  }
+
+  /// Where `skip` stands.
+  pub const fn span(&self) -> &Span {
+    &self.span
+  }
 }
 
 /// A field that is sent.
@@ -203,7 +235,8 @@ impl<S> KeptField<S> {
     self.args.as_ref()
   }
 
-  /// The layers of the field's type. With `presence`, the layer inside it.
+  /// The layers of the field's type. With `presence`, the layer inside it. From a schema, `nullable`
+  /// can be missing where the type may be null.
   pub const fn layer(&self) -> &Layer<S> {
     &self.layer
   }
@@ -219,7 +252,8 @@ impl<S> KeptField<S> {
   }
 }
 
-/// Reads the words of one field, for a program that has its own item.
+/// Reads the words of one field, for a program that has its own item. No schema says `skip`, so
+/// this gives the field itself.
 ///
 /// # Errors
 ///
@@ -227,7 +261,7 @@ impl<S> KeptField<S> {
 pub fn field<S: Clone>(
   entries: &[Entry<S>],
   cx: &FieldCx<S>,
-) -> Result<FieldModel<S>, Vec<Refusal<S>>> {
+) -> Result<KeptField<S>, Vec<Refusal<S>>> {
   let mut refusals = Vec::new();
   let model = read(entries, cx, &mut refusals);
   if refusals.is_empty() {
@@ -240,7 +274,6 @@ pub fn field<S: Clone>(
 /// The words that stand at the field alone.
 struct Own<'e, S> {
   tag: Option<&'e Entry<S>>,
-  skip: Option<&'e Entry<S>>,
   stream: Option<&'e Entry<S>>,
   presence: Option<&'e Entry<S>>,
   json: Option<&'e Entry<S>>,
@@ -257,7 +290,7 @@ pub(crate) fn read<S: Clone>(
   entries: &[Entry<S>],
   cx: &FieldCx<S>,
   refusals: &mut Vec<Refusal<S>>,
-) -> FieldModel<S> {
+) -> KeptField<S> {
   let mut reader = Reader {
     front: cx.front,
     flavors: cx.flavors,
@@ -266,7 +299,6 @@ pub(crate) fn read<S: Clone>(
   let rust = cx.front == Front::Rust;
   let mut own = Own {
     tag: None,
-    skip: None,
     stream: None,
     presence: None,
     json: None,
@@ -281,7 +313,6 @@ pub(crate) fn read<S: Clone>(
     let word = entry.word().value().as_str();
     let slot = match word {
       "tag" => &mut own.tag,
-      "skip" if rust => &mut own.skip,
       "json" if rust => &mut own.json,
       "borrow" if rust => &mut own.borrow,
       "default" => &mut own.default,
@@ -301,10 +332,6 @@ pub(crate) fn read<S: Clone>(
     } else {
       *slot = Some(entry);
     }
-  }
-
-  if let Some(skip) = own.skip {
-    return read_skip(&mut reader, entries, skip);
   }
 
   let presence = own.presence.and_then(|entry| match entry.value() {
@@ -427,11 +454,9 @@ pub(crate) fn read<S: Clone>(
     };
     // The arguments are the fields of a message of their own.
     let type_cx = TypeCx::new(
-      cx.front,
       ItemKind::Message,
       Spanned::new(cx.name.clone(), cx.span.clone()),
       cx.flavors,
-      false,
     );
     Some(type_words_into(words, &type_cx, reader.refusals))
   });
@@ -485,7 +510,7 @@ pub(crate) fn read<S: Clone>(
     }
   });
 
-  FieldModel::Kept(KeptField {
+  KeptField {
     tag,
     presence: presence.map(|entry| entry.word().span().clone()),
     stream,
@@ -496,31 +521,40 @@ pub(crate) fn read<S: Clone>(
     layer,
     inline,
     json,
-  })
+  }
 }
 
-fn read_skip<S: Clone>(
-  reader: &mut Reader<'_, S>,
+/// Reads the words of a field of a derive's input that says `skip`, which `entries` do. Gives where
+/// it says so.
+pub(crate) fn skip<S: Clone>(
   entries: &[Entry<S>],
-  skip: &Entry<S>,
-) -> FieldModel<S> {
-  if !matches!(skip.value(), Value::Bare) {
-    reader.wrong_value(skip, Takes::Nothing);
-  }
+  flavors: Flavors,
+  refusals: &mut Vec<Refusal<S>>,
+) -> Option<S> {
+  let mut reader = Reader {
+    front: Front::Rust,
+    flavors,
+    refusals,
+  };
+  let mut skip: Option<&Entry<S>> = None;
   let mut beside = false;
   for entry in entries {
     let word = entry.word().value().as_str();
     if word == "skip" {
-      continue;
-    }
-    if !is_field_word(word, reader.front) {
+      if skip.is_some() {
+        reader.refuse_word(RefusalKind::Twice(word.to_owned()), entry);
+      } else if !matches!(entry.value(), Value::Bare) {
+        reader.wrong_value(entry, Takes::Nothing);
+      }
+      skip = skip.or(Some(entry));
+    } else if !is_field_word(word, reader.front) {
       reader.unknown(entry, Level::Field);
     } else if !beside {
       reader.refuse_word(RefusalKind::SkipNotAlone, entry);
       beside = true;
     }
   }
-  FieldModel::Skipped(skip.word().span().clone())
+  skip.map(|entry| entry.word().span().clone())
 }
 
 /// Reads the layers of a field that has `presence`: they stand inside it. The short form of

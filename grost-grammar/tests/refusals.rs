@@ -5,8 +5,8 @@ mod common;
 
 use common::check;
 use grost_grammar::{
-  Carrier, Entry, FieldCx, Flavors, Front, ItemKind, Named, Refusal, Repr, Spanned, TypeCx,
-  TypeShape, Value, field, name_clash, numbers, places, type_words,
+  Carrier, Entry, FieldCx, Flavors, ItemKind, Named, Refusal, Repr, Spanned, TypeCx, TypeShape,
+  Value, field, name_clash, numbers, places, type_words,
 };
 
 const RUST_WORDS: &str = "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `default`, \
@@ -721,15 +721,13 @@ fn word(word: &str, at: usize, value: Value<usize>) -> Entry<usize> {
   Entry::new(Spanned::new(word.to_owned(), at), value)
 }
 
-/// The refusals of a schema's words on a field, as positions and texts.
-fn schema(front: Front, entries: &[Entry<usize>]) -> Vec<(usize, String)> {
-  let cx = FieldCx::new(
-    front,
-    0,
-    "a".to_owned(),
-    Flavors::default(),
-    TypeShape::Other,
-  );
+/// The refusals of a schema's words on a field, as positions and texts. `input` says whether the
+/// field is one of an input.
+fn schema(input: bool, entries: &[Entry<usize>]) -> Vec<(usize, String)> {
+  let mut cx = FieldCx::new(0, "a".to_owned(), Flavors::default(), TypeShape::Other);
+  if input {
+    cx = cx.in_input();
+  }
   match field(entries, &cx) {
     Ok(_) => Vec::new(),
     Err(refusals) => refusals
@@ -743,17 +741,17 @@ fn schema(front: Front, entries: &[Entry<usize>]) -> Vec<(usize, String)> {
 fn row_45_presence_off_an_input() {
   let entries = [word("presence", 7, Value::Bare)];
   assert_eq!(
-    schema(Front::SchemaOutput, &entries),
+    schema(false, &entries),
     [(7, "only an input says whether a field was given".to_owned())]
   );
-  assert!(schema(Front::SchemaInput, &entries).is_empty());
+  assert!(schema(true, &entries).is_empty());
 }
 
 #[test]
 fn row_46_inline_in_a_schema() {
   let entries = [word("inline", 7, Value::Integer(Spanned::new(60, 8)))];
   assert_eq!(
-    schema(Front::SchemaOutput, &entries),
+    schema(false, &entries),
     [(
       8,
       "`60` is not a handle size. 56 holds 54 bytes inline, and 64 holds 62".to_owned()
@@ -774,7 +772,7 @@ fn row_47_a_rust_word_in_a_directive() {
   ] {
     let entries = [word(name, 7, Value::Bare)];
     assert_eq!(
-      schema(Front::SchemaOutput, &entries),
+      schema(false, &entries),
       [(7, format!("unknown word `{name}`. {SCHEMA_WORDS}"))]
     );
   }
@@ -923,7 +921,7 @@ fn row_69_a_number_that_a_compiler_adds_out_of_range() {
 /// The refusals of a schema's words on a type, as positions and texts.
 fn schema_type(kind: ItemKind, entries: &[Entry<usize>]) -> Vec<(usize, String)> {
   let name = Spanned::new("T".to_owned(), 0);
-  let cx = TypeCx::new(Front::SchemaOutput, kind, name, Flavors::default(), false);
+  let cx = TypeCx::new(kind, name, Flavors::default());
   match type_words(entries, &cx) {
     Ok(_) => Vec::new(),
     Err(refusals) => refusals
@@ -957,9 +955,9 @@ fn row_01_the_words_of_a_type() {
 #[test]
 fn row_67_args_on_what_has_none() {
   let entries = [word("args", 7, Value::Group(Vec::new()))];
-  for front in [Front::SchemaOutput, Front::SchemaInput] {
+  for input in [false, true] {
     assert_eq!(
-      schema(front, &entries),
+      schema(input, &entries),
       [(7, "`a` has no arguments".to_owned())]
     );
   }
@@ -1024,13 +1022,13 @@ fn row_69_the_tags_of_arguments() {
 fn row_48_two_items_and_one_name() {
   let cases = [
     (
-      Named::new(ItemKind::Message, "User", false),
-      Named::new(ItemKind::Message, "UserJson", false),
+      Named::new(ItemKind::Message, "User"),
+      Named::new(ItemKind::Message, "UserJson"),
       "UserJsonRef",
     ),
     (
-      Named::new(ItemKind::Interface, "Node", false),
-      Named::new(ItemKind::Message, "NodeDispatch", false),
+      Named::new(ItemKind::Interface, "Node"),
+      Named::new(ItemKind::Message, "NodeDispatch"),
       "NodeDispatch",
     ),
   ];
@@ -1052,8 +1050,8 @@ fn row_48_two_items_and_one_name() {
   }
   assert_eq!(
     name_clash([
-      Named::new(ItemKind::Message, "User", false),
-      Named::new(ItemKind::Enum, "Role", false),
+      Named::new(ItemKind::Message, "User"),
+      Named::new(ItemKind::Enum, "Role"),
     ]),
     None
   );
@@ -1150,7 +1148,7 @@ fn row_62_default_where_it_cannot_stand() {
 fn row_66_default_in_a_directive() {
   let entries = [word("default", 7, Value::Integer(Spanned::new(3, 8)))];
   assert_eq!(
-    schema(Front::SchemaInput, &entries),
+    schema(true, &entries),
     [(
       7,
       "a schema writes a default behind the type: `first: i32! = 10`".to_owned()

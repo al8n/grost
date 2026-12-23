@@ -174,7 +174,7 @@ fn a_substituted_value_is_read() {
   let ItemModel::Message(message) = grost_grammar::parse(&input).expect("accepted") else {
     panic!("not a message");
   };
-  assert_eq!(field(&message.fields()[0].1), "3 _");
+  assert_eq!(field(message.fields()[0].model()), "3 _");
 }
 
 #[test]
@@ -195,10 +195,10 @@ fn a_message_and_its_options() {
   let fields: Vec<String> = message
     .fields()
     .iter()
-    .map(|(name, model)| format!("{name}: {}", field(model)))
+    .map(|one| format!("{}: {}", one.name(), field(one.model())))
     .collect();
   assert_eq!(fields, ["r#type: 1 _", "b: skip"]);
-  match &message.fields()[0].1 {
+  match message.fields()[0].model() {
     FieldModel::Kept(first) => assert_eq!(kept(first), "_"),
     FieldModel::Skipped(_) => panic!("kept"),
   }
@@ -356,7 +356,7 @@ fn handle_sizes() {
 #[test]
 fn the_names_that_an_item_takes() {
   assert_eq!(
-    generated_names(Named::new(ItemKind::Message, "User", false)),
+    generated_names(Named::new(ItemKind::Message, "User")),
     [
       "User",
       "PartialUser",
@@ -374,10 +374,10 @@ fn the_names_that_an_item_takes() {
     ]
   );
   assert_eq!(
-    generated_names(Named::new(ItemKind::Union, "User", false)),
-    generated_names(Named::new(ItemKind::Message, "User", false))
+    generated_names(Named::new(ItemKind::Union, "User")),
+    generated_names(Named::new(ItemKind::Message, "User"))
   );
-  let interface = generated_names(Named::new(ItemKind::Interface, "Node", false));
+  let interface = generated_names(Named::new(ItemKind::Interface, "Node"));
   assert_eq!(interface.len(), 28);
   for name in [
     "Node",
@@ -390,20 +390,20 @@ fn the_names_that_an_item_takes() {
     assert!(interface.iter().any(|found| found == name), "{name}");
   }
   assert_eq!(
-    generated_names(Named::new(ItemKind::Enum, "r#Role", false)),
+    generated_names(Named::new(ItemKind::Enum, "r#Role")),
     ["Role"]
   );
 }
 
 #[test]
 fn a_type_that_borrows_takes_four_names() {
-  let event = Named::new(ItemKind::Message, "Event", true);
+  let event = Named::new(ItemKind::Message, "Event").borrowing();
   assert_eq!(
     generated_names(event),
     ["Event", "EventSelector", "EventIndex", "EventEncoder"]
   );
   assert_eq!(
-    name_clash([event, Named::new(ItemKind::Message, "EventRef", false)]),
+    name_clash([event, Named::new(ItemKind::Message, "EventRef")]),
     None
   );
 }
@@ -540,7 +540,7 @@ fn numbered(src: &str) -> (Repr, Vec<i64>) {
   let numbers = found
     .values()
     .iter()
-    .filter_map(|(_, number)| number.as_ref().map(|number| *number.value()))
+    .filter_map(|value| value.number().map(|number| *number.value()))
     .collect();
   (found.repr(), numbers)
 }
@@ -664,7 +664,7 @@ fn what_stands_in_json_is_kept_as_it_was_written() {
   let ItemModel::Message(message) = model(src) else {
     panic!("not a message");
   };
-  let FieldModel::Kept(kept) = &message.fields()[0].1 else {
+  let FieldModel::Kept(kept) = message.fields()[0].model() else {
     panic!("skipped");
   };
   for entry in kept.json() {
@@ -690,7 +690,7 @@ fn a_default_is_a_path() {
     let ItemModel::Message(message) = model(&src) else {
       panic!("not a message");
     };
-    let FieldModel::Kept(kept) = &message.fields()[0].1 else {
+    let FieldModel::Kept(kept) = message.fields()[0].model() else {
       panic!("skipped");
     };
     let path = kept.default().expect("a default").value();
@@ -726,7 +726,7 @@ fn keep_source_where_it_gains_something() {
     let ItemModel::Message(message) = model(&src) else {
       panic!("not a message");
     };
-    let FieldModel::Kept(kept) = &message.fields()[0].1 else {
+    let FieldModel::Kept(kept) = message.fields()[0].model() else {
       panic!("skipped");
     };
     assert!(kept.keep_source().is_some(), "{src}");

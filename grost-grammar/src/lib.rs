@@ -9,9 +9,20 @@
 //! is for the compiler to say.
 //!
 //! - [`parse`] reads a derive's input.
-//! - [`type_words`], [`field()`], [`numbers`] and [`places()`] read the words of a type and of a
-//!   field, and look at the numbers, for a program that has its own items.
+//! - A schema compiler has its own items. For each type it calls [`type_words`], then [`field()`]
+//!   for each field and for each argument of one. Then it calls [`numbers`] for all the fields
+//!   together, and once more for the arguments of each field that has some.
 //! - [`generated_names`] and [`name_clash`] say which names an item takes.
+//!
+//! A word that does not fit its type, such as a list's word on a text, is for the generator to
+//! refuse: inside such a word nothing is judged.
+//!
+//! # What may change
+//!
+//! Whoever writes code from a model has to know every word that was accepted. So a new word is a
+//! breaking release of this crate, and the enums of the models are closed: a case that a generator
+//! does not know is an error when it is compiled. The text of a refusal may change in any release.
+//! The types of `syn` and `proc-macro2` stand in this interface, and their major versions with them.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -25,13 +36,13 @@ mod refusal;
 mod rust;
 
 pub use entry::{Entry, Spanned, Value};
-pub use field::{FieldCx, FieldModel, Flavors, Front, KeptField, field, inline_capacity};
+pub use field::{FieldCx, FieldModel, Flavors, KeptField, SkippedField, field, inline_capacity};
 pub use item::{
-  EnumModel, InterfaceModel, ItemKind, ItemModel, MessageModel, Repr, TypeCx, TypeOptions,
-  UnionModel, numbers, type_words,
+  EnumModel, EnumValue, Field, InterfaceModel, ItemKind, ItemModel, MessageModel, Repr, TypeCx,
+  TypeOptions, UnionMember, UnionModel, numbers, type_words,
 };
 pub use layer::{Inside, KeyValue, Layer, LeafWord, Options, TypeShape, WireWord};
 pub use names::{Clash, Named, generated_names, name_clash};
 pub use places::{Carrier, Places, places};
-pub use refusal::{Holder, Opened, Place, Refusal, RefusalKind, Takes, TypeWordFault};
+pub use refusal::Refusal;
 pub use rust::parse;

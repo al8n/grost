@@ -52,10 +52,13 @@ impl<S> Entry<S> {
 
 /// What follows a word.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Value<S> {
-  /// Nothing: `stream`, or `stream: true`.
+  /// Nothing: `stream`, or `stream: true`. A word with `false` or `null` says nothing, so there is
+  /// no entry for it.
   Bare,
-  /// `varint`, or `VARINT` in a schema. Always in lower case here.
+  /// `varint`, or `VARINT` in a schema. Always in lower case here: a schema compiler hands in
+  /// `varint` for its own `VARINT`.
   Word(Spanned<String, S>),
   /// A number.
   Integer(Spanned<i128, S>),
