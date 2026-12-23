@@ -529,3 +529,48 @@ pub enum AFieldOfOneByte {}
 /// assert_eq!(HEAD.as_bytes().len(), 1);
 /// ```
 pub enum ATagOfZero {}
+
+/// The fields of a selector in another order than that of their places. Its bytes would hold what is
+/// wanted of one field in the place of another's.
+///
+/// ```
+/// grost_proto::message_selector! {
+///   /// Of a message with two fields.
+///   pub MineSelector [] MineIndex 1 {
+///     a want_a set_a: () = A 0,
+///     b want_b set_b: () = B 1,
+///   }
+/// }
+/// ```
+///
+/// ```compile_fail,E0080
+/// grost_proto::message_selector! {
+///   /// Of a message with two fields.
+///   pub MineSelector [] MineIndex 1 {
+///     b want_b set_b: () = B 1,
+///     a want_a set_a: () = A 0,
+///   }
+/// }
+/// ```
+pub enum PlacesThatDoNotAscend {}
+
+/// A field at the place that stands for what a later version adds.
+///
+/// ```
+/// grost_proto::message_selector! {
+///   /// Of a message whose one field has the seventh place.
+///   pub MineSelector [] MineIndex 1 {
+///     a want_a set_a: () = A 6,
+///   }
+/// }
+/// ```
+///
+/// ```compile_fail,E0080
+/// grost_proto::message_selector! {
+///   /// Of a message whose one field has the eighth place.
+///   pub MineSelector [] MineIndex 1 {
+///     a want_a set_a: () = A 7,
+///   }
+/// }
+/// ```
+pub enum NoBitBehindTheLastPlace {}
