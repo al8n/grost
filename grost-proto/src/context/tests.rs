@@ -103,3 +103,19 @@ fn the_budget_is_that_of_the_limits() {
   cx.budget().charge_elements(5, 2, 0).unwrap();
   assert!(cx.budget().charge_elements(1, 1, 0).is_err());
 }
+
+/// A user who sets nothing has the strict reader.
+#[test]
+fn the_policies() {
+  let common = Common::default();
+  assert_eq!(common.duplicates(), DuplicateFieldPolicy::Refuse);
+  let both = Flags::ERR_ON_DUPLICATED_KEYS | Flags::ERR_ON_DUPLICATED_MAP_KEYS;
+  assert_eq!(common.flags(), both);
+
+  let lenient = common
+    .with_duplicates(DuplicateFieldPolicy::LastWins)
+    .with_flags(Flags::all().difference(Flags::ERR_ON_DUPLICATED_KEYS));
+  assert_eq!(lenient.duplicates(), DuplicateFieldPolicy::LastWins);
+  assert_eq!(lenient.flags(), Flags::ERR_ON_DUPLICATED_MAP_KEYS);
+  assert_eq!(lenient.limits(), common.limits());
+}

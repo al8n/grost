@@ -17,10 +17,60 @@ mod tests;
 
 use lengths::Lengths;
 
+/// What a reader does when a field comes twice.
+///
+/// It is about the fields of a message. A key that comes twice in one map, and an element that comes
+/// twice in one set, are refused under each policy, unless a [flag](Flags) is off.
+///
+/// A container is either one packed record or any number of elements, each in a record of its own.
+/// So for a container, two elements are no repeat under any policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DuplicateFieldPolicy {
+  /// It is an error.
+  #[default]
+  Refuse,
+  /// The later record stands.
+  LastWins,
+  /// As protobuf does: a single value is replaced, containers add up, and a message is read into the
+  /// one before it.
+  ///
+  /// In two things it asks for more than protobuf. The first record of a message has to be complete by
+  /// itself. And a borrowed message refuses a second record, as
+  /// [`DuplicateField`](crate::error::DecodeErrorKind::DuplicateField): it keeps one body, to be sent
+  /// on from, and two bodies make none.
+  ProtobufMerge,
+}
+
+bitflags::bitflags! {
+  /// Policies with two values. Each is named for what a reader does when it is set. By default all of
+  /// them are.
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  pub struct Flags: u32 {
+    /// A set refuses an element that comes twice. Otherwise the element is in the set once.
+    ///
+    /// A borrowed set keeps its elements as a list, and does not look.
+    const ERR_ON_DUPLICATED_KEYS = 1;
+    /// A map refuses a key that comes twice. Otherwise the later value stands.
+    ///
+    /// A borrowed map keeps its entries as a list, and does not look.
+    const ERR_ON_DUPLICATED_MAP_KEYS = 1 << 1;
+  }
+}
+
+/// All of them.
+impl Default for Flags {
+  #[inline]
+  fn default() -> Self {
+    Self::all()
+  }
+}
+
 /// What every flavor's context holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Common {
   limits: Limits,
+  duplicates: DuplicateFieldPolicy,
+  flags: Flags,
 }
 
 impl Common {
@@ -35,6 +85,35 @@ impl Common {
   #[must_use]
   pub const fn with_limits(mut self, limits: Limits) -> Self {
     self.limits = limits;
+    self
+  }
+
+  /// What a reader does when a field comes twice.
+  #[inline]
+  pub const fn duplicates(&self) -> DuplicateFieldPolicy {
+    self.duplicates
+  }
+
+  /// Sets what a reader does when a field comes twice.
+  #[inline]
+  #[must_use]
+  pub const fn with_duplicates(mut self, duplicates: DuplicateFieldPolicy) -> Self {
+    self.duplicates = duplicates;
+    self
+  }
+
+  /// The policies with two values.
+  #[inline]
+  pub const fn flags(&self) -> Flags {
+    self.flags
+  }
+
+  /// Sets all policies with two values. To turn one off, give the others:
+  /// `Flags::all().difference(..)`.
+  #[inline]
+  #[must_use]
+  pub const fn with_flags(mut self, flags: Flags) -> Self {
+    self.flags = flags;
     self
   }
 }

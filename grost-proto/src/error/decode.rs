@@ -64,9 +64,28 @@ pub enum DecodeErrorKind {
   /// The slot of a null holds something else than zeros.
   #[error("the slot of a null is not zero")]
   NonZeroNullSlot,
-  /// An element is null, and the Rust type of the elements has no null.
-  #[error("an element is null, and its type has no null")]
+  /// An element is null where none may be: the Rust type of the elements has no null, or the field
+  /// holds one value.
+  #[error("a null element where none may be")]
   UnexpectedNullElement,
+  /// An element of a container has a record of its own, where the whole container has to come in one.
+  #[error("an element by itself, where a container has to come in one piece")]
+  UnexpectedElement,
+  /// A field came twice, or a container came twice as a whole.
+  #[error("a field comes twice")]
+  DuplicateField,
+  /// A container came as a whole, and by single elements too.
+  #[error("a container comes as a whole and by single elements")]
+  MixedDelivery,
+  /// A map has a key twice.
+  #[error("a map has a key twice")]
+  DuplicateKey,
+  /// A set has an element twice.
+  #[error("a set has an element twice")]
+  DuplicateElement,
+  /// An entry of a map is no key and then a value, with nothing behind them.
+  #[error("an entry of a map is not a key and then a value")]
+  InvalidEntry,
   /// A `bool` is neither 0 nor 1.
   #[error("a bool is neither 0 nor 1")]
   InvalidBool,

@@ -50,7 +50,31 @@ fn error_text() {
     ),
     (
       DecodeErrorKind::UnexpectedNullElement,
-      "an element is null, and its type has no null, at byte 7",
+      "a null element where none may be, at byte 7",
+    ),
+    (
+      DecodeErrorKind::UnexpectedElement,
+      "an element by itself, where a container has to come in one piece, at byte 7",
+    ),
+    (
+      DecodeErrorKind::DuplicateField,
+      "a field comes twice, at byte 7",
+    ),
+    (
+      DecodeErrorKind::MixedDelivery,
+      "a container comes as a whole and by single elements, at byte 7",
+    ),
+    (
+      DecodeErrorKind::DuplicateKey,
+      "a map has a key twice, at byte 7",
+    ),
+    (
+      DecodeErrorKind::DuplicateElement,
+      "a set has an element twice, at byte 7",
+    ),
+    (
+      DecodeErrorKind::InvalidEntry,
+      "an entry of a map is not a key and then a value, at byte 7",
     ),
     (
       DecodeErrorKind::InvalidBool,

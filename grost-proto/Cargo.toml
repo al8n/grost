@@ -17,6 +17,7 @@ std = ["packvec/std", "varing/std", "thiserror/std"]
 alloc = ["packvec/alloc", "varing/alloc"]
 
 [dependencies]
+bitflags.workspace = true
 packvec.workspace = true
 thiserror.workspace = true
 varing.workspace = true
