@@ -281,7 +281,11 @@ fn grouped(
   depth: usize,
   refusals: &mut Vec<Refusal<Span>>,
 ) -> Value<Span> {
-  if word.value() == "implementors" {
+  // Inside `json(..)` these two are words like any other, and are kept as they were written.
+  if depth == 0 && word.value() == "reserved" {
+    return Value::Integers(integers(group.stream()).unwrap_or_default());
+  }
+  if depth == 0 && word.value() == "implementors" {
     let mut paths = Vec::new();
     for (part, _) in split_types(group.stream()) {
       let span = part.first().map_or_else(|| group.span(), TokenTree::span);
@@ -297,6 +301,17 @@ fn grouped(
     return Value::Group(Vec::new());
   }
   Value::Group(entries(group.stream(), depth + 1, refusals))
+}
+
+/// The numbers of a list, or `None` if something in it is no number.
+fn integers(tokens: TokenStream) -> Option<Vec<Spanned<i128, Span>>> {
+  split(tokens)
+    .into_iter()
+    .map(|(part, _)| match assigned("reserved", &flatten(part)) {
+      Some(Value::Integer(number)) => Some(number),
+      _ => None,
+    })
+    .collect()
 }
 
 /// The same as [`split`] for a list of types, in which every `<` opens.

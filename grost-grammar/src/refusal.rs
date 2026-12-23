@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use crate::{item::Repr, layer::LeafWord};
+use crate::{item::Repr, layer::LeafWord, places::Carrier};
 
 /// Why the words were refused, and where. [`Display`](fmt::Display) gives the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +72,8 @@ impl Place {
       }
       Self::SchemaLayer => "A layer takes: `nullable`, `list`, `set`, `map`, `wire` and `packed`",
       Self::Type => {
-        "A type takes: `flavors`, `lazy`, `unknown_inline`, `crate`, `id`, `repr`, `interface` \
+        "A type takes: `flavors`, `lazy`, `unknown_inline`, `crate`, `id`, `repr`, \
+         `reserved`, `interface` \
          and `implementors`"
       }
       Self::Value => "A value takes: `number` and `unknown`",
@@ -98,6 +99,8 @@ pub enum Takes {
   Group,
   /// Types in parentheses.
   Types,
+  /// Numbers in parentheses.
+  Numbers,
 }
 
 /// A layer whose inside is one leaf, and is never null.
@@ -135,6 +138,8 @@ pub enum TypeWordFault {
   ImplementorsWithoutInterface,
   /// `repr` on anything but an enum.
   ReprOffEnum,
+  /// `reserved` on an enum.
+  ReservedOnEnum,
 }
 
 /// Why words were refused.
@@ -265,6 +270,21 @@ pub enum RefusalKind {
   UnknownVariantShape(Opened),
   /// A number on the `unknown` variant.
   NumberOnUnknownVariant,
+  /// A number that the type reserves, on a field or a member.
+  Reserved(u32, Carrier),
+  /// A number that stands twice in `reserved`.
+  ReservedTwice(u32),
+  /// `reserved` on a type whose fields, or members, have no number.
+  ReservedWithoutTags(Carrier),
+  /// A field, or a member, without a number beside one that has one.
+  SomeWithout {
+    /// What carries the numbers.
+    carrier: Carrier,
+    /// The one without.
+    without: String,
+    /// One that has a number.
+    with: String,
+  },
   /// A type parameter as a member of a union or an interface. Its name.
   ParameterMember(String),
   /// A type's id outside its range.
@@ -403,6 +423,7 @@ impl fmt::Display for RefusalKind {
           "`{word}` takes nothing, or words in parentheses: `{word}(..)`"
         ),
         Takes::Group => write!(f, "`{word}` takes words in parentheses: `{word}(..)`"),
+        Takes::Numbers => write!(f, "`{word}` takes numbers in parentheses: `{word}(3, 7)`"),
         Takes::Types => write!(
           f,
           "`{word}` takes types in parentheses: `{word}(User, Post)`"
@@ -497,6 +518,37 @@ impl fmt::Display for RefusalKind {
         f.write_str("a union has one `unknown` variant, and it holds a `u32` and its bytes")
       }
       Self::NumberOnUnknownVariant => f.write_str("the `unknown` variant has no number"),
+      Self::Reserved(number, carrier) => write!(
+        f,
+        "{number} is reserved: a {} had it once",
+        match carrier {
+          Carrier::Fields => "field",
+          Carrier::Members => "member",
+        }
+      ),
+      Self::ReservedTwice(number) => write!(f, "{number} stands twice in `reserved`"),
+      Self::ReservedWithoutTags(Carrier::Fields) => f.write_str(
+        "`reserved` keeps the tags of fields that are gone, and no field of this type has a tag",
+      ),
+      Self::ReservedWithoutTags(Carrier::Members) => f.write_str(
+        "`reserved` keeps the numbers of members that are gone, and no member of this type has a \
+         number",
+      ),
+      Self::SomeWithout {
+        carrier,
+        without,
+        with,
+      } => {
+        let (carrier, number) = match carrier {
+          Carrier::Fields => ("field", "tag"),
+          Carrier::Members => ("member", "number"),
+        };
+        write!(
+          f,
+          "the {carrier} `{without}` has no {number}, and `{with}` has one. Write one at each \
+           {carrier}, or at none"
+        )
+      }
       Self::ParameterMember(name) => write!(
         f,
         "a member is a message. Wrap the parameter in one: `struct Left<{name}> {{ value: {name} }}`"
@@ -516,6 +568,9 @@ impl fmt::Display for RefusalKind {
         }
         TypeWordFault::ReprOffEnum => {
           "`repr` is the type of an enum's numbers, and only an enum has them"
+        }
+        TypeWordFault::ReservedOnEnum => {
+          "an enum's numbers have no places, so nothing has to be reserved"
         }
         TypeWordFault::ImplementorsWithoutInterface => {
           "`implementors(..)` names the types of an interface: write `interface` beside it"

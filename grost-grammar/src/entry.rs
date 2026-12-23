@@ -63,6 +63,8 @@ pub enum Value<S> {
   Text(Spanned<String, S>),
   /// `as = crate::UnixMillis`. Only Rust writes one.
   Path(Spanned<syn::Path, S>),
+  /// `reserved(3, 7)`, or `reserved: [3, 7]`.
+  Integers(Vec<Spanned<i128, S>>),
   /// `implementors(User, Post)`.
   Paths(Vec<Spanned<syn::Path, S>>),
   /// `list(..)`, or `list: {..}`.

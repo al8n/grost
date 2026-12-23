@@ -7,7 +7,7 @@ use crate::{
 };
 
 /// The greatest tag.
-const MAX_TAG: u32 = (1 << 29) - 1;
+pub(crate) const MAX_TAG: u32 = (1 << 29) - 1;
 /// The smallest handle.
 pub(crate) const MIN_HANDLE: i128 = 24;
 /// The greatest handle.

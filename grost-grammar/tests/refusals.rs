@@ -5,8 +5,8 @@ mod common;
 
 use common::check;
 use grost_grammar::{
-  Entry, FieldCx, Flavors, Front, ItemKind, Named, Refusal, Repr, Spanned, TypeShape, Value, field,
-  name_clash, numbers,
+  Carrier, Entry, FieldCx, Flavors, Front, ItemKind, Named, Refusal, Repr, Spanned, TypeShape,
+  Value, field, name_clash, numbers, places,
 };
 
 const RUST_WORDS: &str = "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `borrow`, \
@@ -418,6 +418,21 @@ fn row_29_a_word_with_the_wrong_value() {
     "#[grost(interface, «implementors» = 1)] struct S {}",
     &["`implementors` takes types in parentheses: `implementors(User, Post)`"],
   );
+  for words in [
+    "«reserved»",
+    "«reserved»()",
+    "«reserved»(a)",
+    "«reserved»(3, \"a\")",
+  ] {
+    check(
+      &format!("#[grost({words})] struct S {{}}"),
+      &["`reserved` takes numbers in parentheses: `reserved(3, 7)`"],
+    );
+  }
+  check(
+    "#[grost(«repr»)] enum E {}",
+    &["`repr` takes a word: `repr = i32`"],
+  );
   check(
     "#[grost(«crate» = 1)] struct S {}",
     &["`crate` takes a path: `crate = some::path`"],
@@ -772,6 +787,114 @@ fn rows_34_and_35_from_a_schema() {
     ]
   );
   assert!(numbers("Level", Repr::U8, [("Low", &first)]).is_ok());
+}
+
+#[test]
+fn row_53_a_reserved_number() {
+  check(
+    "#[grost(reserved(3))] struct S { #[grost(tag = «3»)] a: u32 }",
+    &["3 is reserved: a field had it once"],
+  );
+  check(
+    "#[grost(reserved(3))] enum E { #[grost(number = «3»)] A(X) }",
+    &["3 is reserved: a member had it once"],
+  );
+}
+
+#[test]
+fn row_54_reserved_twice() {
+  check(
+    "#[grost(reserved(3, «3»))] struct S {}",
+    &["3 stands twice in `reserved`"],
+  );
+}
+
+#[test]
+fn row_55_reserved_out_of_range() {
+  for number in ["0", "536870912"] {
+    check(
+      &format!("#[grost(reserved(«{number}»))] struct S {{}}"),
+      &["a tag runs from 1 to 536870911"],
+    );
+  }
+  check(
+    "#[grost(reserved(«0»))] enum E { #[grost(number = 1)] A(X) }",
+    &["members are numbered from 1"],
+  );
+  check(
+    "#[grost(reserved(«4294967296»))] enum E { #[grost(number = 1)] A(X) }",
+    &["a member's number runs from 1 to 4294967295"],
+  );
+}
+
+#[test]
+fn row_56_reserved_on_an_enum() {
+  check(
+    "#[grost(«reserved»(3))] enum E { #[grost(number = 1)] A }",
+    &["an enum's numbers have no places, so nothing has to be reserved"],
+  );
+}
+
+#[test]
+fn row_57_reserved_without_numbers() {
+  check(
+    "#[grost(flavors(json), «reserved»(3))] struct S { a: u32 }",
+    &["`reserved` keeps the tags of fields that are gone, and no field of this type has a tag"],
+  );
+  check(
+    "#[grost(flavors(json), «reserved»(3))] enum E { A(X) }",
+    &[
+      "`reserved` keeps the numbers of members that are gone, and no member of this type has a \
+       number",
+    ],
+  );
+}
+
+#[test]
+fn row_58_some_with_a_number_and_some_without() {
+  check(
+    "#[grost(flavors(json))] struct S { «a»: u32, #[grost(tag = 1)] b: u32 }",
+    &["the field `a` has no tag, and `b` has one. Write one at each field, or at none"],
+  );
+  check(
+    "#[grost(flavors(json))] enum E { «A»(X), #[grost(number = 1)] B(Y) }",
+    &["the member `A` has no number, and `B` has one. Write one at each member, or at none"],
+  );
+}
+
+#[test]
+fn places_refuses_what_a_compiler_adds() {
+  let (zero, high, one) = (
+    Spanned::new(0, 1_usize),
+    Spanned::new(536_870_912, 2_usize),
+    Spanned::new(0, 3_usize),
+  );
+  for (carrier, numbers, expected) in [
+    (
+      Carrier::Fields,
+      vec![("a", &zero), ("b", &high)],
+      vec![
+        (1, "a tag runs from 1 to 536870911"),
+        (2, "a tag runs from 1 to 536870911"),
+      ],
+    ),
+    (
+      Carrier::Members,
+      vec![("A", &one)],
+      vec![(3, "members are numbered from 1")],
+    ),
+  ] {
+    let refusals = places(carrier, numbers, &[]).expect_err("refused");
+    let found: Vec<(usize, String)> = refusals
+      .iter()
+      .map(|refusal| (*refusal.span(), refusal.to_string()))
+      .collect();
+    let expected: Vec<(usize, String)> = expected
+      .into_iter()
+      .map(|(at, text)| (at, text.to_owned()))
+      .collect();
+    assert_eq!(found, expected);
+  }
 }
 
 #[test]

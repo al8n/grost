@@ -4,7 +4,8 @@ mod common;
 
 use common::{field, first_field, kept, model};
 use grost_grammar::{
-  FieldModel, ItemKind, ItemModel, Named, Repr, generated_names, inline_capacity, name_clash,
+  FieldModel, ItemKind, ItemModel, Named, Places, Repr, generated_names, inline_capacity,
+  name_clash,
 };
 
 #[test]
@@ -589,4 +590,74 @@ fn an_unknown_variant_holds_the_type_of_the_numbers() {
   ] {
     assert_eq!(numbered(src), (repr, Vec::new()), "{src}");
   }
+}
+
+/// The places of the message or union that `src` is.
+fn placed(src: &str) -> Option<Places> {
+  match model(src) {
+    ItemModel::Message(message) => message.places().cloned(),
+    ItemModel::Union(union) => union.places().cloned(),
+    other => panic!("{src}: {other:?}"),
+  }
+}
+
+#[test]
+fn a_place_is_the_rank_among_all_the_numbers() {
+  let places = placed(
+    "#[grost(reserved(3, 4))] struct S { #[grost(tag = 5)] a: u32, #[grost(tag = 1)] b: u32, \
+     #[grost(tag = 2)] c: u32 }",
+  )
+  .expect("places");
+  assert_eq!(places.numbers(), [1, 2, 3, 4, 5]);
+  assert_eq!(places.of(5), Some(4));
+  assert_eq!(places.of(6), None);
+}
+
+#[test]
+fn when_a_type_has_places() {
+  let cases: [(&str, Option<&[u32]>); 6] = [
+    ("#[grost(flavors(json))] struct S { a: u32 }", None),
+    (
+      "#[grost(flavors(json), reserved(2))] struct S { #[grost(tag = 1)] a: u32 }",
+      Some(&[1, 2][..]),
+    ),
+    ("#[grost(reserved(1))] struct S {}", Some(&[1])),
+    (
+      "#[grost(flavors(json), reserved(1))] struct S {}",
+      Some(&[1]),
+    ),
+    ("struct S {}", Some(&[])),
+    (
+      "#[grost(reserved(2))] enum E { #[grost(number = 3)] A(X), #[grost(number = 1)] B(Y) }",
+      Some(&[1, 2, 3]),
+    ),
+  ];
+  for (src, numbers) in cases {
+    let found = placed(src);
+    assert_eq!(found.as_ref().map(Places::numbers), numbers, "{src}");
+  }
+}
+
+#[test]
+fn a_skipped_field_needs_no_tag_beside_those_that_have_one() {
+  for src in [
+    "struct S { #[grost(tag = 1)] a: u32, #[grost(skip)] cache: Cell<u32> }",
+    "#[grost(flavors(json))] struct S { #[grost(tag = 1)] a: u32, #[grost(skip)] c: Cell<u32> }",
+  ] {
+    assert_eq!(placed(src).expect("places").numbers(), [1], "{src}");
+  }
+}
+
+#[test]
+fn a_new_tag_below_another_is_no_refusal() {
+  let places =
+    placed("struct S { #[grost(tag = 7)] a: u32, #[grost(tag = 3)] new: u32 }").expect("places");
+  assert_eq!((places.of(3), places.of(7)), (Some(0), Some(1)));
+}
+
+#[test]
+fn what_stands_in_json_is_kept_as_it_was_written() {
+  let src = "#[grost(flavors(groto, json))] struct S { \
+             #[grost(tag = 1, json(reserved(x), implementors(y)))] a: u32 }";
+  assert_eq!(first_field(src), "1 _ json[reserved,implementors]");
 }

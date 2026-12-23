@@ -10,6 +10,7 @@
 //!
 //! - [`parse`] reads a derive's input.
 //! - [`field()`] reads the words of one field, for a program that has its own item.
+//! - [`places()`] gives each field of a type its place.
 //! - [`generated_names`] and [`name_clash`] say which names an item takes.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -19,6 +20,7 @@ mod field;
 mod item;
 mod layer;
 mod names;
+mod places;
 mod refusal;
 mod rust;
 
@@ -30,5 +32,6 @@ pub use item::{
 };
 pub use layer::{Inside, KeyValue, Layer, LeafWord, Options, TypeShape, WireWord};
 pub use names::{Clash, Named, generated_names, name_clash};
+pub use places::{Carrier, Places, places};
 pub use refusal::{Holder, Opened, Place, Refusal, RefusalKind, Takes, TypeWordFault};
 pub use rust::parse;

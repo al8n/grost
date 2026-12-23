@@ -1,6 +1,6 @@
 //! Messages, interfaces, enums and unions.
 
-use std::ops::RangeInclusive;
+use std::{collections::BTreeSet, ops::RangeInclusive};
 
 use proc_macro2::Span;
 use syn::Ident;
@@ -9,6 +9,7 @@ use crate::{
   entry::{Entry, Spanned, Value},
   field::{self, FieldCx, FieldModel, Flavors, Front, inline_capacity},
   layer::TypeShape,
+  places::{Carrier, Places, places},
   refusal::{Opened, Place, Refusal, RefusalKind, Takes, TypeWordFault},
   rust::Lending,
 };
@@ -150,9 +151,21 @@ pub struct TypeOptions<S> {
   crate_path: Option<syn::Path>,
   id: Option<Spanned<u32, S>>,
   repr: Option<Spanned<Repr, S>>,
+  reserved: Vec<Spanned<u32, S>>,
 }
 
 impl<S> TypeOptions<S> {
+  /// The numbers of fields, or of members, that are gone.
+  ///
+  /// A type that implements an interface reserves, in its first version, the tags that the
+  /// interface may yet get: a new field of the interface is a new field of that type too, and with
+  /// a low tag it moves the places of the type's own fields. And a reserved number costs a bit for
+  /// good, one byte in a selector for each seven places below the highest one that it names. Nothing
+  /// checks either, because one version of one type does not show them.
+  pub fn reserved(&self) -> &[Spanned<u32, S>] {
+    &self.reserved
+  }
+
   /// The type that `repr` names.
   pub const fn repr(&self) -> Option<&Spanned<Repr, S>> {
     self.repr.as_ref()
@@ -211,9 +224,16 @@ pub struct MessageModel<S> {
   options: TypeOptions<S>,
   borrowing: Borrowing<S>,
   fields: Vec<(Ident, FieldModel<S>)>,
+  places: Option<Places>,
 }
 
 impl<S> MessageModel<S> {
+  /// The places of the fields. `None` where there are fields and none has a tag: a place is then a
+  /// position in the source.
+  pub const fn places(&self) -> Option<&Places> {
+    self.places.as_ref()
+  }
+
   /// The first lifetime parameter. `None`: the type owns what it holds.
   pub const fn borrows(&self) -> Option<&S> {
     self.borrowing.borrows.as_ref()
@@ -248,9 +268,15 @@ pub struct InterfaceModel<S> {
   options: TypeOptions<S>,
   fields: Vec<(Ident, FieldModel<S>)>,
   implementors: Vec<Spanned<syn::Path, S>>,
+  places: Option<Places>,
 }
 
 impl<S> InterfaceModel<S> {
+  /// The places of the common fields. `None` where there are fields and none has a tag.
+  pub const fn places(&self) -> Option<&Places> {
+    self.places.as_ref()
+  }
+
   /// The options of the type.
   pub const fn options(&self) -> &TypeOptions<S> {
     &self.options
@@ -309,9 +335,15 @@ pub struct UnionModel<S> {
   borrowing: Borrowing<S>,
   members: Vec<(Ident, Option<Spanned<u32, S>>)>,
   unknown: Option<Ident>,
+  places: Option<Places>,
 }
 
 impl<S> UnionModel<S> {
+  /// The places of the members. `None` where there are members and none has a number.
+  pub const fn places(&self) -> Option<&Places> {
+    self.places.as_ref()
+  }
+
   /// The first lifetime parameter. `None`: the type owns what it holds.
   pub const fn borrows(&self) -> Option<&S> {
     self.borrowing.borrows.as_ref()
@@ -446,6 +478,7 @@ struct TypeWords<'e> {
   crate_path: Option<&'e Entry<Span>>,
   id: Option<&'e Entry<Span>>,
   repr: Option<&'e Entry<Span>>,
+  reserved: Option<&'e Entry<Span>>,
   interface: Option<&'e Entry<Span>>,
   implementors: Option<&'e Entry<Span>>,
 }
@@ -462,6 +495,7 @@ impl<'e> TypeWords<'e> {
         "crate" => &mut sorted.crate_path,
         "id" => &mut sorted.id,
         "repr" => &mut sorted.repr,
+        "reserved" => &mut sorted.reserved,
         "interface" => &mut sorted.interface,
         "implementors" => &mut sorted.implementors,
         _ => {
@@ -573,6 +607,7 @@ fn options(words: &TypeWords<'_>, flavors: Flavors, out: &mut Refusals<'_>) -> T
     crate_path,
     id,
     repr: None,
+    reserved: Vec::new(),
   }
 }
 
@@ -593,6 +628,84 @@ fn read_repr(entry: &Entry<Span>, out: &mut Refusals<'_>) -> Option<Spanned<Repr
   None
 }
 
+/// The numbers that `reserved` names, without those that are refused.
+fn read_reserved(
+  entry: &Entry<Span>,
+  carrier: Carrier,
+  out: &mut Refusals<'_>,
+) -> Vec<Spanned<u32, Span>> {
+  let numbers = match entry.value() {
+    Value::Integers(numbers) if !numbers.is_empty() => numbers,
+    _ => {
+      out.wrong_value(entry, Takes::Numbers);
+      return Vec::new();
+    }
+  };
+  let mut reserved: Vec<Spanned<u32, Span>> = Vec::with_capacity(numbers.len());
+  let mut seen = BTreeSet::new();
+  for number in numbers {
+    if let Some(kind) = carrier.out_of_range(*number.value()) {
+      out.add(kind, *number.span());
+    } else if let Ok(value) = u32::try_from(*number.value()) {
+      if seen.insert(value) {
+        reserved.push(Spanned::new(value, *number.span()));
+      } else {
+        out.add(RefusalKind::ReservedTwice(value), *number.span());
+      }
+    }
+  }
+  reserved
+}
+
+/// A field, or a member, as far as places go. A skipped field is none.
+struct Carried {
+  name: String,
+  /// Where the name stands.
+  span: Span,
+  /// Whether a number is written, right or wrong.
+  worded: bool,
+  number: Option<Spanned<u32, Span>>,
+}
+
+/// Looks at all the numbers of a type, whose `reserved` stands at `word`.
+fn place(
+  carrier: Carrier,
+  carried: &[Carried],
+  reserved: &[Spanned<u32, Span>],
+  word: Option<&Entry<Span>>,
+  flavors: Flavors,
+  out: &mut Refusals<'_>,
+) -> Option<Places> {
+  let first = carried.iter().find(|one| one.worded);
+  // With the binary flavor each missing number has been refused already.
+  if !flavors.groto() {
+    if let Some(first) = first {
+      for one in carried.iter().filter(|one| !one.worded) {
+        let kind = RefusalKind::SomeWithout {
+          carrier,
+          without: one.name.clone(),
+          with: first.name.clone(),
+        };
+        out.add(kind, one.span);
+      }
+    } else if !carried.is_empty()
+      && let Some(word) = word
+    {
+      out.word(RefusalKind::ReservedWithoutTags(carrier), word);
+    }
+  }
+  let numbers = carried
+    .iter()
+    .filter_map(|one| Some((one.name.as_str(), one.number.as_ref()?)));
+  match places(carrier, numbers, reserved) {
+    Ok(places) => (carried.is_empty() || first.is_some()).then_some(places),
+    Err(refusals) => {
+      out.0.extend(refusals);
+      None
+    }
+  }
+}
+
 /// Refuses a word of a type that its form does not take.
 fn placed(words: &TypeWords<'_>, kind: ItemKind, out: &mut Refusals<'_>) {
   use TypeWordFault as Fault;
@@ -611,6 +724,7 @@ fn placed(words: &TypeWords<'_>, kind: ItemKind, out: &mut Refusals<'_>) {
     ItemKind::Enum => {
       refuse(words.id, Fault::IdOnEnum);
       refuse(words.lazy, Fault::LazyOnEnum);
+      refuse(words.reserved, Fault::ReservedOnEnum);
       refuse(words.interface, Fault::InterfaceOnEnum);
       refuse(words.implementors, Fault::ImplementorsWithoutInterface);
     }
@@ -653,8 +767,8 @@ fn fields(
   flavors: Flavors,
   lending: &mut Lending<'_>,
   refusals: &mut Vec<Refusal<Span>>,
-) -> Vec<(Ident, FieldModel<Span>)> {
-  let mut tags: Vec<(u32, String)> = Vec::new();
+) -> (Vec<(Ident, FieldModel<Span>)>, Vec<Carried>) {
+  let mut carried = Vec::with_capacity(items.len());
   let mut fields = Vec::with_capacity(items.len());
   for item in items {
     let name = plain(&item.name);
@@ -672,20 +786,17 @@ fn fields(
       let kind = RefusalKind::BorrowsWithoutLifetime(lending.name().to_owned());
       refusals.push(Refusal::new(kind, span));
     }
-    if let FieldModel::Kept(kept) = &model
-      && let Some(tag) = kept.tag()
-    {
-      match tags.iter().find(|(taken, _)| taken == tag.value()) {
-        Some((taken, owner)) => {
-          let kind = RefusalKind::TagTaken(*taken, owner.clone());
-          refusals.push(Refusal::new(kind, *tag.span()));
-        }
-        None => tags.push((*tag.value(), name)),
-      }
+    if let FieldModel::Kept(kept) = &model {
+      carried.push(Carried {
+        name,
+        span: item.name.span(),
+        worded: item.words.iter().any(|word| word.word().value() == "tag"),
+        number: kept.tag().cloned(),
+      });
     }
     fields.push((item.name, model));
   }
-  fields
+  (fields, carried)
 }
 
 /// The words of one variant.
@@ -778,6 +889,8 @@ struct Variants {
   /// The values of an enum, and their numbers.
   values: Vec<(Ident, Option<Spanned<i64, Span>>)>,
   unknown: Option<Ident>,
+  /// The members again, for their places.
+  carried: Vec<Carried>,
 }
 
 /// The number that `entry` gives a value of an enum. Its range is looked at with all the others.
@@ -829,7 +942,7 @@ fn variants(
   unmixed(items, out);
   let mut members = Vec::new();
   let mut values: Vec<(Ident, Option<Spanned<i64, Span>>)> = Vec::new();
-  let mut taken: Vec<(u32, String)> = Vec::new();
+  let mut carried = Vec::new();
   let mut unknown = None;
   for variant in items {
     let words = variant_words(variant, place, out);
@@ -889,15 +1002,12 @@ fn variants(
         None
       }
     };
-    if let Some(number) = &number {
-      match taken.iter().find(|(used, _)| used == number.value()) {
-        Some((used, owner)) => {
-          let kind = RefusalKind::NumberTaken(i64::from(*used), owner.clone());
-          out.add(kind, *number.span());
-        }
-        None => taken.push((*number.value(), plain(&variant.name))),
-      }
-    }
+    carried.push(Carried {
+      name: plain(&variant.name),
+      span: variant.name.span(),
+      worded: words.number.is_some(),
+      number: number.clone(),
+    });
     members.push((variant.name.clone(), number));
   }
   if !union {
@@ -924,6 +1034,7 @@ fn variants(
     members,
     values,
     unknown,
+    carried,
   }
 }
 
@@ -946,7 +1057,7 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
     owned_forms_alone(&mut words, &plain(&item.name), &mut out);
   }
   let flavors = flavors(words.flavors, &mut out);
-  let options = options(&words, flavors, &mut out);
+  let mut options = options(&words, flavors, &mut out);
   let body = std::mem::replace(&mut item.body, Body::Unnamed);
   let name = plain(&item.name);
   let mut lending = Lending::new(&name, &item.lifetimes);
@@ -956,7 +1067,6 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
       let kind = kind_of_variants(&items);
       placed(&words, kind, &mut out);
       // A refused `repr` leaves the type of the numbers unknown, and nothing is judged by it.
-      let mut options = options;
       let repr = match words.repr {
         Some(entry) if kind == ItemKind::Enum => {
           options.repr = read_repr(entry, &mut out);
@@ -973,7 +1083,20 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
             }
           }
         }
+        let carrier = Carrier::Members;
+        if let Some(entry) = words.reserved {
+          options.reserved = read_reserved(entry, carrier, &mut out);
+        }
+        let places = place(
+          carrier,
+          &read.carried,
+          &options.reserved,
+          words.reserved,
+          flavors,
+          &mut out,
+        );
         ItemModel::Union(UnionModel {
+          places,
           borrowing: borrowing(lending, &item),
           options,
           members: read.members,
@@ -998,24 +1121,37 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
       };
       placed(&words, kind, &mut out);
       let implementors = implementors(words.implementors, &item.params, &mut out);
-      let fields = match body {
+      let (fields, carried) = match body {
         Body::Named(items) => fields(items, flavors, &mut lending, out.0),
         _ => {
           out.add(RefusalKind::NoNamedFields, item.name.span());
-          Vec::new()
+          (Vec::new(), Vec::new())
         }
       };
+      if let Some(entry) = words.reserved {
+        options.reserved = read_reserved(entry, Carrier::Fields, &mut out);
+      }
+      let places = place(
+        Carrier::Fields,
+        &carried,
+        &options.reserved,
+        words.reserved,
+        flavors,
+        &mut out,
+      );
       if interface {
         ItemModel::Interface(InterfaceModel {
           options,
           fields,
           implementors,
+          places,
         })
       } else {
         ItemModel::Message(MessageModel {
           borrowing: borrowing(lending, &item),
           options,
           fields,
+          places,
         })
       }
     }
