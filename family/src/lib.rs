@@ -8,6 +8,7 @@
 use vitrina::Nullness;
 
 pub mod comment;
+pub mod event;
 pub mod page;
 pub mod sample;
 pub mod scalars;

@@ -420,6 +420,8 @@ fn two_bodies(r: &Reader<'_>) -> DecodeError {
 macro_rules! groto_codec {
   () => {};
   (message [$($generics:tt)*] $message:ty; $($rest:tt)*) => {
+    // A struct that borrows names its lifetimes, and each stands here once.
+    #[allow(single_use_lifetimes)]
     impl<$($generics)*> $crate::shape::Encodable<$crate::groto::Groto> for $message {
       type Value = $crate::marker::ObjectMarker<Self>;
       type Single = $crate::marker::ObjectMarker<Self>;
