@@ -1,9 +1,11 @@
 //! A message that contains itself, as a derive writes it. A derive sees the name `Comment` and
 //! cannot know what it is. So the borrowed shapes write projections, a setter takes the new value
-//! for one that left something out, and a selector nests, whatever the field's type turns out to
-//! be.
+//! for one that left something out, and the selector asks the field's type for its own, whatever
+//! that turns out to be.
 use core::mem;
-use traits::{body_codec, grost::*, groto::*, groto_lazy::*, numbers::Numbers, vec_lists};
+use traits::{
+  body_codec, grost::*, groto::*, groto_lazy::*, message_selector, numbers::Numbers, vec_lists,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
@@ -26,72 +28,13 @@ pub struct PartialComment {
   pub quoted: Option<<Quoted as OwnedShape>::PartialValue>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[repr(u32)]
-pub enum CommentIndex {
-  Id = 1,
-  Text = 2,
-  Marks = 3,
-  Replies = 4,
-  Quoted = 5,
-}
-impl From<CommentIndex> for u32 {
-  fn from(i: CommentIndex) -> u32 {
-    i as u32
-  }
-}
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct CommentSelector {
-  pub id: bool,
-  pub text: bool,
-  pub marks: <Marks as Selectable>::Selector,
-  pub replies: Nested<<Replies as Selectable>::Selector>,
-  pub quoted: Nested<<Quoted as Selectable>::Selector>,
-}
-impl Selector for CommentSelector {
-  const ALL: Self = Self {
-    id: true,
-    text: true,
-    marks: <<Marks as Selectable>::Selector as Selector>::ALL,
-    replies: Nested::ALL,
-    quoted: Nested::ALL,
-  };
-  const NONE: Self = Self {
-    id: false,
-    text: false,
-    marks: <<Marks as Selectable>::Selector as Selector>::NONE,
-    replies: Nested::NONE,
-    quoted: Nested::NONE,
-  };
-  fn is_all(&self) -> bool {
-    self.id && self.text && self.marks.is_all() && self.replies.is_all() && self.quoted.is_all()
-  }
-  fn is_none(&self) -> bool {
-    !self.id
-      && !self.text
-      && self.marks.is_none()
-      && self.replies.is_none()
-      && self.quoted.is_none()
-  }
-  fn is_subset_of(&self, wider: &Self) -> bool {
-    self.id.is_subset_of(&wider.id)
-      && self.text.is_subset_of(&wider.text)
-      && self.marks.is_subset_of(&wider.marks)
-      && self.replies.is_subset_of(&wider.replies)
-      && self.quoted.is_subset_of(&wider.quoted)
-  }
-}
-impl CommentSelector {
-  pub fn contains(&self, field: CommentIndex) -> bool {
-    match field {
-      CommentIndex::Id => self.id,
-      CommentIndex::Text => self.text,
-      CommentIndex::Marks => !self.marks.is_none(),
-      CommentIndex::Replies => !self.replies.is_none(),
-      CommentIndex::Quoted => !self.quoted.is_none(),
-    }
-  }
-}
+message_selector!(CommentSelector [] CommentIndex 1 {
+  id set_id: <u32 as Selectable>::Selector = Id 0,
+  text set_text: <String as Selectable>::Selector = Text 1,
+  marks set_marks: <Marks as Selectable>::Selector = Marks 2,
+  replies set_replies: <Replies as Selectable>::Selector = Replies 3,
+  quoted set_quoted: <Quoted as Selectable>::Selector = Quoted 4,
+});
 
 impl Selectable for Comment {
   type Selector = CommentSelector;
@@ -140,11 +83,11 @@ impl Message for Comment {
 }
 impl Keep<CommentSelector> for PartialComment {
   fn keep(&mut self, sel: &CommentSelector) -> Result<(), Edited> {
-    keep_field(&mut self.id, &sel.id)?;
-    keep_field(&mut self.text, &sel.text)?;
-    keep_field(&mut self.marks, &sel.marks)?;
-    keep_field(&mut self.replies, &*sel.replies.get())?;
-    keep_field(&mut self.quoted, &*sel.quoted.get())
+    keep_field(&mut self.id, sel.id())?;
+    keep_field(&mut self.text, sel.text())?;
+    keep_field(&mut self.marks, sel.marks())?;
+    keep_field(&mut self.replies, sel.replies())?;
+    keep_field(&mut self.quoted, sel.quoted())
   }
 }
 
@@ -188,13 +131,13 @@ where
   R: PartialEncode<Groto, Sing<Replies>>,
   Q: PartialEncode<Groto, QM>,
 {
-  let replies = sel.map(|s| s.replies.get());
-  let quoted = sel.map(|s| s.quoted.get());
-  put_selected::<Sing<u32>, u32>(b, 1, p.id, sel.map(|s| &s.id), cx)?;
-  put_selected::<Sing<String>, X>(b, 2, p.text, sel.map(|s| &s.text), cx)?;
-  put_selected::<Sing<Marks>, L>(b, 3, p.marks, sel.map(|s| &s.marks), cx)?;
-  put_selected::<Sing<Replies>, R>(b, 4, p.replies, replies.as_deref(), cx)?;
-  put_selected::<QM, Q>(b, 5, p.quoted, quoted.as_deref(), cx)
+  let all = CommentSelector::ALL;
+  let sel = sel.unwrap_or(&all);
+  put_selected::<Sing<u32>, u32>(b, 1, p.id, sel.id(), cx)?;
+  put_selected::<Sing<String>, X>(b, 2, p.text, sel.text(), cx)?;
+  put_selected::<Sing<Marks>, L>(b, 3, p.marks, sel.marks(), cx)?;
+  put_selected::<Sing<Replies>, R>(b, 4, p.replies, sel.replies(), cx)?;
+  put_selected::<QM, Q>(b, 5, p.quoted, sel.quoted(), cx)
 }
 fn forward_fields<QM, X, L, R, Q>(
   p: Parts<'_, X, L, R, Q>,
@@ -295,7 +238,8 @@ impl<'de> PartialDecode<'de, Groto, Obj> for PartialComment {
     type Pv<T> = <T as OwnedShape>::PartialValue;
     type Part<T> = <T as OwnedShape>::Partial;
     let mut b = r.sub()?;
-    let (in_replies, in_quoted) = (sel.replies.get(), sel.quoted.get());
+    let in_marks = sel.marks().through();
+    let (in_replies, in_quoted) = (sel.replies().through(), sel.quoted().through());
     let (mut marks, mut replies) = (Fill::<Pv<Marks>>::default(), Fill::<Pv<Replies>>::default());
     let (mut id, mut text, mut quoted) = (None, None, None);
     loop {
@@ -317,10 +261,10 @@ impl<'de> PartialDecode<'de, Groto, Obj> for PartialComment {
           &mut b,
           cx,
           |r, cx| {
-            <Pv<Marks> as PartialDecode<'de, Groto, Val<Marks>>>::partial_decode(r, &sel.marks, cx)
+            <Pv<Marks> as PartialDecode<'de, Groto, Val<Marks>>>::partial_decode(r, &*in_marks, cx)
           },
           |r, cx| {
-            <Part<u32> as PartialDecode<'de, Groto, Sing<u32>>>::partial_decode(r, &sel.marks, cx)
+            <Part<u32> as PartialDecode<'de, Groto, Sing<u32>>>::partial_decode(r, &*in_marks, cx)
           },
           || None,
         )?,
@@ -615,11 +559,11 @@ impl Keep<CommentSelector> for PartialCommentRef<'_> {
     if self.meta.dirty {
       return Err(Edited);
     }
-    keep_field(&mut self.id, &sel.id)?;
-    keep_field(&mut self.text, &sel.text)?;
-    keep_field(&mut self.marks, &sel.marks)?;
-    keep_field(&mut self.replies, &*sel.replies.get())?;
-    keep_field(&mut self.quoted, &*sel.quoted.get())?;
+    keep_field(&mut self.id, sel.id())?;
+    keep_field(&mut self.text, sel.text())?;
+    keep_field(&mut self.marks, sel.marks())?;
+    keep_field(&mut self.replies, sel.replies())?;
+    keep_field(&mut self.quoted, sel.quoted())?;
     let kept = FIELDS
       .into_iter()
       .filter(|f| sel.contains(*f))
@@ -628,8 +572,8 @@ impl Keep<CommentSelector> for PartialCommentRef<'_> {
     self.held &= kept;
     // A leaf that is kept is kept whole.
     let narrowed = |f: CommentIndex, whole: bool| self.held & bit(f) != 0 && !whole;
-    self.meta.below |= narrowed(CommentIndex::Replies, sel.replies.is_all())
-      || narrowed(CommentIndex::Quoted, sel.quoted.is_all());
+    self.meta.below |= narrowed(CommentIndex::Replies, sel.replies().is_everything())
+      || narrowed(CommentIndex::Quoted, sel.quoted().is_everything());
     Ok(())
   }
 }
@@ -663,10 +607,10 @@ impl<RB: Chunk> LazyPartialCommentRef<RB> {
     Ok(Self { at, sel })
   }
   pub fn replies(&self) -> Result<Option<LazyPartialList<RB, Comment>>, DecodeError> {
-    self.at.partial_list::<Comment>(4, &*self.sel.replies.get())
+    self.at.partial_list::<Comment>(4, self.sel.replies())
   }
   pub fn quoted(&self) -> Result<Option<<Quoted as Shape<Groto>>::LazyPartial<RB>>, DecodeError> {
-    self.at.partial_value::<Quoted>(5, &*self.sel.quoted.get())
+    self.at.partial_value::<Quoted>(5, self.sel.quoted())
   }
 }
 impl<RB: Chunk> LazyShape<Groto, Comment> for LazyCommentRef<RB> {
@@ -767,7 +711,8 @@ fn read_partial_ref<'a>(
   sel: &CommentSelector,
   cx: &mut DecodeCx<'_, Groto>,
 ) -> Result<PartialCommentRef<'a>, DecodeError> {
-  let (in_replies, in_quoted) = (sel.replies.get(), sel.quoted.get());
+  let in_marks = sel.marks().through();
+  let (in_replies, in_quoted) = (sel.replies().through(), sel.quoted().through());
   let mut marks = Fill::<Numbers<'a, u32>>::default();
   let mut replies = Fill::<<Replies as Shape<Groto>>::PartialRefValue<'a>>::default();
   let (mut id, mut text, mut quoted) = (None, None, None);
@@ -790,8 +735,8 @@ fn read_partial_ref<'a>(
         (form, start, key.tag),
         &mut b,
         cx,
-        |r, cx| <Marks as Shape<Groto>>::decode_partial_ref(r, &sel.marks, cx),
-        |r, cx| <u32 as Shape<Groto>>::decode_partial_ref_single(r, &sel.marks, cx),
+        |r, cx| <Marks as Shape<Groto>>::decode_partial_ref(r, &*in_marks, cx),
+        |r, cx| <u32 as Shape<Groto>>::decode_partial_ref_single(r, &*in_marks, cx),
         || None,
       )?,
       Some((CommentIndex::Replies, form)) => replies

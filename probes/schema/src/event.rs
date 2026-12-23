@@ -3,7 +3,7 @@
 //! borrowing from the input. No partial shape is derived from it, and no borrowed or lazy one.
 use crate::{comment::Comment, page_json::member};
 use text::Json;
-use traits::{body_codec, grost::*, groto::*, labelled::BytesMarker};
+use traits::{body_codec, grost::*, groto::*, labelled::BytesMarker, message_selector};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event<'a, 'b> {
@@ -30,66 +30,42 @@ pub struct Notice<'a> {
   pub copies: Vec<&'a Comment>,
 }
 
-/// What names no flavor: the index, the selector, and what they say of the type. A selector borrows
-/// nothing, so where a derive asks a field's type for its part, each lifetime is `'static`.
-macro_rules! flavor_free {
-  ($ty:ty, $name:literal, $index:ident, $selector:ident {
-    $($field:ident: $part:ty = $variant:ident $tag:literal),* $(,)?
-  }) => {
-    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-    #[repr(u32)]
-    pub enum $index {
-      $($variant = $tag),*
-    }
-    impl From<$index> for u32 {
-      fn from(i: $index) -> u32 {
-        i as u32
-      }
-    }
-    #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-    pub struct $selector {
-      $(pub $field: $part),*
-    }
-    impl Selector for $selector {
-      const ALL: Self = Self { $($field: <$part as Selector>::ALL),* };
-      const NONE: Self = Self { $($field: <$part as Selector>::NONE),* };
-      fn is_all(&self) -> bool {
-        true $(&& self.$field.is_all())*
-      }
-      fn is_none(&self) -> bool {
-        true $(&& self.$field.is_none())*
-      }
-      fn is_subset_of(&self, wider: &Self) -> bool {
-        true $(&& self.$field.is_subset_of(&wider.$field))*
-      }
-    }
-    impl Selectable for $ty {
-      type Selector = $selector;
-      type Null = Never;
-    }
-    impl Message for $ty {
-      type Index = $index;
-      const NAME: &'static str = $name;
-      fn selects(sel: &$selector, field: $index) -> bool {
-        match field {
-          $($index::$variant => !sel.$field.is_none()),*
-        }
-      }
-    }
-  };
+// What names no flavor. A selector borrows nothing, so where a derive asks a field's type for its
+// part, each lifetime is `'static`.
+message_selector!(EventSelector [] EventIndex 1 {
+  id set_id: <u32 as Selectable>::Selector = Id 0,
+  topic set_topic: <&'static str as Selectable>::Selector = Topic 1,
+  data set_data: <BytesMarker as Marker>::Selector = Data 2,
+  labels set_labels: <Vec<&'static str> as Selectable>::Selector = Labels 3,
+  note set_note: <Option<&'static str> as Selectable>::Selector = Note 4,
+});
+message_selector!(NoticeSelector [] NoticeIndex 1 {
+  event set_event: <Event<'static, 'static> as Selectable>::Selector = Event 0,
+  to set_to: <&'static Comment as Selectable>::Selector = To 1,
+  copies set_copies: <Vec<&'static Comment> as Selectable>::Selector = Copies 2,
+});
+impl Selectable for Event<'_, '_> {
+  type Selector = EventSelector;
+  type Null = Never;
 }
-flavor_free!(Event<'_, '_>, "Event", EventIndex, EventSelector {
-  id: bool = Id 1,
-  topic: <&'static str as Selectable>::Selector = Topic 2,
-  data: bool = Data 3,
-  labels: <Vec<&'static str> as Selectable>::Selector = Labels 4,
-  note: <Option<&'static str> as Selectable>::Selector = Note 5,
-});
-flavor_free!(Notice<'_>, "Notice", NoticeIndex, NoticeSelector {
-  event: Nested<<Event<'static, 'static> as Selectable>::Selector> = Event 1,
-  to: Nested<<&'static Comment as Selectable>::Selector> = To 2,
-  copies: Nested<<Vec<&'static Comment> as Selectable>::Selector> = Copies 3,
-});
+impl Message for Event<'_, '_> {
+  type Index = EventIndex;
+  const NAME: &'static str = "Event";
+  fn selects(sel: &EventSelector, field: EventIndex) -> bool {
+    sel.contains(field)
+  }
+}
+impl Selectable for Notice<'_> {
+  type Selector = NoticeSelector;
+  type Null = Never;
+}
+impl Message for Notice<'_> {
+  type Index = NoticeIndex;
+  const NAME: &'static str = "Notice";
+  fn selects(sel: &NoticeSelector, field: NoticeIndex) -> bool {
+    sel.contains(field)
+  }
+}
 
 // --- the binary flavor
 type EventObj<'a, 'b> = ObjectMarker<Event<'a, 'b>>;
@@ -98,11 +74,13 @@ type Sing<T> = <T as Encodable<Groto>>::Single;
 type Elem<T> = <T as Encodable<Groto>>::Element;
 
 body_codec!(['a, 'b] Event<'a, 'b>, EventObj<'a, 'b>, |s, sel, b, cx| {
-  put_selected::<Sing<u32>, u32>(b, 1, Some(&s.id), sel.map(|s| &s.id), cx)?;
-  put_selected::<Sing<&'a str>, &'a str>(b, 2, Some(&s.topic), sel.map(|s| &s.topic), cx)?;
-  put_selected::<BytesMarker, &'b [u8]>(b, 3, Some(&s.data), sel.map(|s| &s.data), cx)?;
-  put_selected::<Sing<Vec<&'a str>>, Vec<&'a str>>(b, 4, Some(&s.labels), sel.map(|s| &s.labels), cx)?;
-  put_selected::<Sing<Option<&'b str>>, Option<&'b str>>(b, 5, Some(&s.note), sel.map(|s| &s.note), cx)
+  let all = EventSelector::ALL;
+  let sel = sel.unwrap_or(&all);
+  put_selected::<Sing<u32>, u32>(b, 1, Some(&s.id), sel.id(), cx)?;
+  put_selected::<Sing<&'a str>, &'a str>(b, 2, Some(&s.topic), sel.topic(), cx)?;
+  put_selected::<BytesMarker, &'b [u8]>(b, 3, Some(&s.data), sel.data(), cx)?;
+  put_selected::<Sing<Vec<&'a str>>, Vec<&'a str>>(b, 4, Some(&s.labels), sel.labels(), cx)?;
+  put_selected::<Sing<Option<&'b str>>, Option<&'b str>>(b, 5, Some(&s.note), sel.note(), cx)
 });
 impl<'a, 'b> Encodable<Groto> for Event<'a, 'b> {
   type Value = EventObj<'a, 'b>;
@@ -111,12 +89,11 @@ impl<'a, 'b> Encodable<Groto> for Event<'a, 'b> {
   const STREAM_ELEMENT: Option<WireType> = None;
 }
 body_codec!(['a] Notice<'a>, NoticeObj<'a>, |s, sel, b, cx| {
-  let event = sel.map(|s| s.event.get());
-  let to = sel.map(|s| s.to.get());
-  let copies = sel.map(|s| s.copies.get());
-  put_selected::<Sing<Event<'a, 'a>>, Event<'a, 'a>>(b, 1, Some(&s.event), event.as_deref(), cx)?;
-  put_selected::<Sing<&'a Comment>, &'a Comment>(b, 2, Some(&s.to), to.as_deref(), cx)?;
-  put_selected::<Sing<Vec<&'a Comment>>, Vec<&'a Comment>>(b, 3, Some(&s.copies), copies.as_deref(), cx)
+  let all = NoticeSelector::ALL;
+  let sel = sel.unwrap_or(&all);
+  put_selected::<Sing<Event<'a, 'a>>, Event<'a, 'a>>(b, 1, Some(&s.event), sel.event(), cx)?;
+  put_selected::<Sing<&'a Comment>, &'a Comment>(b, 2, Some(&s.to), sel.to(), cx)?;
+  put_selected::<Sing<Vec<&'a Comment>>, Vec<&'a Comment>>(b, 3, Some(&s.copies), sel.copies(), cx)
 });
 impl<'a> Encodable<Groto> for Notice<'a> {
   type Value = NoticeObj<'a>;
@@ -221,12 +198,14 @@ fn write_text(
   cx: &mut WriteCx<'_, Json>,
 ) -> Result<(), EncodeError> {
   type One<T> = <T as Encodable<Json>>::Single;
+  let all = EventSelector::ALL;
+  let sel = sel.unwrap_or(&all);
   out.push('{');
-  member::<One<u32>, u32>("id", Some(&e.id), sel.map(|s| &s.id), out, cx)?;
-  member::<One<&str>, &str>("topic", Some(&e.topic), sel.map(|s| &s.topic), out, cx)?;
-  member::<BytesMarker, &[u8]>("data", Some(&e.data), sel.map(|s| &s.data), out, cx)?;
-  member::<One<Vec<&str>>, Vec<&str>>("labels", Some(&e.labels), sel.map(|s| &s.labels), out, cx)?;
-  member::<One<Option<&str>>, Option<&str>>("note", Some(&e.note), sel.map(|s| &s.note), out, cx)?;
+  member::<One<u32>, u32>("id", Some(&e.id), sel.id(), out, cx)?;
+  member::<One<&str>, &str>("topic", Some(&e.topic), sel.topic(), out, cx)?;
+  member::<BytesMarker, &[u8]>("data", Some(&e.data), sel.data(), out, cx)?;
+  member::<One<Vec<&str>>, Vec<&str>>("labels", Some(&e.labels), sel.labels(), out, cx)?;
+  member::<One<Option<&str>>, Option<&str>>("note", Some(&e.note), sel.note(), out, cx)?;
   out.push('}');
   Ok(())
 }

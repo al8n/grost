@@ -13,12 +13,12 @@ impl<T: Message> Wire<Groto> for ObjectMarker<T> {
 macro_rules! leaf_partial_encode {
   ($f:ty, $m:ty, $ty:ty) => {
     impl $crate::grost::PartialEncode<$f, $m> for $ty {
-      fn partial_encoded_len(&self, _: &bool, cx: &mut $crate::grost::SizeCx<'_, $f>) -> usize {
+      fn partial_encoded_len(&self, _: &(), cx: &mut $crate::grost::SizeCx<'_, $f>) -> usize {
         <Self as $crate::grost::Encode<$f, $m>>::encoded_len(self, cx)
       }
       fn partial_encode(
         &self,
-        _: &bool,
+        _: &(),
         out: &mut <$f as $crate::grost::Flavor>::Writer<'_>,
         cx: &mut $crate::grost::WriteCx<'_, $f>,
       ) -> Result<(), $crate::grost::EncodeError> {
@@ -33,7 +33,7 @@ macro_rules! leaf_partial_decode {
     impl<'de> $crate::grost::PartialDecode<'de, $f, $m> for $ty {
       fn partial_decode(
         r: &mut <$f as $crate::grost::Flavor>::Reader<'de>,
-        _: &bool,
+        _: &(),
         cx: &mut $crate::grost::DecodeCx<'_, $f>,
       ) -> Result<Self, $crate::grost::DecodeError> {
         <Self as $crate::grost::Decode<'de, $f, $m>>::decode(r, cx)
@@ -165,12 +165,12 @@ impl Encode<Groto, StringMarker> for str {
   }
 }
 impl PartialEncode<Groto, StringMarker> for str {
-  fn partial_encoded_len(&self, _: &bool, cx: &mut SizeCx<'_, Groto>) -> usize {
+  fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, Groto>) -> usize {
     self.encoded_len(cx)
   }
   fn partial_encode(
     &self,
-    _: &bool,
+    _: &(),
     out: &mut Out<'_>,
     cx: &mut WriteCx<'_, Groto>,
   ) -> Result<(), EncodeError> {
@@ -258,7 +258,7 @@ impl Shape<Groto> for String {
   }
   fn decode_partial_ref<'a>(
     r: &mut Reader<'a>,
-    _: &bool,
+    _: &(),
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<&'a str, DecodeError>
   where
@@ -268,7 +268,7 @@ impl Shape<Groto> for String {
   }
   fn decode_partial_ref_single<'a>(
     r: &mut Reader<'a>,
-    _: &bool,
+    _: &(),
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<&'a str, DecodeError>
   where
@@ -278,7 +278,7 @@ impl Shape<Groto> for String {
   }
   fn decode_partial_ref_element<'a>(
     r: &mut Reader<'a>,
-    _: &bool,
+    _: &(),
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<&'a str, DecodeError>
   where

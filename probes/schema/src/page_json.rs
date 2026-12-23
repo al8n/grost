@@ -14,21 +14,19 @@ type Sel<T> = PageSelector<<T as Selectable>::Selector>;
 pub(crate) fn member<M: Wire<Json>, V: PartialEncode<Json, M>>(
   name: &str,
   v: Option<&V>,
-  sel: Option<&M::Selector>,
+  want: Want<'_, M::Selector>,
   out: &mut String,
   cx: &mut WriteCx<'_, Json>,
 ) -> Result<(), EncodeError> {
-  let Some(v) =
-    v.filter(|v| <V as Encode<Json, M>>::present(v) && !sel.is_some_and(|s| s.is_none()))
-  else {
+  let Some(v) = v.filter(|v| <V as Encode<Json, M>>::present(v) && !want.is_nothing()) else {
     return Ok(());
   };
   out.push_str(if out.ends_with('{') { "\"" } else { ",\"" });
   out.push_str(name);
   out.push_str("\":");
-  match sel {
-    None => v.encode(out, cx),
-    Some(s) => v.partial_encode(s, out, cx),
+  match want {
+    Want::Nothing | Want::Everything => v.encode(out, cx),
+    Want::Part(part) => v.partial_encode(part, out, cx),
   }
 }
 /// A stream is an array like any other list, so `feed` is written as `items` is.
@@ -51,11 +49,13 @@ where
   V: PartialEncode<Json, VM>,
   N: PartialEncode<Json, Val<T>>,
 {
+  let all = Sel::<T>::ALL;
+  let sel = sel.unwrap_or(&all);
   out.push('{');
-  member::<Items<T>, I>("items", p.items, sel.map(|s| &s.items), out, cx)?;
-  member::<VM, V>("maybe", p.maybe, sel.map(|s| &s.maybe), out, cx)?;
-  member::<Val<T>, N>("first", p.first, sel.map(|s| &s.first), out, cx)?;
-  member::<Items<T>, I>("feed", p.feed, sel.map(|s| &s.feed), out, cx)?;
+  member::<Items<T>, I>("items", p.items, sel.items(), out, cx)?;
+  member::<VM, V>("maybe", p.maybe, sel.maybe(), out, cx)?;
+  member::<Val<T>, N>("first", p.first, sel.first(), out, cx)?;
+  member::<Items<T>, I>("feed", p.feed, sel.feed(), out, cx)?;
   out.push('}');
   Ok(())
 }
@@ -159,28 +159,28 @@ impl<'de, T: Param<Scope, Json>> PartialDecode<'de, Json, Obj<T>> for PartialPag
             'de,
             Json,
             Items<T>,
-          >>::partial_decode(r, &sel.items, cx)?)
+          >>::partial_decode(r, &*sel.items().through(), cx)?)
         }
         "maybe" => {
           p.maybe = Some(<<T as OwnedShape>::PartialValue as PartialDecode<
             'de,
             Json,
             Val<T>,
-          >>::partial_decode(r, &sel.maybe, cx)?)
+          >>::partial_decode(r, &*sel.maybe().through(), cx)?)
         }
         "first" => {
           p.first = Some(<<T as OwnedShape>::PartialValue as PartialDecode<
             'de,
             Json,
             Val<T>,
-          >>::partial_decode(r, &sel.first, cx)?)
+          >>::partial_decode(r, &*sel.first().through(), cx)?)
         }
         "feed" => {
           p.feed = Some(<Vec<<T as OwnedShape>::Partial> as PartialDecode<
             'de,
             Json,
             Items<T>,
-          >>::partial_decode(r, &sel.feed, cx)?)
+          >>::partial_decode(r, &*sel.feed().through(), cx)?)
         }
         _ => return Err("unknown member"),
       }
@@ -231,14 +231,30 @@ fn read_partial_ref<'a, T: Param<Scope, Json> + 'a>(
     match name {
       "items" => {
         p.items = Some(<Vec<T> as Shape<Json>>::decode_partial_ref(
-          r, &sel.items, cx,
+          r,
+          &*sel.items().through(),
+          cx,
         )?)
       }
-      "maybe" => p.maybe = Some(<T as Shape<Json>>::decode_partial_ref(r, &sel.maybe, cx)?),
-      "first" => p.first = Some(<T as Shape<Json>>::decode_partial_ref(r, &sel.first, cx)?),
+      "maybe" => {
+        p.maybe = Some(<T as Shape<Json>>::decode_partial_ref(
+          r,
+          &*sel.maybe().through(),
+          cx,
+        )?)
+      }
+      "first" => {
+        p.first = Some(<T as Shape<Json>>::decode_partial_ref(
+          r,
+          &*sel.first().through(),
+          cx,
+        )?)
+      }
       "feed" => {
         p.feed = Some(<Vec<T> as Shape<Json>>::decode_partial_ref(
-          r, &sel.feed, cx,
+          r,
+          &*sel.feed().through(),
+          cx,
         )?)
       }
       _ => return Err("unknown member"),
@@ -307,10 +323,10 @@ impl<'a, T: Param<Scope, Json> + 'a> IntoOwnedShape<Json, PartialPage<T>>
 }
 impl<'a, T: Param<Scope, Json> + 'a> Keep<Sel<T>> for PartialPageJsonRef<'a, T> {
   fn keep(&mut self, sel: &Sel<T>) -> Result<(), Edited> {
-    keep_field(&mut self.items, &sel.items)?;
-    keep_field(&mut self.maybe, &sel.maybe)?;
-    keep_field(&mut self.first, &sel.first)?;
-    keep_field(&mut self.feed, &sel.feed)
+    keep_field(&mut self.items, sel.items())?;
+    keep_field(&mut self.maybe, sel.maybe())?;
+    keep_field(&mut self.first, sel.first())?;
+    keep_field(&mut self.feed, sel.feed())
   }
 }
 impl<T: EncodeParam<Scope, Json>> Encodable<Json> for Page<T> {

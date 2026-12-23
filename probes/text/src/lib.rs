@@ -298,8 +298,8 @@ impl Encode<Json, StringMarker> for JsonStr<'_> {
 }
 leaf_partial_encode!(Json, StringMarker, JsonStr<'_>);
 impl Forward<Json, StringMarker> for JsonStr<'_> {}
-impl Keep<bool> for JsonStr<'_> {
-  fn keep(&mut self, _: &bool) -> Result<(), Edited> {
+impl Keep<()> for JsonStr<'_> {
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
     Ok(())
   }
 }
@@ -422,7 +422,7 @@ macro_rules! json_leaf {
       }
       fn decode_partial_ref<$l>(
         $r: &mut Reader<$l>,
-        _: &bool,
+        _: &(),
         _: &mut DecodeCx<'_, Json>,
       ) -> Result<$ref, DecodeError>
       where
@@ -432,7 +432,7 @@ macro_rules! json_leaf {
       }
       fn decode_partial_ref_single<$l>(
         $r: &mut Reader<$l>,
-        _: &bool,
+        _: &(),
         _: &mut DecodeCx<'_, Json>,
       ) -> Result<$ref, DecodeError>
       where
@@ -442,7 +442,7 @@ macro_rules! json_leaf {
       }
       fn decode_partial_ref_element<$l>(
         $r: &mut Reader<$l>,
-        _: &bool,
+        _: &(),
         _: &mut DecodeCx<'_, Json>,
       ) -> Result<$ref, DecodeError>
       where

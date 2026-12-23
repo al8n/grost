@@ -230,8 +230,8 @@ macro_rules! set_encode { ($($ty:ident),*) => {$(
     }
   }
   impl<F: Flavor, M: Wire<F>, E: Encode<F, M>> PartialEncode<F, SetMarker<M>> for $ty<E> {
-    fn partial_encoded_len(&self, _: &bool, cx: &mut SizeCx<'_, F>) -> usize { <Self as Encode<F, SetMarker<M>>>::encoded_len(self, cx) }
-    fn partial_encode(&self, _: &bool, out: &mut F::Writer<'_>, cx: &mut WriteCx<'_, F>) -> Result<(), EncodeError> {
+    fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, F>) -> usize { <Self as Encode<F, SetMarker<M>>>::encoded_len(self, cx) }
+    fn partial_encode(&self, _: &(), out: &mut F::Writer<'_>, cx: &mut WriteCx<'_, F>) -> Result<(), EncodeError> {
       <Self as Encode<F, SetMarker<M>>>::encode(self, out, cx)
     }
   }
@@ -269,7 +269,7 @@ impl<'de, F: Flavor, M: Wire<F>, E: Decode<'de, F, M> + Ord> PartialDecode<'de, 
 {
   fn partial_decode(
     r: &mut F::Reader<'de>,
-    _: &bool,
+    _: &(),
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError> {
     <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)

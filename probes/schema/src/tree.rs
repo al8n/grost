@@ -6,7 +6,7 @@
 //! stand on the parameter alone.
 use crate::Scope;
 use core::{marker::PhantomData, mem};
-use traits::{body_codec, grost::*, groto::*, groto_lazy::*, vec_lists};
+use traits::{body_codec, grost::*, groto::*, groto_lazy::*, message_selector, vec_lists};
 use vitrina::Nullness;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,56 +22,11 @@ pub struct PartialTree<T: OwnedShape> {
   pub next: Option<Box<PartialTree<T>>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[repr(u32)]
-pub enum TreeIndex {
-  Value = 1,
-  Kids = 2,
-  Next = 3,
-}
-impl From<TreeIndex> for u32 {
-  fn from(i: TreeIndex) -> u32 {
-    i as u32
-  }
-}
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct TreeSelector<S> {
-  pub value: S,
-  pub kids: Nested<TreeSelector<S>>,
-  pub next: Nested<TreeSelector<S>>,
-}
-impl<S: Selector> Selector for TreeSelector<S> {
-  const ALL: Self = Self {
-    value: S::ALL,
-    kids: Nested::ALL,
-    next: Nested::ALL,
-  };
-  const NONE: Self = Self {
-    value: S::NONE,
-    kids: Nested::NONE,
-    next: Nested::NONE,
-  };
-  fn is_all(&self) -> bool {
-    self.value.is_all() && self.kids.is_all() && self.next.is_all()
-  }
-  fn is_none(&self) -> bool {
-    self.value.is_none() && self.kids.is_none() && self.next.is_none()
-  }
-  fn is_subset_of(&self, wider: &Self) -> bool {
-    self.value.is_subset_of(&wider.value)
-      && self.kids.is_subset_of(&wider.kids)
-      && self.next.is_subset_of(&wider.next)
-  }
-}
-impl<S: Selector> TreeSelector<S> {
-  pub fn contains(&self, field: TreeIndex) -> bool {
-    match field {
-      TreeIndex::Value => !self.value.is_none(),
-      TreeIndex::Kids => !self.kids.is_none(),
-      TreeIndex::Next => !self.next.is_none(),
-    }
-  }
-}
+message_selector!(TreeSelector [S] TreeIndex 1 {
+  value set_value: S = Value 0,
+  kids set_kids: TreeSelector<S> = Kids 1,
+  next set_next: TreeSelector<S> = Next 2,
+});
 
 impl<T: Nullness<Scope>> Nullness<Scope> for Tree<T> {
   type NonNull = Self;
@@ -122,9 +77,9 @@ impl<T: Arg<Scope>> Message for Tree<T> {
 }
 impl<T: OwnedShape> Keep<TreeSelector<T::Selector>> for PartialTree<T> {
   fn keep(&mut self, sel: &TreeSelector<T::Selector>) -> Result<(), Edited> {
-    keep_field(&mut self.value, &sel.value)?;
-    keep_field(&mut self.kids, &*sel.kids.get())?;
-    keep_field(&mut self.next, &*sel.next.get())
+    keep_field(&mut self.value, sel.value())?;
+    keep_field(&mut self.kids, sel.kids())?;
+    keep_field(&mut self.next, sel.next())
   }
 }
 
@@ -164,11 +119,11 @@ where
   V: PartialEncode<Groto, VM>,
   N: PartialEncode<Groto, Obj<T>>,
 {
-  let kids = sel.map(|s| s.kids.get());
-  let next = sel.map(|s| s.next.get());
-  put_selected::<VM, V>(b, 1, p.value, sel.map(|s| &s.value), cx)?;
-  put_selected::<Kids<T>, Vec<N>>(b, 2, p.kids, kids.as_deref(), cx)?;
-  put_selected::<Obj<T>, Box<N>>(b, 3, p.next, next.as_deref(), cx)
+  let all = Sel::<T>::ALL;
+  let sel = sel.unwrap_or(&all);
+  put_selected::<VM, V>(b, 1, p.value, sel.value(), cx)?;
+  put_selected::<Kids<T>, Vec<N>>(b, 2, p.kids, sel.kids(), cx)?;
+  put_selected::<Obj<T>, Box<N>>(b, 3, p.next, sel.next(), cx)
 }
 fn forward_fields<T, VM, V, N>(
   p: Parts<'_, V, N>,
@@ -248,7 +203,8 @@ impl<'de, T: Param<Scope, Groto>> PartialDecode<'de, Groto, Obj<T>> for PartialT
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
     let mut b = r.sub()?;
-    let (in_kids, in_next) = (sel.kids.get(), sel.next.get());
+    let in_value = sel.value().through();
+    let (in_kids, in_next) = (sel.kids().through(), sel.next().through());
     let mut kids = Fill::<Vec<PartialTree<T>>>::default();
     let (mut value, mut next) = (None, None);
     loop {
@@ -261,7 +217,7 @@ impl<'de, T: Param<Scope, Groto>> PartialDecode<'de, Groto, Obj<T>> for PartialT
             'de,
             Groto,
             Val<T>,
-          >>::partial_decode(&mut b, &sel.value, cx)?)
+          >>::partial_decode(&mut b, &*in_value, cx)?)
         }
         Some((TreeIndex::Kids, form)) => kids.record::<Obj<T>, PartialTree<T>>(
           (form, start, key.tag),
@@ -513,9 +469,9 @@ impl<'a, T: Param<Scope, Groto> + 'a> Keep<Sel<T>> for PartialTreeRef<'a, T> {
     if self.meta.dirty {
       return Err(Edited);
     }
-    keep_field(&mut self.value, &sel.value)?;
-    keep_field(&mut self.kids, &*sel.kids.get())?;
-    keep_field(&mut self.next, &*sel.next.get())?;
+    keep_field(&mut self.value, sel.value())?;
+    keep_field(&mut self.kids, sel.kids())?;
+    keep_field(&mut self.next, sel.next())?;
     let kept = FIELDS
       .into_iter()
       .filter(|f| sel.contains(*f))
@@ -523,9 +479,9 @@ impl<'a, T: Param<Scope, Groto> + 'a> Keep<Sel<T>> for PartialTreeRef<'a, T> {
     self.meta.unselected |= self.held & !kept != 0;
     self.held &= kept;
     let whole = |f: TreeIndex| match f {
-      TreeIndex::Value => sel.value.is_all(),
-      TreeIndex::Kids => sel.kids.is_all(),
-      TreeIndex::Next => sel.next.is_all(),
+      TreeIndex::Value => sel.value().is_everything(),
+      TreeIndex::Kids => sel.kids().is_everything(),
+      TreeIndex::Next => sel.next().is_everything(),
     };
     self.meta.below |= FIELDS
       .into_iter()
@@ -568,10 +524,10 @@ impl<RB: Chunk, T: Param<Scope, Groto>> LazyPartialTreeRef<RB, T> {
     })
   }
   pub fn kids(&self) -> Result<Option<LazyPartialList<RB, Tree<T>>>, DecodeError> {
-    self.at.partial_list::<Tree<T>>(2, &*self.sel.kids.get())
+    self.at.partial_list::<Tree<T>>(2, self.sel.kids())
   }
   pub fn next(&self) -> Result<Option<LazyPartialTreeRef<RB, T>>, DecodeError> {
-    self.at.partial_value::<Tree<T>>(3, &*self.sel.next.get())
+    self.at.partial_value::<Tree<T>>(3, self.sel.next())
   }
 }
 impl<RB: Chunk, T: Param<Scope, Groto>> LazyShape<Groto, Tree<T>> for LazyTreeRef<RB, T> {
@@ -658,7 +614,8 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
   sel: &Sel<T>,
   cx: &mut DecodeCx<'_, Groto>,
 ) -> Result<PartialTreeRef<'a, T>, DecodeError> {
-  let (in_kids, in_next) = (sel.kids.get(), sel.next.get());
+  let in_value = sel.value().through();
+  let (in_kids, in_next) = (sel.kids().through(), sel.next().through());
   let mut kids = Fill::<Vec<PartialTreeRef<'a, T>>>::default();
   let (mut value, mut next, mut unknown, mut unselected) = (None, None, 0, false);
   let before = mem::take(&mut cx.skipped);
@@ -670,7 +627,7 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
       Some((TreeIndex::Value, form)) => {
         one_value(form)?;
         value = Some(<T as Shape<Groto>>::decode_partial_ref(
-          &mut b, &sel.value, cx,
+          &mut b, &*in_value, cx,
         )?)
       }
       Some((TreeIndex::Kids, form)) => kids.record::<Obj<T>, PartialTreeRef<'a, T>>(

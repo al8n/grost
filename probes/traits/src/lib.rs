@@ -10,6 +10,8 @@ mod groto_leaves;
 mod groto_numbers;
 pub mod labelled;
 mod leaves;
+pub mod selector;
+pub mod selector_bytes;
 pub mod shapes;
 
 pub use numbers;

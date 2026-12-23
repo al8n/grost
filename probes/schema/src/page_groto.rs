@@ -49,40 +49,16 @@ where
   V: PartialEncode<Groto, VM>,
   N: PartialEncode<Groto, Val<T>>,
 {
-  let Some(s) = sel else {
-    put_field::<Items<T>, I>(b, 1, p.items, &Whole, cx)?;
-    put_field::<VM, V>(b, 2, p.maybe, &Whole, cx)?;
-    put_field::<Val<T>, N>(b, 3, p.first, &Whole, cx)?;
-    return put_stream::<Sing<T>, E, I>(b, 4, p.feed, &Whole, cx);
-  };
-  put_field::<Items<T>, I>(
-    b,
-    1,
-    p.items.filter(|_| !s.items.is_none()),
-    &Select(&s.items),
-    cx,
-  )?;
-  put_field::<VM, V>(
-    b,
-    2,
-    p.maybe.filter(|_| !s.maybe.is_none()),
-    &Select(&s.maybe),
-    cx,
-  )?;
-  put_field::<Val<T>, N>(
-    b,
-    3,
-    p.first.filter(|_| !s.first.is_none()),
-    &Select(&s.first),
-    cx,
-  )?;
-  put_stream::<Sing<T>, E, I>(
-    b,
-    4,
-    p.feed.filter(|_| !s.feed.is_none()),
-    &Select(&s.feed),
-    cx,
-  )
+  let all = Sel::<T>::ALL;
+  let sel = sel.unwrap_or(&all);
+  put_selected::<Items<T>, I>(b, 1, p.items, sel.items(), cx)?;
+  put_selected::<VM, V>(b, 2, p.maybe, sel.maybe(), cx)?;
+  put_selected::<Val<T>, N>(b, 3, p.first, sel.first(), cx)?;
+  match sel.feed() {
+    Want::Nothing => Ok(()),
+    Want::Everything => put_stream::<Sing<T>, E, I>(b, 4, p.feed, &Whole, cx),
+    Want::Part(part) => put_stream::<Sing<T>, E, I>(b, 4, p.feed, &Select(part), cx),
+  }
 }
 fn forward_fields<T, VM, E, I, V, N>(
   p: Parts<'_, I, V, N>,
@@ -185,12 +161,16 @@ impl<'de, T: Param<Scope, Groto>> PartialDecode<'de, Groto, Obj<T>> for PartialP
     loop {
       let start = b.pos();
       let Some(key) = b.key()? else { break };
-      match field_of::<T>(key).filter(|(f, _)| sel.contains(*f)) {
+      let field = field_of::<T>(key).filter(|(f, _)| sel.contains(*f));
+      let through = |f| sel.want(f).through();
+      match field {
         Some((PageIndex::Maybe, form)) => {
           one_value(form)?;
           maybe = Some(
             <PartValue<T> as PartialDecode<'de, Groto, Val<T>>>::partial_decode(
-              &mut b, &sel.maybe, cx,
+              &mut b,
+              &*through(PageIndex::Maybe),
+              cx,
             )?,
           )
         }
@@ -198,7 +178,9 @@ impl<'de, T: Param<Scope, Groto>> PartialDecode<'de, Groto, Obj<T>> for PartialP
           one_value(form)?;
           first = Some(
             <PartValue<T> as PartialDecode<'de, Groto, Val<T>>>::partial_decode(
-              &mut b, &sel.first, cx,
+              &mut b,
+              &*through(PageIndex::First),
+              cx,
             )?,
           )
         }
@@ -215,12 +197,12 @@ impl<'de, T: Param<Scope, Groto>> PartialDecode<'de, Groto, Obj<T>> for PartialP
             |r, cx| {
               <Vec<Part<T>> as PartialDecode<'de, Groto, Items<T>>>::partial_decode(
                 r,
-                sel.of(f),
+                &*through(f),
                 cx,
               )
             },
             |r, cx| {
-              <Part<T> as PartialDecode<'de, Groto, Sing<T>>>::partial_decode(r, sel.of(f), cx)
+              <Part<T> as PartialDecode<'de, Groto, Sing<T>>>::partial_decode(r, &*through(f), cx)
             },
             || <Part<T> as PartialDecode<'de, Groto, Sing<T>>>::null(),
           )?
@@ -474,10 +456,10 @@ impl<'a, T: Param<Scope, Groto> + 'a> Keep<Sel<T>> for PartialPageRef<'a, T> {
     if self.meta.dirty {
       return Err(Edited);
     }
-    keep_field(&mut self.items, &sel.items)?;
-    keep_field(&mut self.maybe, &sel.maybe)?;
-    keep_field(&mut self.first, &sel.first)?;
-    keep_field(&mut self.feed, &sel.feed)?;
+    keep_field(&mut self.items, sel.items())?;
+    keep_field(&mut self.maybe, sel.maybe())?;
+    keep_field(&mut self.first, sel.first())?;
+    keep_field(&mut self.feed, sel.feed())?;
     let kept = FIELDS
       .into_iter()
       .filter(|f| sel.contains(*f))
@@ -487,7 +469,7 @@ impl<'a, T: Param<Scope, Groto> + 'a> Keep<Sel<T>> for PartialPageRef<'a, T> {
     self.held &= kept;
     self.meta.below |= FIELDS
       .into_iter()
-      .any(|f| self.held & bit(f) != 0 && !sel.of(f).is_all());
+      .any(|f| self.held & bit(f) != 0 && !sel.want(f).is_everything());
     Ok(())
   }
 }
@@ -528,13 +510,13 @@ impl<RB: Chunk, T: Param<Scope, Groto>> LazyPartialPageRef<RB, T> {
   }
   /// `None`: the field is missing, or was not selected.
   pub fn maybe(&self) -> Result<Option<<T as Shape<Groto>>::LazyPartial<RB>>, DecodeError> {
-    self.at.partial_value::<T>(2, &self.sel.maybe)
+    self.at.partial_value::<T>(2, self.sel.maybe())
   }
   pub fn items(&self) -> Result<Option<LazyPartialList<RB, T>>, DecodeError> {
-    self.at.partial_list::<T>(1, &self.sel.items)
+    self.at.partial_list::<T>(1, self.sel.items())
   }
   pub fn feed(&self) -> Result<Option<LazyPartialList<RB, T>>, DecodeError> {
-    self.at.partial_list::<T>(4, &self.sel.feed)
+    self.at.partial_list::<T>(4, self.sel.feed())
   }
 }
 impl<RB: Chunk, T: Param<Scope, Groto>> LazyShape<Groto, Page<T>> for LazyPageRef<RB, T> {
@@ -638,6 +620,7 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
   );
   let (mut maybe, mut first, mut unknown, mut unselected) = (None, None, 0, false);
   let before = mem::take(&mut cx.skipped);
+  let through = |f| sel.want(f).through();
   loop {
     let start = b.pos();
     let Some(key) = b.key()? else { break };
@@ -646,13 +629,17 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
       Some((PageIndex::Maybe, form)) => {
         one_value(form)?;
         maybe = Some(<T as Shape<Groto>>::decode_partial_ref(
-          &mut b, &sel.maybe, cx,
+          &mut b,
+          &*through(PageIndex::Maybe),
+          cx,
         )?)
       }
       Some((PageIndex::First, form)) => {
         one_value(form)?;
         first = Some(<T as Shape<Groto>>::decode_partial_ref(
-          &mut b, &sel.first, cx,
+          &mut b,
+          &*through(PageIndex::First),
+          cx,
         )?)
       }
       Some((f, form)) => {
@@ -665,8 +652,8 @@ fn read_partial_ref<'a, T: Param<Scope, Groto> + 'a>(
           (form, start, key.tag),
           &mut b,
           cx,
-          |r, cx| <Vec<T> as Shape<Groto>>::decode_partial_ref(r, sel.of(f), cx),
-          |r, cx| <T as Shape<Groto>>::decode_partial_ref_single(r, sel.of(f), cx),
+          |r, cx| <Vec<T> as Shape<Groto>>::decode_partial_ref(r, &*through(f), cx),
+          |r, cx| <T as Shape<Groto>>::decode_partial_ref_single(r, &*through(f), cx),
           || <T as Shape<Groto>>::absent_partial_ref(),
         )?
       }

@@ -116,6 +116,10 @@ impl<'de> Reader<'de> {
   pub fn left(&self) -> usize {
     self.buf.len() - self.pos
   }
+  /// The next byte, which stays where it is.
+  pub fn peek(&self) -> Option<u8> {
+    self.buf.get(self.pos).copied()
+  }
   pub fn since(&self, start: usize) -> &'de [u8] {
     &self.buf[start..self.pos]
   }
@@ -698,19 +702,19 @@ pub fn put_body(out: &mut Out<'_>, body: &[u8]) {
   put_varint(out.buf, body.len() as u64);
   out.buf.extend_from_slice(body)
 }
-/// One field, whole or through its own part of a selector. A field whose part is empty is not
-/// written.
+/// One field, or what is wanted of it. A field that is wanted whole is written as it is in a whole
+/// message, and nothing inside it asks a selector.
 pub fn put_selected<M: Wire<Groto>, V: PartialEncode<Groto, M>>(
   b: &mut Vec<u8>,
   tag: u32,
   v: Option<&V>,
-  sel: Option<&M::Selector>,
+  want: Want<'_, M::Selector>,
   cx: &mut WriteCx<'_, Groto>,
 ) -> Result<(), EncodeError> {
-  match sel {
-    None => put_field::<M, V>(b, tag, v, &Whole, cx),
-    Some(s) if s.is_none() => Ok(()),
-    Some(s) => put_field::<M, V>(b, tag, v, &Select(s), cx),
+  match want {
+    Want::Nothing => Ok(()),
+    Want::Everything => put_field::<M, V>(b, tag, v, &Whole, cx),
+    Want::Part(part) => put_field::<M, V>(b, tag, v, &Select(part), cx),
   }
 }
 /// The records of one level that `pick` names, in source order. Only called where a record is known

@@ -13,6 +13,7 @@ pub mod ring;
 #[cfg(test)]
 mod tests;
 pub mod tree;
+pub mod user;
 
 use std::{
   collections::{BTreeMap, BTreeSet},

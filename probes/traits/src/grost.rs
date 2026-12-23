@@ -2,8 +2,10 @@
 //! this file.
 use core::{fmt::Debug, hash::Hash, marker::PhantomData};
 use numbers::NumberItem;
-use std::{borrow::Cow, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 use vitrina::{Nullness, Sequence};
+
+pub use crate::selector::{Selector, Want};
 
 pub type DecodeError = &'static str;
 pub type EncodeError = &'static str;
@@ -118,79 +120,10 @@ impl<'c, F: Flavor> DecodeCx<'c, F> {
   }
 }
 
-// --- selectors and markers
-pub trait Selector: Clone + Eq + Hash + Debug {
-  const ALL: Self;
-  const NONE: Self;
-  fn is_all(&self) -> bool;
-  fn is_none(&self) -> bool;
-  fn is_subset_of(&self, wider: &Self) -> bool;
-}
-impl Selector for bool {
-  const ALL: Self = true;
-  const NONE: Self = false;
-  fn is_all(&self) -> bool {
-    *self
-  }
-  fn is_none(&self) -> bool {
-    !*self
-  }
-  fn is_subset_of(&self, wider: &Self) -> bool {
-    !*self || *wider
-  }
-}
-
+// --- markers
 pub(crate) mod sealed {
   pub trait Sealed {}
 }
-/// What is selected of a field that holds a message: nothing, everything, or a part. With it `ALL`
-/// is a constant even where a message contains itself.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Nested<S>(Extent<S>);
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-enum Extent<S> {
-  Nothing,
-  Everything,
-  Part(Box<S>),
-}
-impl<S: Selector> Nested<S> {
-  /// One selection is one value: a part that selects everything is the same as *everything*.
-  pub fn new(part: S) -> Self {
-    Self(if part.is_none() {
-      Extent::Nothing
-    } else if part.is_all() {
-      Extent::Everything
-    } else {
-      Extent::Part(Box::new(part))
-    })
-  }
-  /// The selector that the message inside is read through.
-  pub fn get(&self) -> Cow<'_, S> {
-    match &self.0 {
-      Extent::Nothing => Cow::Owned(S::NONE),
-      Extent::Everything => Cow::Owned(S::ALL),
-      Extent::Part(part) => Cow::Borrowed(&**part),
-    }
-  }
-}
-impl<S: Selector> Selector for Nested<S> {
-  const ALL: Self = Self(Extent::Everything);
-  const NONE: Self = Self(Extent::Nothing);
-  fn is_all(&self) -> bool {
-    matches!(self.0, Extent::Everything)
-  }
-  fn is_none(&self) -> bool {
-    matches!(self.0, Extent::Nothing)
-  }
-  fn is_subset_of(&self, wider: &Self) -> bool {
-    match (&self.0, &wider.0) {
-      (Extent::Nothing, _) | (_, Extent::Everything) => true,
-      (Extent::Part(part), Extent::Part(wider)) => part.is_subset_of(wider),
-      _ => false,
-    }
-  }
-}
-
 /// A schema type. It is sealed: a user names markers and never writes one.
 pub trait Marker: sealed::Sealed {
   type Selector: Selector;
@@ -225,10 +158,10 @@ impl<M> sealed::Sealed for SetMarker<M> {}
 impl<K, V> sealed::Sealed for MapMarker<K, V> {}
 
 impl<S, W> Marker for ScalarMarker<S, W> {
-  type Selector = bool;
+  type Selector = ();
 }
 impl Marker for StringMarker {
-  type Selector = bool;
+  type Selector = ();
 }
 impl<T: Message> Marker for ObjectMarker<T> {
   type Selector = <T as Selectable>::Selector;
@@ -241,7 +174,7 @@ impl<M: Marker> Marker for ListMarker<M> {
   type Selector = M::Selector;
 }
 impl<M: Marker> Marker for SetMarker<M> {
-  type Selector = bool;
+  type Selector = ();
 } // all or nothing
 impl<K: Marker, V: Marker> Marker for MapMarker<K, V> {
   type Selector = V::Selector;
@@ -645,16 +578,21 @@ impl<R> EachRef<R> for Vec<R> {
 /// A borrowed message that was changed after it was decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Edited;
-/// Keeps only what `sel` selects. The caller has dropped a field whose sub-selection is empty.
+/// Keeps only what `sel` wants. A field that is not wanted at all is dropped by whoever holds it.
 pub trait Keep<S> {
   fn keep(&mut self, sel: &S) -> Result<(), Edited>;
 }
-/// One field of a partial shape: drops it if its sub-selection is empty, and narrows it otherwise.
-pub fn keep_field<S: Selector, V: Keep<S>>(field: &mut Option<V>, sel: &S) -> Result<(), Edited> {
-  if sel.is_none() {
-    *field = None
+/// One field of a partial shape: drops it, leaves it as it is, or narrows it.
+pub fn keep_field<S: Selector, V: Keep<S>>(
+  field: &mut Option<V>,
+  want: Want<'_, S>,
+) -> Result<(), Edited> {
+  match want {
+    Want::Nothing => *field = None,
+    Want::Everything => {}
+    Want::Part(part) => Keep::keep(field, part)?,
   }
-  Keep::keep(field, sel)
+  Ok(())
 }
 impl<S, R: Keep<S>> Keep<S> for Option<R> {
   fn keep(&mut self, sel: &S) -> Result<(), Edited> {

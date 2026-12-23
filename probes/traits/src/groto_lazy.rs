@@ -237,36 +237,38 @@ impl<RB: Chunk, const N: usize> Handle<RB, N> {
     };
     <T as Shape<Groto>>::lazy(bytes, Place::Single, &self.cx()).map(Some)
   }
-  /// The same through a selector. `None`: it is missing, or was not selected.
+  /// What is wanted of it. `None`: it is missing, or was not selected.
   pub fn partial_value<T: Shape<Groto>>(
     &self,
     tag: u32,
-    sel: &<T as Selectable>::Selector,
+    want: Want<'_, <T as Selectable>::Selector>,
   ) -> Result<Option<<T as Shape<Groto>>::LazyPartial<RB>>, DecodeError> {
-    if sel.is_none() {
+    if want.is_nothing() {
       return Ok(None);
     }
     let Some(bytes) = self.value_at(tag)? else {
       return Ok(None);
     };
-    <T as Shape<Groto>>::lazy_partial(bytes, Place::Single, sel.clone(), &self.cx()).map(Some)
+    let sel = want.through().into_owned();
+    <T as Shape<Groto>>::lazy_partial(bytes, Place::Single, sel, &self.cx()).map(Some)
   }
   /// The field under `tag`, which holds a list of `T`.
   pub fn list<T: Shape<Groto>>(&self, tag: u32) -> Result<LazyList<RB, T>, DecodeError> {
     let at = self.list_at(tag)?.ok_or("a missing list")?;
     Ok(LazyList::new(at, &self.ctx, self.budget))
   }
-  /// The same through a selector. `None`: it is missing, or was not selected.
+  /// What is wanted of each element. `None`: the field is missing, or was not selected.
   pub fn partial_list<T: Shape<Groto>>(
     &self,
     tag: u32,
-    sel: &<T as Selectable>::Selector,
+    want: Want<'_, <T as Selectable>::Selector>,
   ) -> Result<Option<LazyPartialList<RB, T>>, DecodeError> {
-    if sel.is_none() {
+    if want.is_nothing() {
       return Ok(None);
     }
     let at = self.list_at(tag)?;
-    Ok(at.map(|at| LazyPartialList::new(at, sel.clone(), &self.ctx, self.budget)))
+    let sel = want.through().into_owned();
+    Ok(at.map(|at| LazyPartialList::new(at, sel, &self.ctx, self.budget)))
   }
 }
 /// The body of a message that stands behind its length. The length was checked by whoever cut the

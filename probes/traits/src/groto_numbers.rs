@@ -99,12 +99,12 @@ where
   M: Wire<Groto>,
   E: Encode<Groto, M> + NumberItem + Clone,
 {
-  fn partial_encoded_len(&self, _: &bool, cx: &mut SizeCx<'_, Groto>) -> usize {
+  fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, Groto>) -> usize {
     <Self as Encode<Groto, ListMarker<M>>>::encoded_len(self, cx)
   }
   fn partial_encode(
     &self,
-    _: &bool,
+    _: &(),
     out: &mut Out<'_>,
     cx: &mut WriteCx<'_, Groto>,
   ) -> Result<(), EncodeError> {
@@ -219,8 +219,8 @@ impl<E: NumberItem + Clone> IntoOwnedList<Groto, E> for Numbers<'_, E> {
     self.iter().try_for_each(push)
   }
 }
-impl<E> Keep<bool> for Numbers<'_, E> {
-  fn keep(&mut self, _: &bool) -> Result<(), Edited> {
+impl<E> Keep<()> for Numbers<'_, E> {
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
     Ok(())
   }
 }

@@ -12,4 +12,5 @@ name = "traits"
 
 [dependencies]
 numbers = { package = "numbers-probe", path = "../numbers" }
+places = { package = "places-probe", path = "../places" }
 vitrina = { workspace = true, features = ["std"] }

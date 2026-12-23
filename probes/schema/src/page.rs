@@ -1,7 +1,7 @@
 //! What the generator writes for this type, the part that names no flavor:
 //! `type Page<T> { items: [T]!  maybe: T  first: T!  feed: [T]! @grost(stream: true) }`
 use crate::{NonNull, Scope};
-use traits::grost::*;
+use traits::{grost::*, message_selector};
 use vitrina::Nullness;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -20,70 +20,22 @@ pub struct PartialPage<T: OwnedShape> {
   pub feed: Option<Vec<T::Partial>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[repr(u32)]
-pub enum PageIndex {
-  Items = 1,
-  Maybe = 2,
-  First = 3,
-  Feed = 4,
-}
-impl From<PageIndex> for u32 {
-  fn from(i: PageIndex) -> u32 {
-    i as u32
-  }
-}
-
-/// One selector type for all fields, though two hold elements, `maybe` a `T` and `first` a `T!`.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct PageSelector<S> {
-  pub items: S,
-  pub maybe: S,
-  pub first: S,
-  pub feed: S,
-}
-impl<S: Selector> Selector for PageSelector<S> {
-  const ALL: Self = Self {
-    items: S::ALL,
-    maybe: S::ALL,
-    first: S::ALL,
-    feed: S::ALL,
-  };
-  const NONE: Self = Self {
-    items: S::NONE,
-    maybe: S::NONE,
-    first: S::NONE,
-    feed: S::NONE,
-  };
-  fn is_all(&self) -> bool {
-    self.parts().iter().all(|s| s.is_all())
-  }
-  fn is_none(&self) -> bool {
-    self.parts().iter().all(|s| s.is_none())
-  }
-  fn is_subset_of(&self, w: &Self) -> bool {
-    self
-      .parts()
-      .iter()
-      .zip(w.parts())
-      .all(|(s, w)| s.is_subset_of(w))
-  }
-}
+// One selector type for all fields, though two hold elements, `maybe` a `T` and `first` a `T!`.
+message_selector!(PageSelector [S] PageIndex 1 {
+  items set_items: S = Items 0,
+  maybe set_maybe: S = Maybe 1,
+  first set_first: S = First 2,
+  feed set_feed: S = Feed 3,
+});
 impl<S: Selector> PageSelector<S> {
-  fn parts(&self) -> [&S; 4] {
-    [&self.items, &self.maybe, &self.first, &self.feed]
-  }
-  /// The sub-selection of one field.
-  pub fn of(&self, field: PageIndex) -> &S {
+  /// The same as the method of the field, where a loop knows its index alone.
+  pub fn want(&self, field: PageIndex) -> Want<'_, S> {
     match field {
-      PageIndex::Items => &self.items,
-      PageIndex::Maybe => &self.maybe,
-      PageIndex::First => &self.first,
-      PageIndex::Feed => &self.feed,
+      PageIndex::Items => self.items(),
+      PageIndex::Maybe => self.maybe(),
+      PageIndex::First => self.first(),
+      PageIndex::Feed => self.feed(),
     }
-  }
-  pub fn contains(&self, field: PageIndex) -> bool {
-    !self.of(field).is_none()
   }
 }
 
@@ -144,9 +96,9 @@ impl<T: Arg<Scope>> Message for Page<T> {
 
 impl<T: OwnedShape> Keep<PageSelector<T::Selector>> for PartialPage<T> {
   fn keep(&mut self, sel: &PageSelector<T::Selector>) -> Result<(), Edited> {
-    keep_field(&mut self.items, &sel.items)?;
-    keep_field(&mut self.maybe, &sel.maybe)?;
-    keep_field(&mut self.first, &sel.first)?;
-    keep_field(&mut self.feed, &sel.feed)
+    keep_field(&mut self.items, sel.items())?;
+    keep_field(&mut self.maybe, sel.maybe())?;
+    keep_field(&mut self.first, sel.first())?;
+    keep_field(&mut self.feed, sel.feed())
   }
 }

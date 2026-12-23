@@ -6,7 +6,7 @@ use crate::grost::*;
 macro_rules! whole_leaf {
   ($ty:ty) => {
     impl $crate::grost::Selectable for $ty {
-      type Selector = bool;
+      type Selector = ();
       type Null = $crate::grost::Never;
     }
     impl $crate::grost::OwnedShape for $ty {
@@ -28,8 +28,8 @@ macro_rules! whole_leaf {
         Ok(partial)
       }
     }
-    impl $crate::grost::Keep<bool> for $ty {
-      fn keep(&mut self, _: &bool) -> Result<(), $crate::grost::Edited> {
+    impl $crate::grost::Keep<()> for $ty {
+      fn keep(&mut self, _: &()) -> Result<(), $crate::grost::Edited> {
         Ok(())
       }
     }
@@ -62,12 +62,12 @@ keys!(u32, u64, i64);
 
 whole_leaf!(String);
 impl Selectable for str {
-  type Selector = bool;
+  type Selector = ();
   type Null = Never;
 }
 impl KeyMarker for StringMarker {}
-impl Keep<bool> for &str {
-  fn keep(&mut self, _: &bool) -> Result<(), Edited> {
+impl Keep<()> for &str {
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
     Ok(())
   }
 }

@@ -105,7 +105,7 @@ macro_rules! number_shape {
       }
       fn decode_partial_ref<'a>(
         r: &mut <$f as $crate::grost::Flavor>::Reader<'a>,
-        _: &bool,
+        _: &(),
         cx: &mut $crate::grost::DecodeCx<'_, $f>,
       ) -> Result<$ty, $crate::grost::DecodeError>
       where
@@ -115,7 +115,7 @@ macro_rules! number_shape {
       }
       fn decode_partial_ref_single<'a>(
         r: &mut <$f as $crate::grost::Flavor>::Reader<'a>,
-        _: &bool,
+        _: &(),
         cx: &mut $crate::grost::DecodeCx<'_, $f>,
       ) -> Result<$ty, $crate::grost::DecodeError>
       where
@@ -125,7 +125,7 @@ macro_rules! number_shape {
       }
       fn decode_partial_ref_element<'a>(
         r: &mut <$f as $crate::grost::Flavor>::Reader<'a>,
-        _: &bool,
+        _: &(),
         cx: &mut $crate::grost::DecodeCx<'_, $f>,
       ) -> Result<$ty, $crate::grost::DecodeError>
       where
@@ -636,13 +636,13 @@ impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
 }
 
 // --- BTreeSet<T>: a member is a leaf, never null and never partial
-impl<T: Selectable<Selector = bool, Null = Never>> Selectable for BTreeSet<T> {
-  type Selector = bool;
+impl<T: Selectable<Selector = (), Null = Never>> Selectable for BTreeSet<T> {
+  type Selector = ();
   type Null = Never;
 }
 impl<T> OwnedShape for BTreeSet<T>
 where
-  T: OwnedShape<Partial = T> + Selectable<Selector = bool, Null = Never> + Ord,
+  T: OwnedShape<Partial = T> + Selectable<Selector = (), Null = Never> + Ord,
 {
   type Partial = Self;
   type PartialValue = Self;
@@ -662,14 +662,14 @@ where
     Ok(partial)
   }
 }
-impl<T> Keep<bool> for BTreeSet<T> {
-  fn keep(&mut self, _: &bool) -> Result<(), Edited> {
+impl<T> Keep<()> for BTreeSet<T> {
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
     Ok(())
   }
 }
 impl<F: Flavor, T> Encodable<F> for BTreeSet<T>
 where
-  T: Encodable<F> + Selectable<Selector = bool, Null = Never>,
+  T: Encodable<F> + Selectable<Selector = (), Null = Never>,
   <T as Encodable<F>>::Element: KeyMarker,
 {
   type Value = SetMarker<<T as Encodable<F>>::Element>;
@@ -679,7 +679,7 @@ where
 }
 impl<F: Flavor, T> Shape<F> for BTreeSet<T>
 where
-  T: Shape<F> + OwnedShape<Partial = T> + Selectable<Selector = bool, Null = Never> + Ord,
+  T: Shape<F> + OwnedShape<Partial = T> + Selectable<Selector = (), Null = Never> + Ord,
   <T as Encodable<F>>::Element: KeyMarker,
 {
   type Ref<'a>
@@ -720,7 +720,7 @@ where
   }
   fn decode_partial_ref<'a>(
     r: &mut F::Reader<'a>,
-    _: &bool,
+    _: &(),
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self::PartialRefValue<'a>, DecodeError>
   where
@@ -729,7 +729,7 @@ where
     <T::PartialListRef<'a> as ReadList<'a, F, <T as Encodable<F>>::Element, T::PartialRef<'a>>>::read(
       r,
       || T::absent_partial_ref(),
-      |r, cx| T::decode_partial_ref_element(r, &true, cx),
+      |r, cx| T::decode_partial_ref_element(r, &(), cx),
       cx,
     )
   }

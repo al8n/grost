@@ -18,7 +18,7 @@ pub trait Leaf<F: Flavor>: Wire<F> + Sized {
 pub struct BytesMarker;
 impl sealed::Sealed for BytesMarker {}
 impl Marker for BytesMarker {
-  type Selector = bool;
+  type Selector = ();
 }
 impl Wire<Groto> for BytesMarker {
   const WIRE_TYPE: Option<WireType> = Some(WireType::Len);
