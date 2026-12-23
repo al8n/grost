@@ -242,6 +242,8 @@ jobs:
         run: python3 -I grost-proto/tests/reference/messages.py
       - name: The reference for the selectors checks itself
         run: python3 -I grost-proto/tests/reference/selection.py
+      - name: The reference for the family checks itself
+        run: python3 -I grost-proto/tests/reference/family.py
       - name: Compare, with seed 1
         env:
           GROST_SEED: 1
@@ -266,6 +268,14 @@ jobs:
         env:
           GROST_SEED: ${{ github.run_number }}
         run: cargo test -p grost-proto --test selectors -- --ignored
+      - name: Compare the family, with seed 1
+        env:
+          GROST_SEED: 1
+        run: cargo test -p grost-family --test random -- --ignored
+      - name: Compare the family, with the number of this run
+        env:
+          GROST_SEED: ${{ github.run_number }}
+        run: cargo test -p grost-family --test random -- --ignored
       - name: Compare the values, with seed 1
         env:
           GROST_SEED: 1
@@ -281,7 +291,9 @@ jobs:
       fail-fast: false
       matrix:
         target:
+          - family
           - message
+          - selector
           - skip
           - value
     runs-on: ubuntu-latest
@@ -309,12 +321,15 @@ jobs:
           tool: cargo-fuzz
       # The target is named because the released cargo-fuzz takes musl for its default, and
       # AddressSanitizer does not work there. libFuzzer writes what it finds to the first directory.
-      - name: cargo fuzz run ${{ matrix.target }}, for two minutes
+      # Selectors are short, so their target needs half the time of the others.
+      - name: cargo fuzz run ${{ matrix.target }}
         env:
           TARGET: ${{ matrix.target }}
         run: |
+          seconds=120
+          if [ "$TARGET" = selector ]; then seconds=60; fi
           mkdir -p "fuzz/corpus/$TARGET"
-          cargo fuzz run --target x86_64-unknown-linux-gnu "$TARGET" "fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET" -- -max_total_time=120 -max_len=4096
+          cargo fuzz run --target x86_64-unknown-linux-gnu "$TARGET" "fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET" -- -max_total_time="$seconds" -max_len=4096
       - name: Keep the input that failed
         if: failure()
         uses: actions/upload-artifact@v7

@@ -20,6 +20,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "family"
+path = "fuzz_targets/family.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "selector"
+path = "fuzz_targets/selector.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "message"
 path = "fuzz_targets/message.rs"
 test = false
