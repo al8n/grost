@@ -19,10 +19,17 @@ use grost_proto::{
 
 use crate::{
   comment::{Comment, CommentRef, CommentSelector, PartialComment, PartialCommentRef},
+  event::{Event, EventSelector},
   page::{Page, PageRef, PageSelector, PartialPage, PartialPageRef},
+  scalars::{
+    Color, PartialScalars, PartialScalarsRef, Scalars, ScalarsRef, ScalarsSelector, Shade,
+  },
+  thread::{PartialThread, PartialThreadRef, Thread, ThreadRef, ThreadSelector},
   tree::{PartialTree, PartialTreeRef, Tree, TreeRef, TreeSelector},
   user::{PartialUser, PartialUserRef, User, UserRef, UserSelector},
 };
+
+mod properties;
 
 /// The bytes that hexadecimal digits stand for, with any spaces between.
 fn hex(digits: &str) -> Vec<u8> {
@@ -122,6 +129,8 @@ macro_rules! shapes {
 shapes! {
   fn user(User, UserRef<'_>, PartialUser, PartialUserRef<'_>, UserSelector);
   fn comment(Comment, CommentRef<'_>, PartialComment, PartialCommentRef<'_>, CommentSelector);
+  fn scalars(Scalars, ScalarsRef<'_>, PartialScalars, PartialScalarsRef<'_>, ScalarsSelector);
+  fn thread(Thread, ThreadRef<'_>, PartialThread, PartialThreadRef<'_>, ThreadSelector);
   fn numbers(
     Page<Option<u32>>, PageRef<'_, Option<u32>>,
     PartialPage<Option<u32>>, PartialPageRef<'_, Option<u32>>, PageSelector<()>
@@ -156,6 +165,19 @@ const TEXTS: &str = "0b 05 05 01 01 61 00 1a 01 71 22 01 62 27 02 00";
 const PAGE: &str = "0b 0c 01 0a 08 ac 02 12 03 41 64 61 20 01 12 0c 08 02 12 03 42 6f 62 1a 01 62 \
   20 00 1a 0a 08 ac 02 12 03 41 64 61 20 01 23 01 00";
 const TREE: &str = "08 01 13 07 01 05 08 02 13 01 00 1a 03 13 01 00";
+const SCALARS: &str = "08 07 10 09 18 ff ff ff ff ff ff ff ff ff 01 24 01 00 00 00 00 00 00 00 00 00 \
+  00 00 00 00 00 00 2d 00 00 c0 3f 31 00 00 00 00 00 00 f8 3f 38 41 40 02 48 03 52 02 de ad 5c 00 \
+  01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 66 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f \
+  10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f 81 01 e8 03 00 00 00 00 00 00 8b 01 03 02 02 01";
+const LEAST: &str = "10 00 31 00 00 00 00 00 00 00 00 40 00 52 00 5c 00 00 00 00 00 00 00 00 00 00 \
+  00 00 00 00 00 00 81 01 00 00 00 00 00 00 00 00";
+const THREAD: &str = "08 01 12 0a 08 ac 02 12 03 41 64 61 20 01 1b 0e 01 0c 08 02 12 03 42 6f 62 1a \
+  01 62 20 00 22 0f 08 02 12 01 62 1b 05 01 07 00 00 00 23 01 00 2b 10 01 03 61 64 61 0a 08 ac 02 \
+  12 03 41 64 61 20 01 32 0c 08 02 12 03 42 6f 62 1a 01 62 20 00 37 02 00";
+const BY_NICK: &str = "08 01 12 0a 08 ac 02 12 03 41 64 61 20 01 1b 01 00 23 01 00 2b 01 00 3a 0f 0a \
+  01 61 12 0a 08 ac 02 12 03 41 64 61 20 01 3a 11 0a 01 62 12 0c 08 02 12 03 42 6f 62 1a 01 62 20 \
+  00";
+const EVENT: &str = "08 ac 02 12 01 61 1a 03 01 02 03 23 05 02 02 62 63 00 2a 01 6e";
 
 fn ada() -> User {
   User {
@@ -175,6 +197,77 @@ fn bob() -> User {
   }
 }
 
+fn all_scalars() -> Scalars {
+  Scalars {
+    small: Some(7),
+    signed: -5,
+    long: Some(i64::MIN),
+    wide: Some(1),
+    half: Some(1.5),
+    real: 1.5,
+    letter: Some('A'),
+    color: Color::Blue,
+    shade: Some(Shade::Unknown(-2)),
+    blob: vec![0xde, 0xad],
+    id: core::array::from_fn(|i| i as u8),
+    digest: Some(core::array::from_fn(|i| i as u8)),
+    stamp: 1000,
+    steps: Some(vec![1, -1]),
+  }
+}
+
+/// The least that is complete: zeros, no bytes, and the rest null.
+fn least_scalars() -> Scalars {
+  Scalars {
+    small: None,
+    signed: 0,
+    long: None,
+    wide: None,
+    half: None,
+    real: 0.0,
+    letter: None,
+    color: Color::Red,
+    shade: None,
+    blob: vec![],
+    id: [0; 16],
+    digest: None,
+    stamp: 0,
+    steps: None,
+  }
+}
+
+/// Ada's thread, with Bob in it.
+fn thread_of_ada() -> Thread {
+  let marked = Comment {
+    id: 2,
+    text: "b".into(),
+    marks: vec![7],
+    replies: vec![],
+    quoted: None,
+  };
+  Thread {
+    id: 1,
+    owner: ada(),
+    users: vec![bob()],
+    comments: vec![marked],
+    by_name: [("ada".into(), ada())].into(),
+    maybe: Some(vec![Some(bob()), None]),
+    by_nick: None,
+  }
+}
+
+/// A thread with nothing in it but who takes part, by the nick.
+fn thread_by_nick() -> Thread {
+  Thread {
+    users: vec![],
+    comments: vec![],
+    by_name: Default::default(),
+    maybe: None,
+    by_nick: Some([("a".into(), ada()), ("b".into(), bob())].into()),
+    ..thread_of_ada()
+  }
+}
+
 /// Each value of the family that is whole, with its bytes in all four shapes.
 #[test]
 fn whole_messages() {
@@ -190,6 +283,10 @@ fn whole_messages() {
   }
 
   same_bytes(&ada(), ADA, user);
+  same_bytes(&all_scalars(), SCALARS, scalars);
+  same_bytes(&least_scalars(), LEAST, scalars);
+  same_bytes(&thread_of_ada(), THREAD, thread);
+  same_bytes(&thread_by_nick(), BY_NICK, thread);
 
   let ok = Comment {
     id: 1,
@@ -268,6 +365,34 @@ fn parts_of_messages() {
     "0b 05 01 03 08 ac 02 12 0c 08 02 12 03 42 6f 62 1a 01 62 20 00",
     users,
   );
+  // `id`, and `stamp`, which stands behind the reserved tag.
+  part(
+    SCALARS,
+    "80 90 01",
+    "5c 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 81 01 e8 03 00 00 00 00 00 00",
+    scalars,
+  );
+  // Of the owner the id, and of each in `maybe` the nick.
+  part(
+    THREAD,
+    "89 01 03 02 08",
+    "12 03 08 ac 02 32 03 1a 01 62 37 02 00",
+    thread,
+  );
+  // Of each value of `by_name` whether it is an admin, and of each comment its replies.
+  part(
+    THREAD,
+    "61 03 10 10",
+    "22 03 23 01 00 2b 08 01 03 61 64 61 02 20 01",
+    thread,
+  );
+  // Of each value of `by_nick` the nick, and whether it is an admin.
+  part(
+    BY_NICK,
+    "81 02 01 18",
+    "3a 07 0a 01 61 12 02 20 01 3a 0a 0a 01 62 12 05 1a 01 62 20 00",
+    thread,
+  );
 }
 
 /// What a caller asks who names a field that nobody here knows, what is left of the message, and what is
@@ -285,6 +410,25 @@ fn from_a_newer_caller() {
     assert_eq!([part, lent_part], [want.clone(), want]);
   }
   newer(ADA, ["24", "20"], "12 03 41 64 61", user);
+  newer(THREAD, ["0d 02 20", "09 01 20"], "08 01 12 00", thread);
+  newer(
+    THREAD,
+    ["91 01 03 20 20", "91 01 03 20 20"],
+    "1b 02 01 00 32 00 37 02 00",
+    thread,
+  );
+  newer(
+    THREAD,
+    ["41 01 20", "41 01 20"],
+    "2b 06 01 03 61 64 61 00",
+    thread,
+  );
+  newer(
+    BY_NICK,
+    ["81 02 01 20", "81 02 01 20"],
+    "3a 05 0a 01 61 12 00 3a 05 0a 01 62 12 00",
+    thread,
+  );
   newer(
     COMMENT,
     ["41 01 49 02 40", "41 01 41 01 40"],
@@ -311,6 +455,20 @@ fn what_comes_twice() {
     }
   }
 
+  // The owner Ada, and then a record with the name "Eve" and the nick "e" alone.
+  twice(
+    "08 01 12 0a 08 ac 02 12 03 41 64 61 20 01 12 08 12 03 45 76 65 1a 01 65 1b 01 00 23 01 00 \
+     2b 01 00",
+    [
+      ["DuplicateField@14", "DuplicateField@14"],
+      ["MissingField@16", "MissingField@16"],
+      [
+        "08 01 12 0d 08 ac 02 12 03 45 76 65 1a 01 65 20 01 1b 01 00 23 01 00 2b 01 00",
+        "DuplicateField@14",
+      ],
+    ],
+    thread,
+  );
   // A message at a type parameter: 300 "Ada", and then a record with `admin` false alone.
   twice(
     "0b 01 00 12 0a 08 ac 02 12 03 41 64 61 20 01 12 02 20 00 1a 0c 08 02 12 03 42 6f 62 1a 01 62 \
@@ -381,6 +539,27 @@ fn what_is_refused() {
   let [whole, lent, part, lent_part] = lists(&body, &sel("02"), &context);
   assert_eq!([whole, lent], ["UnexpectedElement@3"; 2]);
   assert_eq!([part, lent_part], ["0b0100"; 2]);
+  // No `admin` in the owner: the place is that of the message inside.
+  let body = hex("08 01 12 05 08 01 12 01 61 1b 01 00 23 01 00 2b 01 00");
+  let [whole, lent, part, lent_part] = thread(&body, &sel("02"), &context);
+  assert_eq!([whole, lent], ["MissingField@4"; 2]);
+  assert_eq!([part, lent_part], ["0801"; 2]);
+  // The second of `users` ends inside its `id`.
+  let body = hex(
+    "08 01 12 0a 08 ac 02 12 03 41 64 61 20 01 1b 0f 02 0a 08 ac 02 12 03 41 64 61 20 01 02 08 \
+     80 23 01 00 2b 01 00",
+  );
+  let [whole, lent, part, lent_part] = thread(&body, &sel("02"), &context);
+  assert_eq!([whole, lent], ["UnexpectedEnd@30"; 2]);
+  assert_eq!([part, lent_part], ["0801"; 2]);
+  // A null element under `stamp`, which stands behind the reserved tag. `id` alone takes it.
+  let body = hex(
+    "10 00 31 00 00 00 00 00 00 00 00 40 00 52 00 5c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 \
+     00 00 87 01 02 00",
+  );
+  let [whole, lent, part, lent_part] = scalars(&body, &sel("80 10"), &context);
+  assert_eq!([whole, lent], ["UnexpectedNullElement@32"; 2]);
+  assert_eq!([part, lent_part], ["5c00000000000000000000000000000000"; 2]);
 }
 
 /// What a borrowed shape lends stands in the input.
@@ -453,4 +632,28 @@ fn printed_and_cloned() {
   let body = hex(COMMENT);
   let lent: CommentRef<'_> = decode(&body, &context).unwrap();
   assert_eq!(bytes(&lent.clone(), &context), body);
+}
+
+/// A struct that borrows: whole, and what a projection of it writes.
+#[test]
+fn an_event() {
+  let context = Context::default();
+  let body = hex(EVENT);
+  let event = Event {
+    id: 300,
+    topic: "a",
+    data: &[1, 2, 3],
+    labels: vec!["bc", ""],
+    note: Some("n"),
+  };
+  assert_eq!(bytes(&event, &context), body);
+  let read: Event<'_, '_> = decode(&body, &context).unwrap();
+  assert_eq!(read, event);
+
+  // Its topic and its note.
+  let part = sel::<EventSelector>("24");
+  assert_eq!(
+    digits(&bytes(&Projection::new(&event, &part), &context)),
+    "1201612a016e"
+  );
 }
