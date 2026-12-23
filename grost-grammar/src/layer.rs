@@ -315,12 +315,10 @@ pub(crate) enum Level {
 /// Whether a word is one that some place of a field takes.
 pub(crate) fn is_field_word(word: &str, front: Front) -> bool {
   match word {
-    "stream" | "presence" | "default" | "nullable" | "list" | "set" | "map" | "key" | "value"
-    | "wire" | "packed" => true,
-    "tag" | "skip" | "json" | "borrow" | "keep_source" | "bytes" | "string" | "as" => {
-      front == Front::Rust
-    }
-    "inline" => front != Front::Rust,
+    "tag" | "stream" | "presence" | "default" | "nullable" | "list" | "set" | "map" | "key"
+    | "value" | "wire" | "packed" => true,
+    "skip" | "json" | "borrow" | "keep_source" | "bytes" | "string" | "as" => front == Front::Rust,
+    "inline" | "keepSource" | "args" => front != Front::Rust,
     _ => false,
   }
 }
@@ -479,7 +477,7 @@ impl<S: Clone> Reader<'_, S> {
         "tag" | "skip" | "json" | "borrow" | "keep_source" if rust && level != Level::Field => {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
         }
-        "inline" if !rust && level != Level::Field => {
+        "tag" | "inline" | "keepSource" | "args" if !rust && level != Level::Field => {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
         }
         "stream" | "presence" | "default" if level != Level::Field => {
@@ -679,7 +677,7 @@ impl<S: Clone> Reader<'_, S> {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);
           continue;
         }
-        "tag" | "skip" | "json" | "borrow" | "keep_source" | "inline"
+        "tag" | "skip" | "json" | "borrow" | "keep_source" | "inline" | "keepSource" | "args"
           if is_field_word(word, self.front) =>
         {
           self.refuse_word(RefusalKind::FieldWordInLayer(word.to_owned()), entry);

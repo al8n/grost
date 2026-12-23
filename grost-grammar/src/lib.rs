@@ -9,8 +9,8 @@
 //! is for the compiler to say.
 //!
 //! - [`parse`] reads a derive's input.
-//! - [`field()`] reads the words of one field, for a program that has its own item.
-//! - [`places()`] gives each field of a type its place.
+//! - [`type_words`], [`field()`], [`numbers`] and [`places()`] read the words of a type and of a
+//!   field, and look at the numbers, for a program that has its own items.
 //! - [`generated_names`] and [`name_clash`] say which names an item takes.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -27,8 +27,8 @@ mod rust;
 pub use entry::{Entry, Spanned, Value};
 pub use field::{FieldCx, FieldModel, Flavors, Front, KeptField, field, inline_capacity};
 pub use item::{
-  EnumModel, InterfaceModel, ItemKind, ItemModel, MessageModel, Repr, TypeOptions, UnionModel,
-  numbers,
+  EnumModel, InterfaceModel, ItemKind, ItemModel, MessageModel, Repr, TypeCx, TypeOptions,
+  UnionModel, numbers, type_words,
 };
 pub use layer::{Inside, KeyValue, Layer, LeafWord, Options, TypeShape, WireWord};
 pub use names::{Clash, Named, generated_names, name_clash};

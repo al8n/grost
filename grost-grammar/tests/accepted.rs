@@ -4,7 +4,7 @@ mod common;
 
 use common::{field, first_field, kept, model};
 use grost_grammar::{
-  FieldModel, ItemKind, ItemModel, Named, Places, Repr, generated_names, inline_capacity,
+  FieldModel, ItemKind, ItemModel, Named, Places, Repr, Value, generated_names, inline_capacity,
   name_clash,
 };
 use quote::ToTokens;
@@ -661,6 +661,15 @@ fn what_stands_in_json_is_kept_as_it_was_written() {
   let src = "#[grost(flavors(groto, json))] struct S { \
              #[grost(tag = 1, json(reserved(x), implementors(y)))] a: u32 }";
   assert_eq!(first_field(src), "1 _ json[reserved,implementors]");
+  let ItemModel::Message(message) = model(src) else {
+    panic!("not a message");
+  };
+  let FieldModel::Kept(kept) = &message.fields()[0].1 else {
+    panic!("skipped");
+  };
+  for entry in kept.json() {
+    assert!(matches!(entry.value(), Value::Group(_)), "{entry:?}");
+  }
 }
 
 #[test]

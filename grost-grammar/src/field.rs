@@ -2,6 +2,7 @@
 
 use crate::{
   entry::{Entry, Spanned, Value},
+  item::{ItemKind, TypeCx, TypeOptions, type_words_into},
   layer::{At, Inside, Layer, LeafWord, Level, PASSING, Reader, TypeShape, is_field_word, written},
   refusal::{Refusal, RefusalKind, Takes},
 };
@@ -75,6 +76,7 @@ pub struct FieldCx<S> {
   shape: TypeShape,
   /// The name of the type, where it has a lifetime parameter.
   borrowing: Option<String>,
+  arguments: bool,
 }
 
 impl<S> FieldCx<S> {
@@ -94,7 +96,14 @@ impl<S> FieldCx<S> {
       flavors,
       shape,
       borrowing: None,
+      arguments: false,
     }
+  }
+
+  /// The same field, with arguments.
+  pub const fn with_arguments(mut self) -> Self {
+    self.arguments = true;
+    self
   }
 
   /// The same field, in a type called `name` that has a lifetime parameter.
@@ -147,13 +156,15 @@ pub struct KeptField<S> {
   borrow: Option<S>,
   default: Option<Spanned<syn::Path, S>>,
   keep_source: Option<S>,
+  args: Option<TypeOptions<S>>,
   layer: Layer<S>,
   inline: Option<Spanned<u32, S>>,
   json: Vec<Entry<S>>,
 }
 
 impl<S> KeptField<S> {
-  /// The tag. `None` in a schema, or where no tagged flavor is on.
+  /// The tag. `None` where none is written: in a schema, whose tags can come from somewhere else, or
+  /// where no tagged flavor is on.
   pub const fn tag(&self) -> Option<&Spanned<u32, S>> {
     self.tag.as_ref()
   }
@@ -181,6 +192,11 @@ impl<S> KeptField<S> {
   /// Where `keep_source` stands.
   pub const fn keep_source(&self) -> Option<&S> {
     self.keep_source.as_ref()
+  }
+
+  /// The words for the struct of the field's arguments. A schema alone gives them.
+  pub const fn args(&self) -> Option<&TypeOptions<S>> {
+    self.args.as_ref()
   }
 
   /// The layers of the field's type. With `presence`, the layer inside it.
@@ -227,6 +243,7 @@ struct Own<'e, S> {
   borrow: Option<&'e Entry<S>>,
   default: Option<&'e Entry<S>>,
   keep_source: Option<&'e Entry<S>>,
+  args: Option<&'e Entry<S>>,
   inline: Option<&'e Entry<S>>,
 }
 
@@ -252,18 +269,21 @@ pub(crate) fn read<S: Clone>(
     borrow: None,
     default: None,
     keep_source: None,
+    args: None,
     inline: None,
   };
   let mut rest = Vec::new();
   for entry in entries {
     let word = entry.word().value().as_str();
     let slot = match word {
-      "tag" if rust => &mut own.tag,
+      "tag" => &mut own.tag,
       "skip" if rust => &mut own.skip,
       "json" if rust => &mut own.json,
       "borrow" if rust => &mut own.borrow,
       "default" => &mut own.default,
       "keep_source" if rust => &mut own.keep_source,
+      "keepSource" if !rust => &mut own.keep_source,
+      "args" if !rust => &mut own.args,
       "stream" => &mut own.stream,
       "presence" => &mut own.presence,
       "inline" if !rust => &mut own.inline,
@@ -392,6 +412,26 @@ pub(crate) fn read<S: Clone>(
     Some(entry.word().span().clone())
   });
 
+  let args = own.args.and_then(|entry| {
+    if !cx.arguments {
+      reader.refuse_word(RefusalKind::NoArguments(cx.name.clone()), entry);
+      return None;
+    }
+    let Value::Group(words) = entry.value() else {
+      reader.wrong_value(entry, Takes::Group);
+      return None;
+    };
+    // The arguments are the fields of a message of their own.
+    let type_cx = TypeCx::new(
+      cx.front,
+      ItemKind::Message,
+      Spanned::new(cx.name.clone(), cx.span.clone()),
+      cx.flavors,
+      false,
+    );
+    Some(type_words_into(words, &type_cx, reader.refusals))
+  });
+
   let json = own.json.map_or_else(Vec::new, |entry| {
     let Value::Group(words) = entry.value() else {
       reader.wrong_value(entry, Takes::Group);
@@ -448,6 +488,7 @@ pub(crate) fn read<S: Clone>(
     borrow,
     default,
     keep_source,
+    args,
     layer,
     inline,
     json,

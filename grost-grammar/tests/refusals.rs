@@ -5,14 +5,14 @@ mod common;
 
 use common::check;
 use grost_grammar::{
-  Carrier, Entry, FieldCx, Flavors, Front, ItemKind, Named, Refusal, Repr, Spanned, TypeShape,
-  Value, field, name_clash, numbers, places,
+  Carrier, Entry, FieldCx, Flavors, Front, ItemKind, Named, Refusal, Repr, Spanned, TypeCx,
+  TypeShape, Value, field, name_clash, numbers, places, type_words,
 };
 
 const RUST_WORDS: &str = "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `default`, \
    `borrow`, `keep_source`, `nullable`, `list`, `set`, `map`, `bytes`, `string`, `wire`, `packed` and `as`";
-const SCHEMA_WORDS: &str = "A field takes: `stream`, `presence`, `inline`, `nullable`, `list`, \
-   `set`, `map`, `wire` and `packed`";
+const SCHEMA_WORDS: &str = "A field takes: `tag`, `stream`, `presence`, `inline`, `keepSource`, \
+   `args`, `nullable`, `list`, `set`, `map`, `wire` and `packed`";
 
 /// A struct with one field of type `ty`, under `#[grost(words)]`.
 fn one(words: &str, ty: &str) -> String {
@@ -763,7 +763,15 @@ fn row_46_inline_in_a_schema() {
 
 #[test]
 fn row_47_a_rust_word_in_a_directive() {
-  for name in ["skip", "as", "bytes", "string", "tag", "json"] {
+  for name in [
+    "skip",
+    "as",
+    "bytes",
+    "string",
+    "json",
+    "borrow",
+    "keep_source",
+  ] {
     let entries = [word(name, 7, Value::Bare)];
     assert_eq!(
       schema(Front::SchemaOutput, &entries),
@@ -878,7 +886,7 @@ fn row_58_some_with_a_number_and_some_without() {
 }
 
 #[test]
-fn places_refuses_what_a_compiler_adds() {
+fn row_69_a_number_that_a_compiler_adds_out_of_range() {
   let (zero, high, one) = (
     Spanned::new(0, 1_usize),
     Spanned::new(536_870_912, 2_usize),
@@ -909,6 +917,106 @@ fn places_refuses_what_a_compiler_adds() {
       .map(|(at, text)| (at, text.to_owned()))
       .collect();
     assert_eq!(found, expected);
+  }
+}
+
+/// The refusals of a schema's words on a type, as positions and texts.
+fn schema_type(kind: ItemKind, entries: &[Entry<usize>]) -> Vec<(usize, String)> {
+  let name = Spanned::new("T".to_owned(), 0);
+  let cx = TypeCx::new(Front::SchemaOutput, kind, name, Flavors::default(), false);
+  match type_words(entries, &cx) {
+    Ok(_) => Vec::new(),
+    Err(refusals) => refusals
+      .iter()
+      .map(|refusal| (*refusal.span(), refusal.to_string()))
+      .collect(),
+  }
+}
+
+#[test]
+fn row_01_the_words_of_a_type() {
+  check(
+    "#[grost(«bogus»)] struct S {}",
+    &[
+      "unknown word `bogus`. A type takes: `flavors`, `lazy`, `unknown_inline`, `crate`, `id`, \
+       `repr`, `reserved`, `keep_source`, `interface` and `implementors`",
+    ],
+  );
+  let entries = [word("lazy", 7, Value::Bare)];
+  assert_eq!(
+    schema_type(ItemKind::Message, &entries),
+    [(
+      7,
+      "unknown word `lazy`. A type takes: `reserved`, `unknownInline`, `keepSource`, `repr` and \
+       `nonExhaustive`"
+        .to_owned()
+    )]
+  );
+}
+
+#[test]
+fn row_67_args_on_what_has_none() {
+  let entries = [word("args", 7, Value::Group(Vec::new()))];
+  for front in [Front::SchemaOutput, Front::SchemaInput] {
+    assert_eq!(
+      schema(front, &entries),
+      [(7, "`a` has no arguments".to_owned())]
+    );
+  }
+}
+
+#[test]
+fn row_68_non_exhaustive_on_a_message() {
+  let entries = [word("nonExhaustive", 7, Value::Bare)];
+  for kind in [ItemKind::Message, ItemKind::Interface] {
+    assert_eq!(
+      schema_type(kind, &entries),
+      [(7, "`nonExhaustive` opens an enum or a union".to_owned())]
+    );
+  }
+  for kind in [ItemKind::Enum, ItemKind::Union] {
+    assert!(schema_type(kind, &entries).is_empty());
+  }
+}
+
+#[test]
+fn row_59_in_a_schema() {
+  let entries = [word("keepSource", 7, Value::Bare)];
+  assert_eq!(
+    schema_type(ItemKind::Union, &entries),
+    [(
+      7,
+      "`keepSource` is a word of a message, or of a field".to_owned()
+    )]
+  );
+}
+
+#[test]
+fn row_69_the_tags_of_arguments() {
+  let (first, second, third) = (
+    Spanned::new(1, 1_usize),
+    Spanned::new(1, 2_usize),
+    Spanned::new(3, 3_usize),
+  );
+  let reserved = [Spanned::new(3, 4_usize)];
+  for (numbers, reserved, expected) in [
+    (
+      vec![("first", &first), ("after", &second)],
+      &[][..],
+      (2, "tag 1 belongs to the field `first`"),
+    ),
+    (
+      vec![("last", &third)],
+      &reserved[..],
+      (3, "3 is reserved: a field had it once"),
+    ),
+  ] {
+    let refusals = places(Carrier::Fields, numbers, reserved).expect_err("refused");
+    let found: Vec<(usize, String)> = refusals
+      .iter()
+      .map(|refusal| (*refusal.span(), refusal.to_string()))
+      .collect();
+    assert_eq!(found, [(expected.0, expected.1.to_owned())]);
   }
 }
 

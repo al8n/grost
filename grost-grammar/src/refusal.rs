@@ -47,8 +47,10 @@ pub enum Place {
   RustLayer,
   /// Inside a layer of a schema field's type.
   SchemaLayer,
-  /// A type.
+  /// A type in Rust.
   Type,
+  /// A type in a schema.
+  SchemaType,
   /// A value of an enum.
   Value,
   /// A member of a union.
@@ -63,8 +65,8 @@ impl Place {
          `keep_source`, `nullable`, `list`, `set`, `map`, `bytes`, `string`, `wire`, `packed` and `as`"
       }
       Self::SchemaField => {
-        "A field takes: `stream`, `presence`, `inline`, `nullable`, `list`, `set`, `map`, `wire` \
-         and `packed`"
+        "A field takes: `tag`, `stream`, `presence`, `inline`, `keepSource`, `args`, `nullable`, \
+         `list`, `set`, `map`, `wire` and `packed`"
       }
       Self::RustLayer => {
         "A layer takes: `nullable`, `list`, `set`, `map`, `bytes`, `string`, `wire`, `packed` \
@@ -76,6 +78,9 @@ impl Place {
          `reserved`, \
          `keep_source`, `interface` \
          and `implementors`"
+      }
+      Self::SchemaType => {
+        "A type takes: `reserved`, `unknownInline`, `keepSource`, `repr` and `nonExhaustive`"
       }
       Self::Value => "A value takes: `number` and `unknown`",
       Self::Member => "A member takes: `number` and `unknown`",
@@ -141,6 +146,8 @@ pub enum TypeWordFault {
   ReprOffEnum,
   /// `reserved` on an enum.
   ReservedOnEnum,
+  /// `nonExhaustive` on a message or an interface.
+  NonExhaustiveOffEnum,
 }
 
 /// Why words were refused.
@@ -281,6 +288,8 @@ pub enum RefusalKind {
   DefaultBesidePresence,
   /// `default` on a field whose type is a type parameter. Its name.
   DefaultOfParameter(String),
+  /// `args` on what has no arguments. The field's name.
+  NoArguments(String),
   /// `default` in a directive.
   SchemaDefault,
   /// A number that the type reserves, on a field or a member.
@@ -543,6 +552,7 @@ impl fmt::Display for RefusalKind {
         f,
         "`{name}` is a type parameter. Only a field whose type is known here has a default"
       ),
+      Self::NoArguments(field) => write!(f, "`{field}` has no arguments"),
       Self::SchemaDefault => {
         f.write_str("a schema writes a default behind the type: `first: i32! = 10`")
       }
@@ -600,6 +610,7 @@ impl fmt::Display for RefusalKind {
         TypeWordFault::ReservedOnEnum => {
           "an enum's numbers have no places, so nothing has to be reserved"
         }
+        TypeWordFault::NonExhaustiveOffEnum => "`nonExhaustive` opens an enum or a union",
         TypeWordFault::ImplementorsWithoutInterface => {
           "`implementors(..)` names the types of an interface: write `interface` beside it"
         }

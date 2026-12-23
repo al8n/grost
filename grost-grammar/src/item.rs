@@ -153,9 +153,15 @@ pub struct TypeOptions<S> {
   repr: Option<Spanned<Repr, S>>,
   reserved: Vec<Spanned<u32, S>>,
   keep_source: Option<S>,
+  non_exhaustive: Option<S>,
 }
 
 impl<S> TypeOptions<S> {
+  /// Where a schema opens an enum or a union. Rust has its own word for that.
+  pub const fn non_exhaustive(&self) -> Option<&S> {
+    self.non_exhaustive.as_ref()
+  }
+
   /// Where `keep_source` stands on the type. It then means each field.
   pub const fn keep_source(&self) -> Option<&S> {
     self.keep_source.as_ref()
@@ -430,85 +436,193 @@ pub(crate) fn plain(ident: &Ident) -> String {
   }
 }
 
-struct Refusals<'r>(&'r mut Vec<Refusal<Span>>);
+struct Refusals<'r, S>(&'r mut Vec<Refusal<S>>);
 
-impl Refusals<'_> {
-  fn add(&mut self, kind: RefusalKind, span: Span) {
-    self.0.push(Refusal::new(kind, span));
+impl<S: Clone> Refusals<'_, S> {
+  fn add(&mut self, kind: RefusalKind, span: &S) {
+    self.0.push(Refusal::new(kind, span.clone()));
   }
 
-  fn word(&mut self, kind: RefusalKind, entry: &Entry<Span>) {
-    self.add(kind, *entry.word().span());
+  fn word(&mut self, kind: RefusalKind, entry: &Entry<S>) {
+    self.add(kind, entry.word().span());
   }
 
-  fn wrong_value(&mut self, entry: &Entry<Span>, takes: Takes) {
+  fn wrong_value(&mut self, entry: &Entry<S>, takes: Takes) {
     let word = entry.word().value().clone();
     self.word(RefusalKind::WrongValue(word, takes), entry);
   }
 
   /// A word that takes nothing.
-  fn bare(&mut self, entry: &Entry<Span>) {
+  fn bare(&mut self, entry: &Entry<S>) {
     if !matches!(entry.value(), Value::Bare) {
       self.wrong_value(entry, Takes::Nothing);
     }
   }
 
+  /// A word about the binary form, which a type without a binary flavor does not take.
+  fn binary(&mut self, flavors: Flavors, entry: &Entry<S>) -> bool {
+    if flavors.groto() {
+      return true;
+    }
+    let word = entry.word().value().clone();
+    self.word(RefusalKind::NoBinaryFlavor(word), entry);
+    false
+  }
+
   /// A number from `min` to `u32::MAX`, or the refusal that `out` gives of it.
   fn number(
     &mut self,
-    entry: &Entry<Span>,
+    entry: &Entry<S>,
     example: u32,
     min: u32,
     out: impl Fn(i128) -> RefusalKind,
-  ) -> Option<Spanned<u32, Span>> {
+  ) -> Option<Spanned<u32, S>> {
     let Value::Integer(number) = entry.value() else {
       self.wrong_value(entry, Takes::Number(example));
       return None;
     };
     match u32::try_from(*number.value()) {
-      Ok(value) if value >= min => Some(Spanned::new(value, *number.span())),
+      Ok(value) if value >= min => Some(Spanned::new(value, number.span().clone())),
       _ => {
-        self.add(out(*number.value()), *number.span());
+        self.add(out(*number.value()), number.span());
         None
       }
     }
   }
 }
 
-/// The words of a type, before the form of the type is known.
-#[derive(Default)]
-struct TypeWords<'e> {
-  flavors: Option<&'e Entry<Span>>,
-  lazy: Option<&'e Entry<Span>>,
-  unknown_inline: Option<&'e Entry<Span>>,
-  crate_path: Option<&'e Entry<Span>>,
-  id: Option<&'e Entry<Span>>,
-  repr: Option<&'e Entry<Span>>,
-  reserved: Option<&'e Entry<Span>>,
-  keep_source: Option<&'e Entry<Span>>,
-  interface: Option<&'e Entry<Span>>,
-  implementors: Option<&'e Entry<Span>>,
+/// What the words of a type are read in.
+#[derive(Debug, Clone)]
+pub struct TypeCx<S> {
+  front: Front,
+  kind: ItemKind,
+  name: Spanned<String, S>,
+  flavors: Flavors,
+  borrows: bool,
 }
 
-impl<'e> TypeWords<'e> {
-  fn sort(words: &'e [Entry<Span>], out: &mut Refusals<'_>) -> Self {
-    let mut sorted = Self::default();
+impl<S> TypeCx<S> {
+  /// The type called `name`, of the form `kind`, and whether it has a lifetime parameter. A schema
+  /// gives its `flavors` here. In Rust the word `flavors` takes their place.
+  pub const fn new(
+    front: Front,
+    kind: ItemKind,
+    name: Spanned<String, S>,
+    flavors: Flavors,
+    borrows: bool,
+  ) -> Self {
+    Self {
+      front,
+      kind,
+      name,
+      flavors,
+      borrows,
+    }
+  }
+
+  /// The program that wrote the words.
+  pub const fn front(&self) -> Front {
+    self.front
+  }
+
+  /// What the type is.
+  pub const fn kind(&self) -> ItemKind {
+    self.kind
+  }
+
+  /// The type's name, and where it stands.
+  pub const fn name(&self) -> &Spanned<String, S> {
+    &self.name
+  }
+
+  /// The flavors of the type.
+  pub const fn flavors(&self) -> Flavors {
+    self.flavors
+  }
+
+  /// Whether the type has a lifetime parameter.
+  pub const fn borrows(&self) -> bool {
+    self.borrows
+  }
+}
+
+/// Reads the words of a type.
+///
+/// # Errors
+///
+/// Every fault that the words have, each at its own position.
+pub fn type_words<S: Clone>(
+  entries: &[Entry<S>],
+  cx: &TypeCx<S>,
+) -> Result<TypeOptions<S>, Vec<Refusal<S>>> {
+  let mut refusals = Vec::new();
+  let read = read_type(entries, cx, &mut refusals);
+  if refusals.is_empty() {
+    Ok(read.options)
+  } else {
+    Err(refusals)
+  }
+}
+
+/// [`type_words`], adding its faults to `refusals`.
+pub(crate) fn type_words_into<S: Clone>(
+  entries: &[Entry<S>],
+  cx: &TypeCx<S>,
+  refusals: &mut Vec<Refusal<S>>,
+) -> TypeOptions<S> {
+  read_type(entries, cx, refusals).options
+}
+
+/// The words of a type, as they stand.
+struct TypeWords<'e, S> {
+  flavors: Option<&'e Entry<S>>,
+  lazy: Option<&'e Entry<S>>,
+  unknown_inline: Option<&'e Entry<S>>,
+  crate_path: Option<&'e Entry<S>>,
+  id: Option<&'e Entry<S>>,
+  repr: Option<&'e Entry<S>>,
+  reserved: Option<&'e Entry<S>>,
+  keep_source: Option<&'e Entry<S>>,
+  non_exhaustive: Option<&'e Entry<S>>,
+  interface: Option<&'e Entry<S>>,
+  implementors: Option<&'e Entry<S>>,
+}
+
+impl<'e, S: Clone> TypeWords<'e, S> {
+  fn sort(words: &'e [Entry<S>], front: Front, out: &mut Refusals<'_, S>) -> Self {
+    let mut sorted = Self {
+      flavors: None,
+      lazy: None,
+      unknown_inline: None,
+      crate_path: None,
+      id: None,
+      repr: None,
+      reserved: None,
+      keep_source: None,
+      non_exhaustive: None,
+      interface: None,
+      implementors: None,
+    };
+    let rust = front == Front::Rust;
     for entry in words {
       let word = entry.word().value().as_str();
       let slot = match word {
-        "flavors" => &mut sorted.flavors,
-        "lazy" => &mut sorted.lazy,
-        "unknown_inline" => &mut sorted.unknown_inline,
-        "crate" => &mut sorted.crate_path,
-        "id" => &mut sorted.id,
+        "flavors" if rust => &mut sorted.flavors,
+        "lazy" if rust => &mut sorted.lazy,
+        "unknown_inline" if rust => &mut sorted.unknown_inline,
+        "unknownInline" if !rust => &mut sorted.unknown_inline,
+        "crate" if rust => &mut sorted.crate_path,
+        "id" if rust => &mut sorted.id,
         "repr" => &mut sorted.repr,
         "reserved" => &mut sorted.reserved,
-        "keep_source" => &mut sorted.keep_source,
-        "interface" => &mut sorted.interface,
-        "implementors" => &mut sorted.implementors,
+        "keep_source" if rust => &mut sorted.keep_source,
+        "keepSource" if !rust => &mut sorted.keep_source,
+        "nonExhaustive" if !rust => &mut sorted.non_exhaustive,
+        "interface" if rust => &mut sorted.interface,
+        "implementors" if rust => &mut sorted.implementors,
         _ => {
-          let kind = RefusalKind::UnknownWord(word.to_owned(), Place::Type);
-          out.word(kind, entry);
+          let place = if rust { Place::Type } else { Place::SchemaType };
+          out.word(RefusalKind::UnknownWord(word.to_owned(), place), entry);
           continue;
         }
       };
@@ -520,12 +634,70 @@ impl<'e> TypeWords<'e> {
     }
     sorted
   }
+
+  /// Refuses the words that a type of this form does not take, and drops them.
+  fn placed(&mut self, kind: ItemKind, out: &mut Refusals<'_, S>) {
+    use TypeWordFault as Fault;
+
+    let mut refuse = |slot: &mut Option<&Entry<S>>, fault: Fault| {
+      if let Some(entry) = slot.take() {
+        out.word(RefusalKind::MisplacedTypeWord(fault), entry);
+      }
+    };
+    if kind != ItemKind::Enum {
+      refuse(&mut self.repr, Fault::ReprOffEnum);
+    }
+    match kind {
+      ItemKind::Message => {
+        refuse(&mut self.implementors, Fault::ImplementorsWithoutInterface);
+        refuse(&mut self.non_exhaustive, Fault::NonExhaustiveOffEnum);
+      }
+      ItemKind::Interface => {
+        refuse(&mut self.id, Fault::IdOnInterface);
+        refuse(&mut self.non_exhaustive, Fault::NonExhaustiveOffEnum);
+      }
+      ItemKind::Enum => {
+        refuse(&mut self.id, Fault::IdOnEnum);
+        refuse(&mut self.lazy, Fault::LazyOnEnum);
+        refuse(&mut self.reserved, Fault::ReservedOnEnum);
+        refuse(&mut self.interface, Fault::InterfaceOnEnum);
+        refuse(&mut self.implementors, Fault::ImplementorsWithoutInterface);
+      }
+      ItemKind::Union => {
+        refuse(&mut self.id, Fault::IdOnUnion);
+        refuse(&mut self.interface, Fault::InterfaceOnEnum);
+        refuse(&mut self.implementors, Fault::ImplementorsWithoutInterface);
+      }
+    }
+    if matches!(kind, ItemKind::Enum | ItemKind::Union)
+      && let Some(entry) = self.keep_source.take()
+    {
+      let word = entry.word().value().clone();
+      out.word(RefusalKind::KeepSourceMisplaced(word), entry);
+    }
+  }
+
+  /// Refuses the words that ask for a form that a type with borrowed fields does not have, and
+  /// drops them.
+  fn owned_forms_alone(&mut self, name: &str, out: &mut Refusals<'_, S>) {
+    for slot in [
+      &mut self.lazy,
+      &mut self.unknown_inline,
+      &mut self.interface,
+      &mut self.keep_source,
+    ] {
+      if let Some(entry) = slot.take() {
+        let kind = RefusalKind::BorrowedForm {
+          word: entry.word().value().clone(),
+          name: name.to_owned(),
+        };
+        out.word(kind, entry);
+      }
+    }
+  }
 }
 
-fn flavors(entry: Option<&Entry<Span>>, out: &mut Refusals<'_>) -> Flavors {
-  let Some(entry) = entry else {
-    return Flavors::default();
-  };
+fn flavors<S: Clone>(entry: &Entry<S>, out: &mut Refusals<'_, S>) -> Flavors {
   let Value::Group(words) = entry.value() else {
     out.wrong_value(entry, Takes::Group);
     return Flavors::default();
@@ -558,42 +730,96 @@ fn flavors(entry: Option<&Entry<Span>>, out: &mut Refusals<'_>) -> Flavors {
   }
 }
 
-/// Refuses the words that ask for a form that a type with borrowed fields does not have, and drops
-/// them.
-fn owned_forms_alone(words: &mut TypeWords<'_>, name: &str, out: &mut Refusals<'_>) {
-  for slot in [
-    &mut words.lazy,
-    &mut words.unknown_inline,
-    &mut words.interface,
-    &mut words.keep_source,
-  ] {
-    if let Some(entry) = slot.take() {
-      let word = entry.word().value().clone();
-      let kind = RefusalKind::BorrowedForm {
-        word,
-        name: name.to_owned(),
-      };
-      out.word(kind, entry);
+/// The type that `repr` names: a word in Rust, a string in a schema.
+fn read_repr<S: Clone>(
+  entry: &Entry<S>,
+  front: Front,
+  out: &mut Refusals<'_, S>,
+) -> Option<Spanned<Repr, S>> {
+  let rust = front == Front::Rust;
+  let (written, span) = match entry.value() {
+    Value::Word(word) => (rust.then_some(word.value()), word.span()),
+    Value::Text(text) => ((!rust).then_some(text.value()), text.span()),
+    _ => {
+      out.wrong_value(entry, Takes::Word("i32"));
+      return None;
+    }
+  };
+  match written.and_then(|written| Repr::from_written(written)) {
+    Some(repr) => Some(Spanned::new(repr, span.clone())),
+    None => {
+      out.add(RefusalKind::UnknownRepr, span);
+      None
     }
   }
 }
 
-fn options(words: &TypeWords<'_>, flavors: Flavors, out: &mut Refusals<'_>) -> TypeOptions<Span> {
+/// The numbers that `reserved` names, without those that are refused.
+fn read_reserved<S: Clone>(
+  entry: &Entry<S>,
+  carrier: Carrier,
+  out: &mut Refusals<'_, S>,
+) -> Vec<Spanned<u32, S>> {
+  let numbers = match entry.value() {
+    Value::Integers(numbers) if !numbers.is_empty() => numbers,
+    _ => {
+      out.wrong_value(entry, Takes::Numbers);
+      return Vec::new();
+    }
+  };
+  let mut reserved: Vec<Spanned<u32, S>> = Vec::with_capacity(numbers.len());
+  let mut seen = BTreeSet::new();
+  for number in numbers {
+    if let Some(kind) = carrier.out_of_range(*number.value()) {
+      out.add(kind, number.span());
+    } else if let Ok(value) = u32::try_from(*number.value()) {
+      if seen.insert(value) {
+        reserved.push(Spanned::new(value, number.span().clone()));
+      } else {
+        out.add(RefusalKind::ReservedTwice(value), number.span());
+      }
+    }
+  }
+  reserved
+}
+
+/// The words of a type, read.
+struct TypeRead<'e, S> {
+  options: TypeOptions<S>,
+  /// The type of an enum's numbers, or `None` where `repr` was refused.
+  repr: Option<Repr>,
+  /// Where `reserved` stands, on a type that takes it.
+  reserved: Option<&'e Entry<S>>,
+  implementors: Option<&'e Entry<S>>,
+}
+
+fn read_type<'e, S: Clone>(
+  entries: &'e [Entry<S>],
+  cx: &TypeCx<S>,
+  refusals: &mut Vec<Refusal<S>>,
+) -> TypeRead<'e, S> {
+  let mut out = Refusals(refusals);
+  let mut words = TypeWords::sort(entries, cx.front, &mut out);
+  words.placed(cx.kind, &mut out);
+  if cx.borrows {
+    words.owned_forms_alone(cx.name.value(), &mut out);
+  }
+  let flavors = words
+    .flavors
+    .map_or(cx.flavors, |entry| flavors(entry, &mut out));
   let lazy = words.lazy.map(|entry| {
     out.bare(entry);
-    *entry.word().span()
+    entry.word().span().clone()
   });
   let unknown_inline = words.unknown_inline.and_then(|entry| {
-    if !flavors.groto() {
-      let word = entry.word().value().clone();
-      out.word(RefusalKind::NoBinaryFlavor(word), entry);
+    if !out.binary(flavors, entry) {
       return None;
     }
     let size = out.number(entry, 64, 0, RefusalKind::HandleSize)?;
     if inline_capacity(i128::from(*size.value())).is_none() {
       out.add(
         RefusalKind::HandleSize(i128::from(*size.value())),
-        *size.span(),
+        size.span(),
       );
       return None;
     }
@@ -610,70 +836,51 @@ fn options(words: &TypeWords<'_>, flavors: Flavors, out: &mut Refusals<'_>) -> T
     .id
     .and_then(|entry| out.number(entry, 1, 1, |_| RefusalKind::IdRange));
   let keep_source = words.keep_source.and_then(|entry| {
-    if !flavors.groto() {
-      let word = entry.word().value().clone();
-      out.word(RefusalKind::NoBinaryFlavor(word), entry);
+    if !out.binary(flavors, entry) {
       return None;
     }
     out.bare(entry);
-    Some(*entry.word().span())
+    Some(entry.word().span().clone())
   });
-  TypeOptions {
-    keep_source,
-    flavors,
-    lazy,
-    unknown_inline,
-    crate_path,
-    id,
-    repr: None,
-    reserved: Vec::new(),
+  let non_exhaustive = words.non_exhaustive.map(|entry| {
+    out.bare(entry);
+    entry.word().span().clone()
+  });
+  if let Some(entry) = words.interface {
+    out.bare(entry);
   }
-}
-
-/// The type that `repr` names. An enum alone has one.
-fn read_repr(entry: &Entry<Span>, out: &mut Refusals<'_>) -> Option<Spanned<Repr, Span>> {
-  let span = match entry.value() {
-    Value::Word(word) => match Repr::from_written(word.value()) {
-      Some(repr) => return Some(Spanned::new(repr, *word.span())),
-      None => *word.span(),
+  let (repr, repr_type) = match words.repr {
+    Some(entry) => {
+      let read = read_repr(entry, cx.front, &mut out);
+      let named = read.as_ref().map(|repr| *repr.value());
+      (read, named)
+    }
+    None => (None, Some(Repr::default())),
+  };
+  let carrier = if cx.kind == ItemKind::Union {
+    Carrier::Members
+  } else {
+    Carrier::Fields
+  };
+  let reserved = words
+    .reserved
+    .map_or_else(Vec::new, |entry| read_reserved(entry, carrier, &mut out));
+  TypeRead {
+    options: TypeOptions {
+      flavors,
+      lazy,
+      unknown_inline,
+      crate_path,
+      id,
+      repr,
+      reserved,
+      keep_source,
+      non_exhaustive,
     },
-    Value::Text(text) => *text.span(),
-    _ => {
-      out.wrong_value(entry, Takes::Word("i32"));
-      return None;
-    }
-  };
-  out.add(RefusalKind::UnknownRepr, span);
-  None
-}
-
-/// The numbers that `reserved` names, without those that are refused.
-fn read_reserved(
-  entry: &Entry<Span>,
-  carrier: Carrier,
-  out: &mut Refusals<'_>,
-) -> Vec<Spanned<u32, Span>> {
-  let numbers = match entry.value() {
-    Value::Integers(numbers) if !numbers.is_empty() => numbers,
-    _ => {
-      out.wrong_value(entry, Takes::Numbers);
-      return Vec::new();
-    }
-  };
-  let mut reserved: Vec<Spanned<u32, Span>> = Vec::with_capacity(numbers.len());
-  let mut seen = BTreeSet::new();
-  for number in numbers {
-    if let Some(kind) = carrier.out_of_range(*number.value()) {
-      out.add(kind, *number.span());
-    } else if let Ok(value) = u32::try_from(*number.value()) {
-      if seen.insert(value) {
-        reserved.push(Spanned::new(value, *number.span()));
-      } else {
-        out.add(RefusalKind::ReservedTwice(value), *number.span());
-      }
-    }
+    repr: repr_type,
+    reserved: words.reserved,
+    implementors: words.implementors,
   }
-  reserved
 }
 
 /// A field, or a member, as far as places go. A skipped field is none.
@@ -693,7 +900,7 @@ fn place(
   reserved: &[Spanned<u32, Span>],
   word: Option<&Entry<Span>>,
   flavors: Flavors,
-  out: &mut Refusals<'_>,
+  out: &mut Refusals<'_, Span>,
 ) -> Option<Places> {
   let first = carried.iter().find(|one| one.worded);
   // With the binary flavor each missing number has been refused already.
@@ -705,7 +912,7 @@ fn place(
           without: one.name.clone(),
           with: first.name.clone(),
         };
-        out.add(kind, one.span);
+        out.add(kind, &one.span);
       }
     } else if !carried.is_empty()
       && let Some(word) = word
@@ -725,46 +932,10 @@ fn place(
   }
 }
 
-/// Refuses a word of a type that its form does not take.
-fn placed(words: &TypeWords<'_>, kind: ItemKind, out: &mut Refusals<'_>) {
-  use TypeWordFault as Fault;
-
-  if matches!(kind, ItemKind::Enum | ItemKind::Union)
-    && let Some(entry) = words.keep_source
-  {
-    let word = entry.word().value().clone();
-    out.word(RefusalKind::KeepSourceMisplaced(word), entry);
-  }
-  let mut refuse = |entry: Option<&Entry<Span>>, fault: Fault| {
-    if let Some(entry) = entry {
-      out.word(RefusalKind::MisplacedTypeWord(fault), entry);
-    }
-  };
-  if kind != ItemKind::Enum {
-    refuse(words.repr, Fault::ReprOffEnum);
-  }
-  match kind {
-    ItemKind::Message => refuse(words.implementors, Fault::ImplementorsWithoutInterface),
-    ItemKind::Interface => refuse(words.id, Fault::IdOnInterface),
-    ItemKind::Enum => {
-      refuse(words.id, Fault::IdOnEnum);
-      refuse(words.lazy, Fault::LazyOnEnum);
-      refuse(words.reserved, Fault::ReservedOnEnum);
-      refuse(words.interface, Fault::InterfaceOnEnum);
-      refuse(words.implementors, Fault::ImplementorsWithoutInterface);
-    }
-    ItemKind::Union => {
-      refuse(words.id, Fault::IdOnUnion);
-      refuse(words.interface, Fault::InterfaceOnEnum);
-      refuse(words.implementors, Fault::ImplementorsWithoutInterface);
-    }
-  }
-}
-
 fn implementors(
   entry: Option<&Entry<Span>>,
   params: &[String],
-  out: &mut Refusals<'_>,
+  out: &mut Refusals<'_, Span>,
 ) -> Vec<Spanned<syn::Path, Span>> {
   let Some(entry) = entry else {
     return Vec::new();
@@ -781,7 +952,7 @@ fn implementors(
       && segments.next().is_none_or(|next| next.ident == "NonNull")
     {
       let kind = RefusalKind::ParameterMember(plain(&first.ident));
-      out.add(kind, *path.span());
+      out.add(kind, path.span());
     }
   }
   paths.clone()
@@ -837,7 +1008,7 @@ struct VariantWords<'e> {
 fn variant_words<'e>(
   item: &'e VariantItem,
   place: Place,
-  out: &mut Refusals<'_>,
+  out: &mut Refusals<'_, Span>,
 ) -> VariantWords<'e> {
   let mut sorted = VariantWords {
     number: None,
@@ -896,7 +1067,7 @@ fn kind_of_variants(variants: &[VariantItem]) -> ItemKind {
 }
 
 /// Refuses the first variant that differs from the first one.
-fn unmixed(variants: &[VariantItem], out: &mut Refusals<'_>) {
+fn unmixed(variants: &[VariantItem], out: &mut Refusals<'_, Span>) {
   let mut counted = variants.iter().filter(|variant| !is_unknown(variant));
   let Some(first) = counted.next() else {
     return;
@@ -908,7 +1079,7 @@ fn unmixed(variants: &[VariantItem], out: &mut Refusals<'_>) {
     counted.find(|variant| holds(variant) != reference)
   };
   if let Some(variant) = odd {
-    out.add(RefusalKind::MixedVariants, variant.name.span());
+    out.add(RefusalKind::MixedVariants, &variant.name.span());
   }
 }
 
@@ -923,7 +1094,7 @@ struct Variants {
 }
 
 /// The number that `entry` gives a value of an enum. Its range is looked at with all the others.
-fn value_number(entry: &Entry<Span>, out: &mut Refusals<'_>) -> Option<Spanned<i64, Span>> {
+fn value_number(entry: &Entry<Span>, out: &mut Refusals<'_, Span>) -> Option<Spanned<i64, Span>> {
   let Value::Integer(number) = entry.value() else {
     out.wrong_value(entry, Takes::Number(1));
     return None;
@@ -959,7 +1130,7 @@ fn variants(
   item: &Item,
   flavors: Flavors,
   repr: Option<Repr>,
-  out: &mut Refusals<'_>,
+  out: &mut Refusals<'_, Span>,
 ) -> Variants {
   let union = kind == ItemKind::Union;
   let opened = if union {
@@ -987,7 +1158,7 @@ fn variants(
       if unknown.is_some() || variant.holds != expected || variant.named {
         out.add(
           RefusalKind::UnknownVariantShape(opened),
-          variant.name.span(),
+          &variant.name.span(),
         );
       } else if let Opened::Enum(_) = opened
         && let Some(repr) = repr
@@ -998,19 +1169,19 @@ fn variants(
           name: plain(&item.name),
           repr,
         };
-        out.add(kind, syn::spanned::Spanned::span(ty));
+        out.add(kind, &syn::spanned::Spanned::span(ty));
       }
       unknown = unknown.or_else(|| Some(variant.name.clone()));
       continue;
     }
     if union && let Some((name, span)) = &variant.parameter {
-      out.add(RefusalKind::ParameterMember(name.clone()), *span);
+      out.add(RefusalKind::ParameterMember(name.clone()), span);
     }
     if !union {
       let number = words.number.and_then(|entry| value_number(entry, out));
       if words.number.is_none() && flavors.groto() {
         let kind = RefusalKind::MissingNumber(plain(&variant.name));
-        out.add(kind, variant.name.span());
+        out.add(kind, &variant.name.span());
       }
       values.push((variant.name.clone(), number));
       continue;
@@ -1026,7 +1197,7 @@ fn variants(
       None => {
         if flavors.groto() {
           let kind = RefusalKind::MissingNumber(plain(&variant.name));
-          out.add(kind, variant.name.span());
+          out.add(kind, &variant.name.span());
         }
         None
       }
@@ -1057,7 +1228,7 @@ fn variants(
     }
   }
   if item.non_exhaustive && unknown.is_none() {
-    out.add(RefusalKind::NoUnknownVariant(opened), item.name.span());
+    out.add(RefusalKind::NoUnknownVariant(opened), &item.name.span());
   }
   Variants {
     members,
@@ -1080,51 +1251,51 @@ fn borrowing(lending: Lending<'_>, item: &Item) -> Borrowing<Span> {
 pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemModel<Span> {
   let mut out = Refusals(refusals);
   let entries = std::mem::take(&mut item.words);
-  let mut words = TypeWords::sort(&entries, &mut out);
-  let interface = words.interface.is_some();
-  if !item.lifetimes.is_empty() {
-    owned_forms_alone(&mut words, &plain(&item.name), &mut out);
-  }
-  let flavors = flavors(words.flavors, &mut out);
-  let mut options = options(&words, flavors, &mut out);
-  // An enum or a union does not keep it, and is refused below.
-  if matches!(item.body, Body::Variants(_)) {
-    options.keep_source = None;
-  }
-  let body = std::mem::replace(&mut item.body, Body::Unnamed);
+  let kind = match &item.body {
+    Body::Variants(items) => kind_of_variants(items),
+    _ if entries
+      .iter()
+      .any(|entry| entry.word().value() == "interface") =>
+    {
+      ItemKind::Interface
+    }
+    _ => ItemKind::Message,
+  };
   let name = plain(&item.name);
+  let cx = TypeCx::new(
+    Front::Rust,
+    kind,
+    Spanned::new(name.clone(), item.name.span()),
+    Flavors::default(),
+    !item.lifetimes.is_empty(),
+  );
+  let TypeRead {
+    options,
+    repr,
+    reserved,
+    implementors: implementors_word,
+  } = read_type(&entries, &cx, out.0);
+  let flavors = options.flavors;
+  let body = std::mem::replace(&mut item.body, Body::Unnamed);
   let mut lending = Lending::new(&name, &item.lifetimes);
 
   match body {
     Body::Variants(items) => {
-      let kind = kind_of_variants(&items);
-      placed(&words, kind, &mut out);
       // A refused `repr` leaves the type of the numbers unknown, and nothing is judged by it.
-      let repr = match words.repr {
-        Some(entry) if kind == ItemKind::Enum => {
-          options.repr = read_repr(entry, &mut out);
-          options.repr.as_ref().map(|repr| *repr.value())
-        }
-        _ => Some(Repr::default()),
-      };
       let read = variants(&items, kind, &item, flavors, repr, &mut out);
       if kind == ItemKind::Union {
         for variant in &items {
           for ty in &variant.types {
             if let Some(span) = lending.look::<Span>(ty, None, false) {
-              out.add(RefusalKind::BorrowsWithoutLifetime(name.clone()), span);
+              out.add(RefusalKind::BorrowsWithoutLifetime(name.clone()), &span);
             }
           }
         }
-        let carrier = Carrier::Members;
-        if let Some(entry) = words.reserved {
-          options.reserved = read_reserved(entry, carrier, &mut out);
-        }
         let places = place(
-          carrier,
+          Carrier::Members,
           &read.carried,
           &options.reserved,
-          words.reserved,
+          reserved,
           flavors,
           &mut out,
         );
@@ -1144,38 +1315,26 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
       }
     }
     body => {
-      if let Some(entry) = words.interface {
-        out.bare(entry);
-      }
-      let kind = if interface {
-        ItemKind::Interface
-      } else {
-        ItemKind::Message
-      };
-      placed(&words, kind, &mut out);
-      let implementors = implementors(words.implementors, &item.params, &mut out);
+      let implementors = implementors(implementors_word, &item.params, &mut out);
       let (fields, carried) = match body {
         Body::Named(items) => {
           let borrows = !item.lifetimes.is_empty();
           fields(items, flavors, &mut lending, borrows, out.0)
         }
         _ => {
-          out.add(RefusalKind::NoNamedFields, item.name.span());
+          out.add(RefusalKind::NoNamedFields, &item.name.span());
           (Vec::new(), Vec::new())
         }
       };
-      if let Some(entry) = words.reserved {
-        options.reserved = read_reserved(entry, Carrier::Fields, &mut out);
-      }
       let places = place(
         Carrier::Fields,
         &carried,
         &options.reserved,
-        words.reserved,
+        reserved,
         flavors,
         &mut out,
       );
-      if interface {
+      if kind == ItemKind::Interface {
         ItemModel::Interface(InterfaceModel {
           options,
           fields,
