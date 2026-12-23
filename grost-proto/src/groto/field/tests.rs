@@ -189,11 +189,19 @@ fn a_field_that_is_not_wanted() {
     )
     .map(|()| slot)
   };
+  let skip = |body: &[u8]| {
+    read_fields::<1, _>(
+      &mut Reader::new(body),
+      &mut DecodeCx::new(&Context::default()),
+      |key| leaf_form::<Number>(key).map(|form| (0_u32, form)),
+      |_, record| record.skip(),
+    )
+  };
   assert_eq!(read(&[0x08, 1, 0x08, 2]), Ok(None));
-  assert_eq!(
-    read(&[0x08, 0x81, 0x00]),
-    Err(DecodeError::new(DecodeErrorKind::OverlongVarint, 1))
-  );
+  assert_eq!(skip(&[0x08, 1, 0x08, 2]), Ok(()));
+  let overlong = DecodeError::new(DecodeErrorKind::OverlongVarint, 1);
+  assert_eq!(read(&[0x08, 0x81, 0x00]), Err(overlong));
+  assert_eq!(skip(&[0x08, 0x81, 0x00]), Err(overlong));
 }
 
 /// The tags of a message with three places, the second of them reserved.

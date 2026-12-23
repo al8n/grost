@@ -296,7 +296,7 @@ pub fn null_element<I>(
 ///
 /// `field_of` says which field a record belongs to, and in which form. Where it says `None` the record is
 /// skipped, so a shape that does not want a field lets it say so. `read` gets each record of a field, and
-/// hands it to one of the functions of [`Incoming`].
+/// hands it to one of the functions of [`Incoming`], each of which reads it to its end.
 ///
 /// `WORDS` is the number of places in the message, divided by 64 and rounded up.
 ///
@@ -312,7 +312,7 @@ pub fn read_fields<'de, const WORDS: usize, I: Into<u32> + Copy>(
   r: &mut Reader<'de>,
   cx: &mut DecodeCx<'_, Groto>,
   field_of: impl Fn(Key) -> Option<(I, Form)>,
-  mut read: impl FnMut(I, Incoming<'_, 'de, '_>) -> Result<(), DecodeError>,
+  mut read: impl FnMut(I, Incoming<'_, 'de, '_>) -> Result<Taken, DecodeError>,
 ) -> Result<(), DecodeError> {
   let start = r.clone();
   let mut elements = [0; WORDS];
@@ -322,9 +322,8 @@ pub fn read_fields<'de, const WORDS: usize, I: Into<u32> + Copy>(
       return Ok(());
     };
     match field_of(key) {
-      Some((field, form)) => read(
-        field,
-        Incoming {
+      Some((field, form)) => {
+        let record = Incoming {
           key,
           form,
           place: field.into(),
@@ -333,12 +332,20 @@ pub fn read_fields<'de, const WORDS: usize, I: Into<u32> + Copy>(
           before: &before,
           r: &mut *r,
           cx: &mut *cx,
-        },
-      )?,
+        };
+        let Taken(()) = read(field, record)?;
+      }
       None => r.skip(key)?,
     }
   }
 }
+
+/// That a record was read to its end, or passed over. Only the functions of [`Incoming`] give one.
+///
+/// So nobody answers for a record that he left where it stands, whose value would then be read as the
+/// records behind it.
+#[derive(Debug)]
+pub struct Taken(());
 
 /// One record of a field that is wanted. Its identifier is read already.
 ///
@@ -385,7 +392,7 @@ impl<'de> Incoming<'_, 'de, '_> {
   /// [`UnexpectedElement`](DecodeErrorKind::UnexpectedElement) and
   /// [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) for another form,
   /// [`DuplicateField`](DecodeErrorKind::DuplicateField), and those of the codec.
-  pub fn value<M, T>(mut self, slot: &mut Option<T>) -> Result<(), DecodeError>
+  pub fn value<M, T>(mut self, slot: &mut Option<T>) -> Result<Taken, DecodeError>
   where
     M: Wire<Groto>,
     T: Decode<'de, Groto, M>,
@@ -402,7 +409,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     mut self,
     slot: &mut Option<T>,
     want: Want<'_, M::Selector>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     M: Wire<Groto>,
     T: PartialDecode<'de, Groto, M>,
@@ -414,7 +421,7 @@ impl<'de> Incoming<'_, 'de, '_> {
         |old, r, cx| old.partial_merge(r, part, cx),
       )
     });
-    read.unwrap_or_else(|| self.pass_over())
+    read.unwrap_or_else(|| self.skip())
   }
 
   /// One value of a borrowed shape. None of these can read a second value into the first. So where the
@@ -424,7 +431,7 @@ impl<'de> Incoming<'_, 'de, '_> {
   /// # Errors
   ///
   /// As for [`value`](Self::value).
-  pub fn value_ref<T>(mut self, slot: &mut Option<T::Ref<'de>>) -> Result<(), DecodeError>
+  pub fn value_ref<T>(mut self, slot: &mut Option<T::Ref<'de>>) -> Result<Taken, DecodeError>
   where
     T: Shape<Groto> + 'de,
   {
@@ -441,13 +448,13 @@ impl<'de> Incoming<'_, 'de, '_> {
     mut self,
     slot: &mut Option<T::PartialRefValue<'de>>,
     want: Want<'_, T::Selector>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     T: Shape<Groto> + 'de,
   {
     let read = want
       .through(|part| self.one_lent(slot, T::MERGES, |r, cx| T::decode_partial_ref(r, part, cx)));
-    read.unwrap_or_else(|| self.pass_over())
+    read.unwrap_or_else(|| self.skip())
   }
 
   /// A list or a set. A packed record of it is written as `MC`, and an element behind an identifier of
@@ -462,7 +469,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     mut self,
     ids: &StreamIds,
     slot: &mut Option<C>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     MC: Wire<Groto>,
     M: Wire<Groto>,
@@ -482,7 +489,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     ids: &StreamIds,
     slot: &mut Option<C>,
     want: Want<'_, M::Selector>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     MC: Wire<Groto, Selector = M::Selector>,
     M: Wire<Groto>,
@@ -498,7 +505,7 @@ impl<'de> Incoming<'_, 'de, '_> {
         E::null,
       )
     });
-    read.unwrap_or_else(|| self.pass_over())
+    read.unwrap_or_else(|| self.skip())
   }
 
   /// A list or a set of a borrowed shape. `C` is the container that owns, and `E` its element.
@@ -510,7 +517,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     mut self,
     ids: &StreamIds,
     slot: &mut Option<C::Ref<'de>>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     C: Shape<Groto> + 'de,
     E: Shape<Groto> + 'de,
@@ -530,7 +537,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     ids: &StreamIds,
     slot: &mut Option<C::PartialRefValue<'de>>,
     want: Want<'_, E::Selector>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     C: Shape<Groto> + Selectable<Selector = <E as Selectable>::Selector> + 'de,
     E: Shape<Groto> + 'de,
@@ -545,7 +552,7 @@ impl<'de> Incoming<'_, 'de, '_> {
         E::null_partial_ref,
       )
     });
-    read.unwrap_or_else(|| self.pass_over())
+    read.unwrap_or_else(|| self.skip())
   }
 
   /// A map. A packed record of it is written as `MC`, and in an entry of its own the key as `KM` and the
@@ -558,7 +565,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     mut self,
     ids: &StreamIds,
     slot: &mut Option<C>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     MC: Wire<Groto>,
     KM: Wire<Groto>,
@@ -584,7 +591,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     ids: &StreamIds,
     slot: &mut Option<C>,
     want: Want<'_, VM::Selector>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     MC: Wire<Groto, Selector = VM::Selector>,
     KM: Wire<Groto>,
@@ -603,7 +610,7 @@ impl<'de> Incoming<'_, 'de, '_> {
         |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| C::partial_decode(r, part, cx);
       self.container(ids, slot, whole, entry, no_entry_is_null)
     });
-    read.unwrap_or_else(|| self.pass_over())
+    read.unwrap_or_else(|| self.skip())
   }
 
   /// A map of a borrowed shape. `C` is the map that owns, and `K` and `V` are its key and its value.
@@ -615,7 +622,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     mut self,
     ids: &StreamIds,
     slot: &mut Option<C::Ref<'de>>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     C: Shape<Groto> + 'de,
     K: Shape<Groto> + 'de,
@@ -639,7 +646,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     ids: &StreamIds,
     slot: &mut Option<C::PartialRefValue<'de>>,
     want: Want<'_, V::Selector>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     C: Shape<Groto> + Selectable<Selector = <V as Selectable>::Selector> + 'de,
     K: Shape<Groto> + 'de,
@@ -660,12 +667,18 @@ impl<'de> Incoming<'_, 'de, '_> {
         |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| C::decode_partial_ref(r, part, cx);
       self.container(ids, slot, whole, entry, no_entry_is_null)
     });
-    read.unwrap_or_else(|| self.pass_over())
+    read.unwrap_or_else(|| self.skip())
   }
 
-  /// The record of a field that is not wanted after all.
-  fn pass_over(self) -> Result<(), DecodeError> {
-    self.r.skip(self.key)
+  /// Passes over the record: nobody wants it after all.
+  ///
+  /// # Errors
+  ///
+  /// As for [`Reader::skip`].
+  #[inline]
+  pub fn skip(self) -> Result<Taken, DecodeError> {
+    self.r.skip(self.key)?;
+    Ok(Taken(()))
   }
 
   /// One value. `merge` reads a second one into the first, where the policy asks for that.
@@ -674,7 +687,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     slot: &mut Option<T>,
     decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
     merge: impl FnOnce(T, &mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
-  ) -> Result<(), DecodeError> {
+  ) -> Result<Taken, DecodeError> {
     let at = self.before.offset();
     one_value(self.form, at)?;
     let old = match (slot.take(), policy(self.cx)) {
@@ -688,7 +701,7 @@ impl<'de> Incoming<'_, 'de, '_> {
       Some(old) => merge(old, self.r, self.cx)?,
       None => decode(self.r, self.cx)?,
     });
-    Ok(())
+    Ok(Taken(()))
   }
 
   /// One value of a borrowed shape. `merges` says that it would have to add a second one to the first.
@@ -697,7 +710,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     slot: &mut Option<T>,
     merges: bool,
     decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
-  ) -> Result<(), DecodeError> {
+  ) -> Result<Taken, DecodeError> {
     let at = self.before.offset();
     one_value(self.form, at)?;
     let refused = match policy(self.cx) {
@@ -709,7 +722,7 @@ impl<'de> Incoming<'_, 'de, '_> {
       return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
     }
     *slot = Some(decode(self.r, self.cx)?);
-    Ok(())
+    Ok(Taken(()))
   }
 
   /// One record of a container. `whole` reads a packed one, `one` an element, and `null` makes a null
@@ -721,7 +734,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     whole: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<C, DecodeError>,
     one: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
     null: impl FnOnce(usize, &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError>,
-  ) -> Result<(), DecodeError>
+  ) -> Result<Taken, DecodeError>
   where
     C: Grow<'de, Groto, E>,
   {
@@ -755,7 +768,7 @@ impl<'de> Incoming<'_, 'de, '_> {
         Some(first) => first.join(more, at, self.record(ids), self.cx)?,
         None => more,
       });
-      return Ok(());
+      return Ok(Taken(()));
     }
     let item = if null_element {
       // Its frame first, and then what it takes in memory.
@@ -765,7 +778,8 @@ impl<'de> Incoming<'_, 'de, '_> {
       one(self.r, self.cx)?
     };
     let record = self.record(ids);
-    C::grow(slot, item, at, record, self.cx)
+    C::grow(slot, item, at, record, self.cx)?;
+    Ok(Taken(()))
   }
 
   /// This record, and the message in front of it.
