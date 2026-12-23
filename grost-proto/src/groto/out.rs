@@ -1,4 +1,7 @@
-use core::mem::{self, MaybeUninit};
+use core::{
+  fmt,
+  mem::{self, MaybeUninit},
+};
 
 use packvec::buf::UninitSlice;
 
@@ -114,6 +117,13 @@ impl<'b> Out<'b> {
   #[inline]
   pub fn finish(self) -> &'b mut [u8] {
     self.window.finish()
+  }
+}
+
+/// Shows what its window shows: how much was written and how much room is left.
+impl fmt::Debug for Out<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Out").field("window", &self.window).finish()
   }
 }
 

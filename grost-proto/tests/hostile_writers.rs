@@ -356,6 +356,22 @@ fn varints() {
   assert_eq!(written, b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01");
 }
 
+/// The memory may be uninitialised, so `Debug` must not look at it.
+#[test]
+fn debug_shows_no_memory() {
+  let mut memory = [MaybeUninit::<u8>::uninit(); 8];
+  let mut window = Window::uninit(&mut memory);
+  window.put(b"ab").unwrap();
+  assert_eq!(format!("{window:?}"), "Window { written: 2, room: 6 }");
+
+  let mut out = Out::uninit(&mut memory);
+  out.put(b"abc").unwrap();
+  assert_eq!(
+    format!("{out:?}"),
+    "Out { window: Window { written: 3, room: 5 } }"
+  );
+}
+
 /// One word has no room for a pointer to a block, so this buffer cannot grow in any build.
 #[test]
 fn a_buffer_that_cannot_grow() {

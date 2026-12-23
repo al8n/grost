@@ -11,7 +11,7 @@
 //! the `unsafe` code of every writer stands in this module, and it relies on nothing that a safe
 //! trait promises.
 
-use core::mem::MaybeUninit;
+use core::{fmt, mem::MaybeUninit};
 
 use packvec::buf::UninitSlice;
 
@@ -240,6 +240,16 @@ impl<'b> Window<'b> {
     // in the slice really is in an initialized state". They are the same `pos` bytes, and the
     // invariant says it of each. The index checks that there are so many.
     unsafe { memory.as_uninit_slice_mut()[..pos].assume_init_mut() }
+  }
+}
+
+/// Shows how much was written and how much room is left, and none of the memory.
+impl fmt::Debug for Window<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Window")
+      .field("written", &self.pos)
+      .field("room", &(self.memory.len() - self.pos))
+      .finish()
   }
 }
 
