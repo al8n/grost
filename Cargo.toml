@@ -4,6 +4,7 @@ members = [
   "probes/clock",
   "probes/ids",
   "probes/numbers",
+  "probes/places",
   "probes/schema",
   "probes/text",
   "probes/traits",

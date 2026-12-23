@@ -35,7 +35,8 @@ env:
   # are no product code, so no lint and no feature tier looks at them.
   NOT_THE_PROBES: >-
     --exclude clock-probe --exclude ids-probe --exclude numbers-probe
-    --exclude schema-probe --exclude text-probe --exclude traits-probe
+    --exclude places-probe --exclude schema-probe --exclude text-probe
+    --exclude traits-probe
 
 jobs:
   rustfmt:
@@ -134,6 +135,11 @@ jobs:
       # The profile that users ship. A suite that runs in debug alone cannot see where the two differ.
       - name: cargo test --workspace --release --all-features
         run: cargo test --workspace --release --all-features
+      # It prints how many instructions a set of fields needs, as bits and as one `bool` for each.
+      - name: What a set of fields costs
+        continue-on-error: true
+        if: matrix.toolchain == 'stable'
+        run: probes/places/weigh.sh
 
   # On the host `std` can be linked whether or not the crate asks for it. These targets have none, so
   # a crate that links it does not build. The first has no compare-and-swap either.
@@ -248,7 +254,7 @@ jobs:
       # not only checked.
       - name: cargo test, each probe
         run: |
-          cargo "+$MSRV" test -p clock-probe -p ids-probe -p numbers-probe
+          cargo "+$MSRV" test -p clock-probe -p ids-probe -p numbers-probe -p places-probe
           cargo "+$MSRV" test -p schema-probe -p text-probe -p traits-probe
 
   doc:

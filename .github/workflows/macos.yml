@@ -32,7 +32,8 @@ env:
   # are no product code, so no lint and no feature tier looks at them.
   NOT_THE_PROBES: >-
     --exclude clock-probe --exclude ids-probe --exclude numbers-probe
-    --exclude schema-probe --exclude text-probe --exclude traits-probe
+    --exclude places-probe --exclude schema-probe --exclude text-probe
+    --exclude traits-probe
 
 jobs:
   clippy:
@@ -86,3 +87,7 @@ jobs:
         run: cargo hack test --workspace --feature-powerset --keep-going
       - name: cargo test --workspace --release --all-features
         run: cargo test --workspace --release --all-features
+      # It prints how many instructions a set of fields needs, as bits and as one `bool` for each.
+      - name: What a set of fields costs
+        continue-on-error: true
+        run: probes/places/weigh.sh

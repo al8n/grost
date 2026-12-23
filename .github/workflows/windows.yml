@@ -33,7 +33,8 @@ env:
   # are no product code, so no lint and no feature tier looks at them.
   NOT_THE_PROBES: >-
     --exclude clock-probe --exclude ids-probe --exclude numbers-probe
-    --exclude schema-probe --exclude text-probe --exclude traits-probe
+    --exclude places-probe --exclude schema-probe --exclude text-probe
+    --exclude traits-probe
 
 jobs:
   clippy:
