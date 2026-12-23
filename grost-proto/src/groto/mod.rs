@@ -1,6 +1,7 @@
 //! groto, the binary format.
 
 pub mod encoding;
+pub mod field;
 mod flavor;
 mod key;
 mod leaf;

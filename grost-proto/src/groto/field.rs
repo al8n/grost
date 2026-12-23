@@ -1,0 +1,280 @@
+//! One field of a message: what stands in front of its value, and what a record under its tag is.
+
+use super::{Groto, Key, NULL_ELEMENT, Out, WireType, identifier};
+use crate::{
+  codec::ItemWriter,
+  context::{DecodeCx, DuplicateFieldPolicy, SizeCx, WriteCx},
+  error::{DecodeError, DecodeErrorKind, EncodeError},
+  marker::Wire,
+  shape::Encodable,
+};
+
+/// What stands in front of a value, as bytes: the identifier, and for an
+/// [`Extended`](WireType::Extended) record its code and the length 0.
+///
+/// Make it in a constant, so that nothing is left to do when a field is written.
+#[derive(Debug, Clone, Copy)]
+pub struct Head {
+  // An identifier has five bytes at most, and the code and the length of a null element one each.
+  bytes: [u8; 8],
+  len: u8,
+}
+
+impl Head {
+  /// Of a field with one value, and of a container that is written as one value. `M` is the marker of
+  /// that value behind an identifier.
+  ///
+  /// # Panics
+  ///
+  /// For a tag that is out of range, and for an encoding that lives only inside a packed list. In a
+  /// constant both are compile errors.
+  pub const fn field<M: Wire<Groto>>(tag: u32) -> Self {
+    match M::WIRE_TYPE {
+      Some(wire_type) => Self::record(tag, wire_type),
+      None => panic!("an encoding that lives only inside a packed list has no wire type"),
+    }
+  }
+
+  pub(super) const fn record(tag: u32, wire_type: WireType) -> Self {
+    let empty = Self {
+      bytes: [0; 8],
+      len: 0,
+    };
+    empty.varint(identifier(tag, wire_type))
+  }
+
+  /// The whole record of a null element.
+  pub(super) const fn null_element(tag: u32) -> Self {
+    Self::record(tag, WireType::Extended)
+      .varint(NULL_ELEMENT)
+      .varint(0)
+  }
+
+  const fn varint(mut self, mut n: u32) -> Self {
+    while n > 0x7f {
+      self = self.byte(n as u8 | 0x80);
+      n >>= 7;
+    }
+    self.byte(n as u8)
+  }
+
+  const fn byte(mut self, byte: u8) -> Self {
+    self.bytes[self.len as usize] = byte;
+    self.len += 1;
+    self
+  }
+
+  /// All of it.
+  #[inline]
+  pub const fn as_bytes(&self) -> &[u8] {
+    self.bytes.split_at(self.len as usize).0
+  }
+
+  /// The number that a reader compares: `tag × 8 + wire type`.
+  #[inline]
+  pub const fn identifier(&self) -> u32 {
+    let mut n = 0;
+    let mut i = 0;
+    loop {
+      let byte = self.bytes[i];
+      n |= ((byte & 0x7f) as u32) << (7 * i);
+      if byte & 0x80 == 0 {
+        return n;
+      }
+      i += 1;
+    }
+  }
+}
+
+/// How many bytes [`put`] writes.
+pub fn len<M, T, W>(head: &Head, value: Option<&T>, how: &W, cx: &mut SizeCx<'_, Groto>) -> usize
+where
+  M: Wire<Groto>,
+  T: ?Sized,
+  W: ItemWriter<Groto, M, T>,
+{
+  match value.filter(|value| how.present(value)) {
+    Some(value) => head.as_bytes().len().saturating_add(how.len(value, cx)),
+    None => 0,
+  }
+}
+
+/// Writes a field with one value: its record, or nothing when there is no value, or a null.
+///
+/// A container that is written as one value is such a field too, with the marker of the container.
+///
+/// # Errors
+///
+/// Those of the writer and of `how`.
+pub fn put<M, T, W>(
+  head: &Head,
+  value: Option<&T>,
+  how: &W,
+  out: &mut Out<'_>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError>
+where
+  M: Wire<Groto>,
+  T: ?Sized,
+  W: ItemWriter<Groto, M, T>,
+{
+  match value.filter(|value| how.present(value)) {
+    Some(value) => {
+      out.put(head.as_bytes())?;
+      how.write(value, out, cx)
+    }
+    None => Ok(()),
+  }
+}
+
+/// How a record writes its field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Form {
+  /// The one value of a field. For a container it is the whole of it, in one packed record.
+  Value,
+  /// A whole container, in a field that can also come by single elements.
+  Packed,
+  /// One element of a container, or one entry of a map.
+  Element,
+  /// One element of a container, which is null.
+  NullElement,
+}
+
+/// The wire type of one element of a stream. A container is written as `LengthDelimited` there, so
+/// that `Packed` under a container's tag is always the whole field.
+#[inline]
+pub(super) const fn stream_wire(element: Option<WireType>) -> Option<WireType> {
+  match element {
+    Some(WireType::Packed) => Some(WireType::LengthDelimited),
+    other => other,
+  }
+}
+
+/// What the record behind `key` is under a tag whose value is written as `value`, and one element of
+/// it, if it has any, as `element`.
+///
+/// A null element is one under every tag. Whoever reads the field takes it or refuses it.
+#[inline]
+fn form(
+  key: Key,
+  (value, form): (Option<WireType>, Form),
+  element: Option<WireType>,
+) -> Option<Form> {
+  let wire_type = key.wire_type();
+  if wire_type == WireType::Extended {
+    return (key.code() == NULL_ELEMENT).then_some(Form::NullElement);
+  }
+  if Some(wire_type) == value {
+    return Some(form);
+  }
+  (Some(wire_type) == element).then_some(Form::Element)
+}
+
+/// What a record is to a list or a set, whose element has the marker `M` behind an identifier of its
+/// own. `None`: unknown.
+#[inline]
+pub fn list_form<M: Wire<Groto>>(key: Key) -> Option<Form> {
+  let packed = (Some(WireType::Packed), Form::Packed);
+  form(key, packed, stream_wire(M::WIRE_TYPE))
+}
+
+/// What a record is to a map. `None`: unknown.
+#[inline]
+pub fn map_form(key: Key) -> Option<Form> {
+  let packed = (Some(WireType::Packed), Form::Packed);
+  form(key, packed, Some(WireType::LengthDelimited))
+}
+
+/// What a record is to a field with one value, by the type of the field, which can be a type
+/// parameter. `None`: unknown.
+///
+/// Where a container fills the parameter, an element of it is no unknown record, but one that
+/// [`one_value`] refuses. If it were skipped, the container would be gone without an error.
+#[inline]
+pub fn value_form<T: Encodable<Groto> + ?Sized>(key: Key) -> Option<Form> {
+  let value = <<T as Encodable<Groto>>::Value as Wire<Groto>>::WIRE_TYPE;
+  form(
+    key,
+    (value, Form::Value),
+    stream_wire(<T as Encodable<Groto>>::STREAM_ELEMENT),
+  )
+}
+
+/// What a record is to a field with one value, by the marker that a label names. `None`: unknown.
+#[inline]
+pub fn leaf_form<M: Wire<Groto>>(key: Key) -> Option<Form> {
+  form(key, (M::WIRE_TYPE, Form::Value), None)
+}
+
+/// Whether a record of this form may stand under a field with one value: [`Form::Value`] alone may.
+/// `at` is where the record begins.
+///
+/// # Errors
+///
+/// [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) for a null element, and
+/// [`UnexpectedElement`](DecodeErrorKind::UnexpectedElement) for each other form.
+#[inline]
+pub const fn one_value(form: Form, at: usize) -> Result<(), DecodeError> {
+  let kind = match form {
+    Form::Value => return Ok(()),
+    Form::NullElement => DecodeErrorKind::UnexpectedNullElement,
+    Form::Packed | Form::Element => DecodeErrorKind::UnexpectedElement,
+  };
+  Err(DecodeError::new(kind, at))
+}
+
+/// Which fields of one message were read: a bit for each, by its place among the fields, from 0 on.
+#[derive(Debug, Clone, Copy)]
+pub struct Seen<const WORDS: usize>([u64; WORDS]);
+
+impl<const WORDS: usize> Seen<WORDS> {
+  /// None of them.
+  #[inline]
+  pub const fn new() -> Self {
+    Self([0; WORDS])
+  }
+
+  /// For a field with one value. The second time it is an error under
+  /// [`Refuse`](DuplicateFieldPolicy::Refuse). Under the two other policies the later value takes the
+  /// place of the first. `at` is where the record begins.
+  ///
+  /// # Errors
+  ///
+  /// [`DuplicateField`](DecodeErrorKind::DuplicateField) at `at`.
+  ///
+  /// # Panics
+  ///
+  /// When there is no bit for this place: there are 64 in each word.
+  #[inline]
+  pub fn once(
+    &mut self,
+    place: usize,
+    at: usize,
+    cx: &DecodeCx<'_, Groto>,
+  ) -> Result<(), DecodeError> {
+    let word = &mut self.0[place / 64];
+    let bit = 1_u64 << (place % 64);
+    if *word & bit != 0 && policy(cx) == DuplicateFieldPolicy::Refuse {
+      return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+    }
+    *word |= bit;
+    Ok(())
+  }
+}
+
+/// None of them.
+impl<const WORDS: usize> Default for Seen<WORDS> {
+  #[inline]
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+#[inline]
+fn policy(cx: &DecodeCx<'_, Groto>) -> DuplicateFieldPolicy {
+  cx.context().common().duplicates()
+}
+
+#[cfg(test)]
+mod tests;

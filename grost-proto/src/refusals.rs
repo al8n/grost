@@ -498,3 +498,34 @@ pub enum AFloatAsAKey {}
 /// ```
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub enum AKeyThatMayBeNull {}
+
+/// An encoding that has no wire type, in front of a field. `u8` is one byte in a list, and a varint
+/// behind an identifier.
+///
+/// ```
+/// use grost_proto::{groto::{encoding::Varint, field::Head}, marker::ScalarMarker};
+/// const HEAD: Head = Head::field::<ScalarMarker<u8, Varint>>(1);
+/// assert_eq!(HEAD.as_bytes().len(), 1);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{groto::{encoding::Fixed8, field::Head}, marker::ScalarMarker};
+/// const HEAD: Head = Head::field::<ScalarMarker<u8, Fixed8>>(1);
+/// assert_eq!(HEAD.as_bytes().len(), 1);
+/// ```
+pub enum AFieldOfOneByte {}
+
+/// The tag 0.
+///
+/// ```
+/// use grost_proto::{groto::field::Head, marker::StringMarker};
+/// const HEAD: Head = Head::field::<StringMarker>(1);
+/// assert_eq!(HEAD.as_bytes().len(), 1);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{groto::field::Head, marker::StringMarker};
+/// const HEAD: Head = Head::field::<StringMarker>(0);
+/// assert_eq!(HEAD.as_bytes().len(), 1);
+/// ```
+pub enum ATagOfZero {}
