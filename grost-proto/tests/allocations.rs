@@ -1,5 +1,5 @@
 //! What is allocated, as an allocator counts it: nothing for a list whose head lies, and nothing
-//! before the budget has allowed it.
+//! before the budget has allowed it, be it for a value that is read or for one that is completed.
 #![cfg(any(feature = "std", feature = "alloc"))]
 
 use std::{
@@ -11,10 +11,10 @@ use std::{
 use grost_proto::{
   codec::{Decode, Encode},
   context::{Common, DecodeCx, SizeCx, WriteCx},
-  error::{DecodeError, DecodeErrorKind},
+  error::{CompleteError, DecodeError, DecodeErrorKind, Edited, Incomplete},
   groto::{Context, Groto, Out, Reader},
   limits::{Budget, Limits},
-  shape::{Encodable, OwnedShape, Shape},
+  shape::{Encodable, Keep, Never, OwnedShape, Selectable, Shape},
 };
 
 struct Counting;
@@ -68,6 +68,10 @@ fn counted<T>(f: impl FnOnce() -> T) -> (T, (usize, usize)) {
   // Without `black_box` an optimised build may leave an allocation out that nobody looks at.
   let value = black_box(f());
   (value, ALLOCATED.get())
+}
+
+fn budget(memory: usize) -> Budget {
+  Budget::new(Limits::DEFAULT.with_element_memory(memory))
 }
 
 fn within(memory: usize) -> Context {
@@ -157,18 +161,193 @@ fn the_budget_is_asked_first() {
 fn a_missing_pointer() {
   type Field = Box<Option<u32>>;
   let size = size_of::<Option<u32>>();
-  let budget = |memory| Budget::new(Limits::DEFAULT.with_element_memory(memory));
 
-  let (missing, allocated) = counted(|| Field::absent(3, &mut budget(size)));
+  let (missing, allocated) = counted(|| Field::absent(&mut budget(size)));
   assert_eq!(missing, Ok(Some(Box::new(None))));
   assert_eq!(allocated, (1, size));
 
-  let (refused, allocated) = counted(|| Field::absent(3, &mut budget(size - 1)));
+  let (refused, allocated) = counted(|| Field::absent(&mut budget(size - 1)));
+  assert_eq!(refused, Err(CompleteError::MemoryLimit));
+  assert_eq!(allocated, (0, 0));
+}
+
+/// A message by hand, as a generator would write it. The format does not know its `cache`.
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+  id: u32,
+  cache: [u8; 1_024],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct PartialRow {
+  id: Option<u32>,
+}
+
+impl Selectable for Row {
+  type Selector = ();
+  type Null = Never;
+}
+
+impl Keep<()> for PartialRow {
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
+    Ok(())
+  }
+}
+
+impl OwnedShape for Row {
+  type Partial = PartialRow;
+  type PartialValue = PartialRow;
+
+  fn into_partial(self) -> PartialRow {
+    PartialRow { id: Some(self.id) }
+  }
+
+  fn into_partial_value(self) -> Option<PartialRow> {
+    Some(self.into_partial())
+  }
+
+  fn complete(partial: PartialRow, budget: &mut Budget) -> Result<Self, CompleteError> {
+    let id = match partial.id {
+      Some(id) => u32::complete_value(id, budget)?,
+      None => u32::absent(budget)?.ok_or(Incomplete::new("Row.id"))?,
+    };
+    Ok(Self {
+      id,
+      cache: [0; 1_024],
+    })
+  }
+
+  fn complete_value(partial: PartialRow, budget: &mut Budget) -> Result<Self, CompleteError> {
+    Self::complete(partial, budget)
+  }
+}
+
+/// A message whose one field is a pointer to what may be null.
+#[derive(Debug, Clone, PartialEq)]
+struct Lack {
+  a: Box<Option<u32>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct PartialLack {
+  a: Option<Box<u32>>,
+}
+
+impl Selectable for Lack {
+  type Selector = ();
+  type Null = Never;
+}
+
+impl Keep<()> for PartialLack {
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
+    Ok(())
+  }
+}
+
+impl OwnedShape for Lack {
+  type Partial = PartialLack;
+  type PartialValue = PartialLack;
+
+  fn into_partial(self) -> PartialLack {
+    PartialLack {
+      a: self.a.into_partial_value(),
+    }
+  }
+
+  fn into_partial_value(self) -> Option<PartialLack> {
+    Some(self.into_partial())
+  }
+
+  fn complete(partial: PartialLack, budget: &mut Budget) -> Result<Self, CompleteError> {
+    let a = match partial.a {
+      Some(a) => <Box<Option<u32>>>::complete_value(a, budget)?,
+      None => <Box<Option<u32>>>::absent(budget)?.ok_or(Incomplete::new("Lack.a"))?,
+    };
+    Ok(Self { a })
+  }
+
+  fn complete_value(partial: PartialLack, budget: &mut Budget) -> Result<Self, CompleteError> {
+    Self::complete(partial, budget)
+  }
+}
+
+/// `cost` completes the `partial` value, and nothing is left of it. One byte less does not.
+#[track_caller]
+fn completing_costs<T>(partial: &T::Partial, whole: &T, cost: usize)
+where
+  T: OwnedShape<Partial: Clone> + PartialEq + std::fmt::Debug,
+{
+  let mut all = budget(cost);
+  assert_eq!(T::complete(partial.clone(), &mut all).as_ref(), Ok(whole));
+  assert_eq!(all, budget(0));
+  assert_eq!(
+    T::complete(partial.clone(), &mut budget(cost - 1)),
+    Err(CompleteError::MemoryLimit)
+  );
+
+  // One budget serves two values.
+  let mut twice = budget(2 * cost - 1);
+  assert_eq!(T::complete(partial.clone(), &mut twice).as_ref(), Ok(whole));
+  assert_eq!(
+    T::complete(partial.clone(), &mut twice),
+    Err(CompleteError::MemoryLimit)
+  );
+}
+
+/// What is charged is by how much a value grows, whether something was missing or not.
+#[test]
+fn what_completing_costs() {
+  const COUNT: usize = 1_000;
+
+  // Nothing is missing, and the whole is far larger.
+  let row = Row {
+    id: 7,
+    cache: [0; 1_024],
+  };
+  let growth = COUNT * (size_of::<Row>() - size_of::<PartialRow>());
+  let partial = vec![PartialRow { id: Some(7) }; COUNT];
+  completing_costs::<Vec<Row>>(&partial, &vec![row.clone(); COUNT], growth);
+  let boxed: Vec<Box<PartialRow>> = partial.iter().cloned().map(Box::new).collect();
+  completing_costs::<Vec<Box<Row>>>(&boxed, &vec![Box::new(row); COUNT], growth);
+
+  // The list is charged before it is made, at once and exactly.
+  let list = partial.clone();
+  let (refused, allocated) = counted(|| <Vec<Row>>::complete(list, &mut budget(growth - 1)).err());
+  assert_eq!(refused, Some(CompleteError::MemoryLimit));
+  assert_eq!(allocated, (0, 0));
+  let (list, allocated) = counted(|| <Vec<Row>>::complete(partial, &mut budget(growth)));
+  assert_eq!(list.unwrap().len(), COUNT);
+  assert_eq!(allocated, (1, COUNT * size_of::<Row>()));
+
+  // Each row lacks its pointer, and is as large as it was.
+  let inside = size_of::<Option<u32>>();
+  let partial = vec![PartialLack { a: None }; COUNT];
+  let whole = vec![Lack { a: Box::new(None) }; COUNT];
+  completing_costs::<Vec<Lack>>(&partial, &whole, COUNT * inside);
+
+  // One allocation for each pointer that is paid for. The list itself can take one more.
+  let list = partial.clone();
+  let mut short = budget(COUNT * inside - 1);
+  let (refused, (times, _)) = counted(|| <Vec<Lack>>::complete(list, &mut short).err());
+  assert_eq!(refused, Some(CompleteError::MemoryLimit));
+  assert!((COUNT - 1..=COUNT).contains(&times), "{times}");
+  let mut enough = budget(COUNT * inside);
+  let (list, (times, _)) = counted(|| <Vec<Lack>>::complete(partial, &mut enough));
+  assert_eq!(list.unwrap(), whole);
+  assert!((COUNT..=COUNT + 1).contains(&times), "{times}");
+}
+
+#[test]
+fn a_row_that_lacks_its_id() {
+  let refused = Row::complete(PartialRow { id: None }, &mut Budget::default()).unwrap_err();
   assert_eq!(
     refused,
-    Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 3))
+    CompleteError::Incomplete(Incomplete::new("Row.id"))
   );
-  assert_eq!(allocated, (0, 0));
+  assert_eq!(
+    refused.to_string(),
+    "the field `Row.id` is missing, and it may not be null"
+  );
 }
 
 /// Up to 16 lengths are kept without an allocation.

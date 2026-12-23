@@ -41,6 +41,26 @@ fn elements() {
 }
 
 #[test]
+fn growth() {
+  let refused = Err(CompleteError::MemoryLimit);
+  let mut budget = Budget::new(Limits::DEFAULT.with_element_memory(100));
+  assert_eq!(budget.charge_growth::<u8, [u8; 9]>(10), Ok(()));
+
+  let before = budget.clone();
+  assert_eq!(budget.charge_growth::<(), [u8; 3]>(7), refused);
+  // This product would wrap to 0.
+  assert_eq!(budget.charge_growth::<(), u16>(usize::MAX / 2 + 1), refused);
+  // What is no larger costs nothing, however many there are.
+  assert_eq!(budget.charge_growth::<u16, u16>(usize::MAX), Ok(()));
+  assert_eq!(budget.charge_growth::<u16, u8>(usize::MAX), Ok(()));
+  assert_eq!(budget, before);
+
+  assert_eq!(budget.charge_growth::<(), u16>(10), Ok(()));
+  assert_eq!(budget.charge_growth::<(), u8>(1), refused);
+  assert_eq!(Budget::default(), Budget::new(Limits::DEFAULT));
+}
+
+#[test]
 fn unknown_fields() {
   let refused = |offset| Err(DecodeError::new(DecodeErrorKind::UnknownFieldLimit, offset));
   let mut budget = Budget::new(Limits::DEFAULT.with_unknown_fields(3));

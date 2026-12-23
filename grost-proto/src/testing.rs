@@ -8,7 +8,7 @@ use crate::{
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
   groto::{Context, Groto, Out, Reader},
-  limits::Limits,
+  limits::{Budget, Limits},
   marker::{Marker, Wire},
   selector::Selector,
   shape::{Encodable, IntoOwnedShape, OwnedShape, Selectable, Shape},
@@ -134,6 +134,11 @@ fn owned<R: IntoOwnedShape<Groto, T>, T>(borrowed: &R) -> T {
     .unwrap()
 }
 
+/// No value of the unit tests grows when it is completed, so this has to be enough for each.
+fn nothing() -> Budget {
+  Budget::new(Limits::DEFAULT.with_element_memory(0))
+}
+
 /// `value` and `bytes` are the same in every shape: whole and in part, owned and borrowed.
 #[track_caller]
 pub(crate) fn same<T>(value: T, bytes: &[u8])
@@ -145,7 +150,7 @@ where
 
   let part = read_part::<Single<T>, T::Partial>(bytes, 1 << 20).unwrap();
   assert_eq!(written_part::<Single<T>, T::Partial>(&part), bytes);
-  assert_eq!(T::complete(part).as_ref(), Ok(&value));
+  assert_eq!(T::complete(part, &mut nothing()).as_ref(), Ok(&value));
 
   let borrowed = borrow::<T>(bytes, 1 << 20).unwrap();
   assert_eq!(written::<Single<T>, T::Ref<'_>>(&borrowed), bytes);
@@ -154,7 +159,7 @@ where
   let part = borrow_part::<T>(bytes, 1 << 20).unwrap();
   assert_eq!(written_part::<Single<T>, T::PartialRef<'_>>(&part), bytes);
   let part = owned::<T::PartialRef<'_>, T::Partial>(&part);
-  assert_eq!(T::complete(part), Ok(value));
+  assert_eq!(T::complete(part, &mut nothing()), Ok(value));
 }
 
 /// What the four decoders of `T` say to `bytes`, with so much memory for the elements: whole and in

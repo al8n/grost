@@ -12,7 +12,7 @@
 use crate::{
   codec::{Decode, PartialDecode, PartialEncode, ReadList},
   context::DecodeCx,
-  error::{DecodeError, Edited, Incomplete},
+  error::{CompleteError, DecodeError, Edited},
   flavor::Flavor,
   limits::Budget,
   marker::{ListMarker, NullMarker, Wire},
@@ -65,40 +65,50 @@ pub trait OwnedShape: Selectable + Sized {
   /// The partial shape at a field, never an `Option`: a field is `Option<T::PartialValue>`.
   type PartialValue: Keep<Self::Selector>;
 
-  /// What a missing field becomes: `Some(None)` for `Option<T>`, and `None`, an error, for the rest.
-  /// `at` is where the message begins that lacks it.
-  ///
-  /// It is [`Decode::null`] for code that knows no flavor. So it takes the [`Budget`] alone, which
-  /// [`DecodeCx::budget`] lends. A missing field costs nothing in the input, and in a `Box` it takes
-  /// memory all the same. A pointer charges what it holds before it allocates.
-  ///
-  /// [`complete`](Self::complete) reads no input and is given no budget. Where it meets a missing
-  /// field, it passes 0 and a budget of its own.
-  ///
-  /// # Errors
-  ///
-  /// [`MemoryLimit`](crate::error::DecodeErrorKind::MemoryLimit) at `at`.
-  fn absent(at: usize, budget: &mut Budget) -> Result<Option<Self>, DecodeError>;
-
   /// The value as an element of a partial list.
   fn into_partial(self) -> Self::Partial;
 
   /// The value at a field of a partial message. `None` for a null.
   fn into_partial_value(self) -> Option<Self::PartialValue>;
 
-  /// The way back from [`into_partial`](Self::into_partial).
+  /// The way back from [`into_partial`](Self::into_partial). `budget` pays for what the whole value
+  /// takes more than the partial one did.
+  ///
+  /// The whole can be far larger. A missing null takes memory in a `Box`, and a field that has no
+  /// place in the format stands in the whole type alone. So a budget serves as many values as came
+  /// from one input: a list is completed in one call, `<Vec<T> as OwnedShape>::complete(list, budget)`.
   ///
   /// # Errors
   ///
-  /// [`Incomplete`] when a field is missing that may not be null.
-  fn complete(partial: Self::Partial) -> Result<Self, Incomplete>;
+  /// [`Incomplete`](CompleteError::Incomplete) when a field is missing that may not be null, and
+  /// [`MemoryLimit`](CompleteError::MemoryLimit) when the budget has too little left.
+  fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError>;
 
   /// The way back from [`into_partial_value`](Self::into_partial_value).
   ///
   /// # Errors
   ///
-  /// [`Incomplete`] when a field is missing that may not be null.
-  fn complete_value(partial: Self::PartialValue) -> Result<Self, Incomplete>;
+  /// As for [`complete`](Self::complete).
+  fn complete_value(
+    partial: Self::PartialValue,
+    budget: &mut Budget,
+  ) -> Result<Self, CompleteError>;
+
+  /// What a field stands for that a partial value lacks: `Some(None)` for `Option<T>`. `None`: the type
+  /// has no null, so the value is incomplete.
+  ///
+  /// [`complete`](Self::complete) alone asks this. A decoder asks [`Decode::null`] for a field that did
+  /// not come.
+  ///
+  /// # Errors
+  ///
+  /// [`MemoryLimit`](CompleteError::MemoryLimit) when a pointer needs more memory for the null than is
+  /// left.
+  #[inline]
+  fn absent(budget: &mut Budget) -> Result<Option<Self>, CompleteError> {
+    let _ = budget;
+    Ok(None)
+  }
 }
 
 /// Lets go of what a selector does not want.

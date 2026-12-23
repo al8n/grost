@@ -27,6 +27,18 @@ impl Incomplete {
   }
 }
 
+/// Why a partial value could not be completed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum CompleteError {
+  /// It lacks a field that may not be null.
+  #[error(transparent)]
+  Incomplete(#[from] Incomplete),
+  /// The whole value takes more memory than the partial one did, by more than the budget has left.
+  #[error("the whole value takes more memory than the limit allows")]
+  MemoryLimit,
+}
+
 /// A borrowed message was changed after it was decoded, so nothing can be let go of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("a borrowed message was changed after it was decoded")]

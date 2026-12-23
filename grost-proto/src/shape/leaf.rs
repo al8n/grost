@@ -18,14 +18,6 @@ macro_rules! whole_leaf {
       type PartialValue = Self;
 
       #[inline]
-      fn absent(
-        _: usize,
-        _: &mut $crate::limits::Budget,
-      ) -> Result<Option<Self>, $crate::error::DecodeError> {
-        Ok(None)
-      }
-
-      #[inline]
       fn into_partial(self) -> Self {
         self
       }
@@ -36,12 +28,18 @@ macro_rules! whole_leaf {
       }
 
       #[inline]
-      fn complete(partial: Self) -> Result<Self, $crate::error::Incomplete> {
+      fn complete(
+        partial: Self,
+        _: &mut $crate::limits::Budget,
+      ) -> Result<Self, $crate::error::CompleteError> {
         Ok(partial)
       }
 
       #[inline]
-      fn complete_value(partial: Self) -> Result<Self, $crate::error::Incomplete> {
+      fn complete_value(
+        partial: Self,
+        _: &mut $crate::limits::Budget,
+      ) -> Result<Self, $crate::error::CompleteError> {
         Ok(partial)
       }
     }

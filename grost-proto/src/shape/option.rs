@@ -1,7 +1,7 @@
 use crate::{
   codec::{Decode, Encode, PartialDecode, PartialEncode},
   context::{DecodeCx, SizeCx, WriteCx},
-  error::{DecodeError, Edited, EncodeError, Incomplete},
+  error::{CompleteError, DecodeError, Edited, EncodeError},
   flavor::Flavor,
   limits::Budget,
   marker::{NullMarker, Wire},
@@ -18,7 +18,7 @@ impl<T: OwnedShape + Selectable<Null = Never>> OwnedShape for Option<T> {
   type Partial = Option<T::Partial>;
   type PartialValue = T::PartialValue;
 
-  fn absent(_: usize, _: &mut Budget) -> Result<Option<Self>, DecodeError> {
+  fn absent(_: &mut Budget) -> Result<Option<Self>, CompleteError> {
     Ok(Some(None))
   }
 
@@ -30,12 +30,15 @@ impl<T: OwnedShape + Selectable<Null = Never>> OwnedShape for Option<T> {
     self.and_then(T::into_partial_value)
   }
 
-  fn complete(partial: Self::Partial) -> Result<Self, Incomplete> {
-    partial.map(T::complete).transpose()
+  fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
+    partial.map(|value| T::complete(value, budget)).transpose()
   }
 
-  fn complete_value(partial: Self::PartialValue) -> Result<Self, Incomplete> {
-    T::complete_value(partial).map(Some)
+  fn complete_value(
+    partial: Self::PartialValue,
+    budget: &mut Budget,
+  ) -> Result<Self, CompleteError> {
+    T::complete_value(partial, budget).map(Some)
   }
 }
 

@@ -101,15 +101,12 @@ fn a_null() {
   assert_eq!(nulls::<Box<Option<u32>>>(), (true, true, true));
   assert_eq!(nulls::<Rc<Option<String>>>(), (true, true, true));
 
-  let budget = &mut Budget::new(Limits::DEFAULT);
-  assert_eq!(u32::absent(0, budget), Ok(None));
-  assert_eq!(<Vec<u32>>::absent(0, budget), Ok(None));
-  assert_eq!(<Box<u32>>::absent(0, budget), Ok(None));
-  assert_eq!(<Option<u32>>::absent(0, budget), Ok(Some(None)));
-  assert_eq!(
-    <Box<Option<u32>>>::absent(0, budget),
-    Ok(Some(Box::new(None)))
-  );
+  let budget = &mut Budget::default();
+  assert_eq!(u32::absent(budget), Ok(None));
+  assert_eq!(<Vec<u32>>::absent(budget), Ok(None));
+  assert_eq!(<Box<u32>>::absent(budget), Ok(None));
+  assert_eq!(<Option<u32>>::absent(budget), Ok(Some(None)));
+  assert_eq!(<Box<Option<u32>>>::absent(budget), Ok(Some(Box::new(None))));
 }
 
 /// A missing field costs what its pointer holds, before that is allocated.
@@ -119,12 +116,12 @@ fn what_a_missing_field_is_charged() {
   fn costs<T: OwnedShape>(cost: usize) {
     let limit = |memory| Budget::new(Limits::DEFAULT.with_element_memory(memory));
     let budget = &mut limit(2 * cost);
-    assert!(matches!(T::absent(1, budget), Ok(Some(_))));
-    assert!(matches!(T::absent(2, budget), Ok(Some(_))));
+    assert!(matches!(T::absent(budget), Ok(Some(_))));
+    assert!(matches!(T::absent(budget), Ok(Some(_))));
     assert_eq!(*budget, limit(0));
     if cost > 0 {
-      let refused = DecodeError::new(DecodeErrorKind::MemoryLimit, 7);
-      assert_eq!(T::absent(7, &mut limit(cost - 1)).err(), Some(refused));
+      let refused = T::absent(&mut limit(cost - 1)).err();
+      assert_eq!(refused, Some(CompleteError::MemoryLimit));
     }
   }
   let pointer = size_of::<Box<u32>>();
@@ -151,7 +148,7 @@ fn a_cow_owns() {
   assert!(matches!(&read, Cow::Owned(owned) if *owned == text));
 
   let part: Cow<'static, str> = read.into_partial();
-  let whole = <Cow<'static, str> as OwnedShape>::complete(part).unwrap();
+  let whole = <Cow<'static, str> as OwnedShape>::complete(part, &mut Budget::default()).unwrap();
   assert!(matches!(whole, Cow::Owned(_)));
 
   let input = bytes(&whole);

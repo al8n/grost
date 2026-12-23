@@ -1,6 +1,6 @@
 //! What one input may cost.
 
-use crate::error::{DecodeError, DecodeErrorKind};
+use crate::error::{CompleteError, DecodeError, DecodeErrorKind};
 
 /// What one input may cost. Each limit is checked before the cost is paid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -49,7 +49,8 @@ impl Limits {
   }
 
   /// Sets how many bytes the elements of all containers together may take in memory. An element of
-  /// one byte in the input can take many more than that here.
+  /// one byte in the input can take many more than that here. A partial value that is completed is
+  /// counted too, by how much it grows.
   #[inline]
   #[must_use]
   pub const fn with_element_memory(self, bytes: usize) -> Self {
@@ -77,7 +78,7 @@ impl Default for Limits {
   }
 }
 
-/// What is left of the [`Limits`] while one input is read.
+/// What is left of the [`Limits`] while one input is read, or while partial values are completed.
 ///
 /// A refused charge takes nothing. The `offset` of each charge is the place in the input that the
 /// error names.
@@ -120,6 +121,23 @@ impl Budget {
     Ok(())
   }
 
+  /// Takes the memory by which `count` values grow, each an `Old` that becomes a `New`. It is nothing
+  /// where a `New` is no larger. For what was not there, `Old` is `()`. Call it before you make room.
+  ///
+  /// # Errors
+  ///
+  /// [`MemoryLimit`](CompleteError::MemoryLimit) when less is left, or when the product does not fit a
+  /// `usize`.
+  #[inline]
+  pub fn charge_growth<Old, New>(&mut self, count: usize) -> Result<(), CompleteError> {
+    let left = size_of::<New>()
+      .saturating_sub(size_of::<Old>())
+      .checked_mul(count)
+      .and_then(|bytes| self.element_memory.checked_sub(bytes));
+    self.element_memory = left.ok_or(CompleteError::MemoryLimit)?;
+    Ok(())
+  }
+
   /// Takes `count` unknown fields. Call it before you keep them.
   ///
   /// # Errors
@@ -152,6 +170,14 @@ impl Budget {
   #[inline]
   pub fn leave(&mut self) {
     self.depth = self.depth.saturating_add(1);
+  }
+}
+
+/// All of the default limits.
+impl Default for Budget {
+  #[inline]
+  fn default() -> Self {
+    Self::new(Limits::DEFAULT)
   }
 }
 

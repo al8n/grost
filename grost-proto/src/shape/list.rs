@@ -64,7 +64,7 @@ mod owned {
   use crate::{
     codec::{Decode, Each, PartialDecode, Put, ReadList},
     context::DecodeCx,
-    error::{DecodeError, Edited, Incomplete},
+    error::{CompleteError, DecodeError, Edited},
     limits::Budget,
     shape::{IntoOwnedList, IntoOwnedShape, Keep, OwnedShape, Shape},
   };
@@ -147,14 +147,10 @@ mod owned {
     }
   }
 
+  /// An empty list is written, so a missing one is an error, and `absent` keeps its body.
   impl<T: OwnedShape> OwnedShape for Vec<T> {
     type Partial = Vec<T::Partial>;
     type PartialValue = Vec<T::Partial>;
-
-    /// An empty list is written, so a missing one is an error.
-    fn absent(_: usize, _: &mut Budget) -> Result<Option<Self>, DecodeError> {
-      Ok(None)
-    }
 
     fn into_partial(self) -> Self::Partial {
       self.into_iter().map(T::into_partial).collect()
@@ -164,12 +160,27 @@ mod owned {
       Some(self.into_partial())
     }
 
-    fn complete(partial: Self::Partial) -> Result<Self, Incomplete> {
-      partial.into_iter().map(T::complete).collect()
+    fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
+      budget.charge_growth::<T::Partial, T>(partial.len())?;
+      let count = partial.len();
+      let items = partial.into_iter().map(|item| T::complete(item, budget));
+      if size_of::<T>() <= size_of::<T::Partial>() {
+        // Where the two are alike, this stays in the memory of the partial list.
+        return items.collect();
+      }
+      // A `Vec` that grew by itself could take twice what was charged.
+      let mut list = Vec::with_capacity(count);
+      for item in items {
+        list.push(item?);
+      }
+      Ok(list)
     }
 
-    fn complete_value(partial: Self::PartialValue) -> Result<Self, Incomplete> {
-      Self::complete(partial)
+    fn complete_value(
+      partial: Self::PartialValue,
+      budget: &mut Budget,
+    ) -> Result<Self, CompleteError> {
+      Self::complete(partial, budget)
     }
   }
 
