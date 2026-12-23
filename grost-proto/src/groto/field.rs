@@ -309,13 +309,14 @@ impl<'de, C> Fill<'de, C> {
   /// reads a packed record, `one` an element, and `null` makes a null one, as
   /// [`Decode::null`](crate::codec::Decode::null) does.
   ///
-  /// First it is asked whether such a record may stand here, then whether the policy takes it, and then
-  /// the value is read. So a record that is refused as a whole is not read.
+  /// First it is asked whether such a record may stand here, then whether the policy takes it, then
+  /// whether its frame is right, and the memory last. So a record that the policy refuses is not read,
+  /// and [`MemoryLimit`](DecodeErrorKind::MemoryLimit) is named only when nothing else is wrong yet.
   ///
   /// # Errors
   ///
   /// - [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) for a null element where
-  ///   `null` answers `None`, and [`DuplicateField`](DecodeErrorKind::DuplicateField) and
+  ///   `ids` know no null, or `null` answers `None`, and [`DuplicateField`](DecodeErrorKind::DuplicateField) and
   ///   [`MixedDelivery`](DecodeErrorKind::MixedDelivery) by the policy, each at the start of the record;
   /// - [`InvalidExtension`](DecodeErrorKind::InvalidExtension) for a null element with a length;
   /// - those of `whole`, `one`, `null` and [`Grow`].
@@ -339,11 +340,10 @@ impl<'de, C> Fill<'de, C> {
   {
     let at = before.offset();
     let refused = |kind| DecodeError::new(kind, at);
-    let null = if form == Form::NullElement {
-      Some(null(at, cx)?.ok_or(refused(DecodeErrorKind::UnexpectedNullElement))?)
-    } else {
-      None
-    };
+    let null_element = form == Form::NullElement;
+    if null_element && !ids.nullable() {
+      return Err(refused(DecodeErrorKind::UnexpectedNullElement));
+    }
 
     let form = match form {
       Form::Value | Form::Packed => Form::Packed,
@@ -378,12 +378,12 @@ impl<'de, C> Fill<'de, C> {
       });
       return Ok(());
     }
-    let item = match null {
-      Some(item) => {
-        r.skip(Key::new(ids.null().identifier(), NULL_ELEMENT))?;
-        item
-      }
-      None => one(r, cx)?,
+    let item = if null_element {
+      // Its frame first, and then what it takes in memory.
+      r.skip(Key::new(ids.null().identifier(), NULL_ELEMENT))?;
+      null(at, cx)?.ok_or(refused(DecodeErrorKind::UnexpectedNullElement))?
+    } else {
+      one(r, cx)?
     };
     let record = self.stretch(ids, r);
     C::grow(&mut self.container, item, at, record, cx)

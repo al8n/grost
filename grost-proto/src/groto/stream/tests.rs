@@ -1,5 +1,6 @@
 use core::fmt::Debug;
 use std::{
+  boxed::Box,
   collections::{BTreeMap, BTreeSet},
   string::String,
   vec,
@@ -322,6 +323,56 @@ fn the_policy_is_asked_before_the_value() {
     &[0x1b, 0x01, 0x00, 0x1b, 0x05, 0x02, 1, 0, 0, 0],
     [Err((DuplicateField, 3)), Err(wrong), Err(wrong)],
   );
+}
+
+/// What a null takes in memory is asked for last, when nothing else is wrong with its record.
+#[test]
+fn the_policy_stands_before_the_memory() {
+  type Item = Box<Option<u32>>;
+  let list = |body: &[u8], common| elements::<Vec<Item>, Item>(3, body, common);
+  // What an element of a packed record takes: the pointer in the list, and what it points to.
+  let one = size_of::<Item>() + size_of::<Option<u32>>();
+  const BODY: [u8; 10] = [0x1b, 0x05, 0x02, 7, 0, 0, 0, 0x1f, 0x02, 0x00];
+  let seven: Item = Box::new(Some(7));
+  let null: Item = Box::new(None);
+
+  for (memory, expected) in [
+    (
+      one,
+      [
+        Err((MixedDelivery, 7)),
+        Err((MemoryLimit, 7)),
+        Err((MemoryLimit, 7)),
+      ],
+    ),
+    (
+      1 << 10,
+      [
+        Err((MixedDelivery, 7)),
+        Ok(Some(vec![null.clone()])),
+        Ok(Some(vec![seven.clone(), null.clone()])),
+      ],
+    ),
+  ] {
+    for (policy, expected) in [Refuse, LastWins, ProtobufMerge].into_iter().zip(expected) {
+      let said = list(&BODY, within(memory).with_duplicates(policy));
+      assert_eq!(said, expected, "{policy:?} within {memory}");
+    }
+  }
+
+  for policy in [Refuse, LastWins, ProtobufMerge] {
+    let common = within(0).with_duplicates(policy);
+    assert_eq!(
+      list(&[0x1f, 0x02, 0x01, 0x00], common),
+      Err((InvalidExtension, 2))
+    );
+    // Where the elements have no null, that is what is wrong, whatever came before.
+    let common = Common::default().with_duplicates(policy);
+    assert_eq!(
+      sizes(&[0x1b, 0x05, 0x01, 1, 0, 0, 0, 0x1f, 0x02, 0x00], common),
+      Err((UnexpectedNullElement, 7))
+    );
+  }
 }
 
 /// The same key, and the same element, are refused under every policy.
