@@ -3,9 +3,12 @@
 //! A packed list holds its numbers bare. They begin at an address that nothing aligns, so a list
 //! cannot be borrowed as a slice. [`Numbers`] is the view that is borrowed in its place.
 
-use core::num::{
-  NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroU8, NonZeroU16, NonZeroU32,
-  NonZeroU64, NonZeroU128,
+use core::{
+  fmt::{self, Debug, Formatter},
+  num::{
+    NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroU8, NonZeroU16, NonZeroU32,
+    NonZeroU64, NonZeroU128,
+  },
 };
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -258,13 +261,13 @@ pub(crate) enum Layout {
 /// Without one the view keeps the stretch of the message that holds those records, and walks it: each
 /// access reads the records in front of its element, those of other fields too. Such a list cannot be
 /// added to a packed one.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Numbers<'a, E> {
   count: usize,
   form: Form<'a, E>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Form<'a, E> {
   /// The values, with a zero for each null, and the bitmap if something is null.
   Packed {
@@ -288,6 +291,13 @@ enum Form<'a, E> {
 
 /// The layout, the bitmap and the values of a packed list.
 pub(crate) type Stands<'a> = (Layout, Option<&'a [u8]>, &'a [u8]);
+
+/// The elements, and nothing of what stands between them.
+impl<E: NumberItem + Debug> Debug for Numbers<'_, E> {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    f.debug_list().entries(self.iter()).finish()
+  }
+}
 
 type RawOf<E> = <<E as NumberItem>::Number as Number>::Raw;
 
@@ -522,8 +532,15 @@ impl<'a, T: Plain> Numbers<'a, Option<T>> {
 }
 
 /// The elements of [`Numbers`], one after another.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NumbersIter<'n, E>(Slots<'n, E>);
+
+/// The elements that are left.
+impl<E: NumberItem + Debug> Debug for NumbersIter<'_, E> {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+    f.debug_list().entries(self.clone()).finish()
+  }
+}
 
 impl<E: NumberItem> Iterator for NumbersIter<'_, E> {
   type Item = E;
@@ -547,7 +564,7 @@ impl<E: NumberItem> core::iter::FusedIterator for NumbersIter<'_, E> {}
 
 /// One item for each place in the list, so that a number that is refused moves no other one. The
 /// inner `None` is such a number.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Slots<'n, E> {
   at: usize,
   count: usize,

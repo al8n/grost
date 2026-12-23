@@ -1,6 +1,8 @@
 //! A list of numbers that came as one record for each element. With a heap the view holds the
 //! numbers, and without one it walks the records. No test here needs the heap for its own sake.
 
+use core::fmt::{self, Debug, Write};
+
 use crate::{
   codec::{Decode, Encode},
   context::{Common, DecodeCx, DuplicateFieldPolicy, WriteCx},
@@ -70,6 +72,25 @@ fn within(memory: usize) -> Common {
   Common::default().with_limits(Limits::DEFAULT.with_element_memory(memory))
 }
 
+/// `Debug` says `text`. It is compared as it is written, so that this needs no heap.
+#[track_caller]
+fn prints(value: &dyn Debug, text: &str) {
+  struct Rest<'t>(&'t str);
+  impl Write for Rest<'_> {
+    fn write_str(&mut self, part: &str) -> fmt::Result {
+      self.0 = self.0.strip_prefix(part).ok_or(fmt::Error)?;
+      Ok(())
+    }
+  }
+  let mut rest = Rest(text);
+  assert!(
+    write!(rest, "{value:?}").is_ok(),
+    "what is left of {text}: {}",
+    rest.0
+  );
+  assert_eq!(rest.0, "");
+}
+
 /// The elements 1, null and 300, with a record of another field between the first two.
 const STREAM: &[u8] = &[0x18, 0x01, 0x08, 0x09, 0x1f, 0x02, 0x00, 0x18, 0xac, 0x02];
 
@@ -86,6 +107,11 @@ fn the_view_of_a_stream() {
   assert_eq!(view.get(3), None);
   assert!(view.iter().eq(list));
   assert!(view.parts().is_none());
+
+  prints(&view, "[Some(1), None, Some(300)]");
+  let mut left = view.iter();
+  assert_eq!(left.next(), Some(Some(1)));
+  prints(&left, "[None, Some(300)]");
 
   // As a stream again, without the record of the other field.
   let context = Context::default();
