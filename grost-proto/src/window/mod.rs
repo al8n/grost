@@ -107,13 +107,18 @@ impl<'b> Window<'b> {
 
   /// Runs `f` over a window on `memory`, and gives back the front that was written.
   ///
-  /// `memory` is a `&mut [u8]` or a `&mut [MaybeUninit<u8>]`. The result begins where `memory`
-  /// begins, so its length says how much of `memory` is initialised now.
+  /// `memory` is a `&mut [u8]` or a `&mut [MaybeUninit<u8>]`. The result begins at the address
+  /// where `memory` begins, and its length says how many bytes at the front of `memory` are sure to
+  /// be initialised now. To go back to `memory`, use that length and a pointer of your own, and not
+  /// the result's: an empty result may be a slice of other memory.
   ///
   /// # Errors
   ///
   /// What `f` answers, and [`WriterReplaced`](EncodeError::WriterReplaced) when the window that `f`
-  /// leaves behind is not over `memory`. After an error, assume nothing about what `memory` holds.
+  /// leaves behind is not over the front of `memory`. If that window has written nothing, it may
+  /// pass all the same, and the result is empty.
+  ///
+  /// After an error, assume nothing about what `memory` holds.
   pub fn fill<E: From<EncodeError>>(
     memory: impl Into<&'b mut UninitSlice>,
     f: impl FnOnce(&mut Self) -> Result<(), E>,
