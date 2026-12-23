@@ -92,8 +92,17 @@ fn row_07_tag_taken() {
 
 #[test]
 fn row_08_skip_stands_alone() {
-  check(&one("skip, «tag» = 1", "u32"), &["`skip` stands alone"]);
-  check(&one("«tag» = 1, skip", "u32"), &["`skip` stands alone"]);
+  let had =
+    "`skip` stands alone. If the field had tag 3 until now, write `reserved(3)` at the type";
+  check(&one("skip, «tag» = 3", "u32"), &[had]);
+  check(&one("«tag» = 3, skip", "u32"), &[had]);
+  check(&one("skip, «bytes», tag = 3", "Vec<u8>"), &[had]);
+  check(
+    &one("skip, «bogus», «tag» = 3", "u32"),
+    &[&format!("unknown word `bogus`. {RUST_WORDS}"), had],
+  );
+  check(&one("skip, «tag» = 0", "u32"), &["`skip` stands alone"]);
+  check(&one("skip, «bytes»", "Vec<u8>"), &["`skip` stands alone"]);
 }
 
 #[test]
@@ -445,6 +454,33 @@ fn row_29_a_word_with_the_wrong_value() {
     &["`repr` takes a word: `repr = i32`"],
   );
   check(
+    "#[grost(«repr» = \"i32\")] enum E {}",
+    &["`repr` takes a word: `repr = i32`"],
+  );
+  for words in ["«json»()", "«json»(3)"] {
+    check(
+      &format!("#[grost(flavors(groto, json))] struct S {{ #[grost(tag = 1, {words})] a: u32 }}"),
+      &["`json` takes words in parentheses: `json(..)`"],
+    );
+  }
+  for words in ["«implementors»()", "«implementors»(1)"] {
+    check(
+      &format!("#[grost(interface, {words})] struct S {{}}"),
+      &["`implementors` takes types in parentheses: `implementors(User, Post)`"],
+    );
+  }
+  for value in [
+    Value::Word(Spanned::new("i32".to_owned(), 8)),
+    Value::Integer(Spanned::new(3, 8)),
+    Value::Bare,
+  ] {
+    let entries = [word("repr", 7, value)];
+    assert_eq!(
+      schema_type(ItemKind::Enum, &entries),
+      [(7, "`repr` takes a string: `repr: \"i32\"`".to_owned())]
+    );
+  }
+  check(
     &one("tag = 1, «default» = 3", "u32"),
     &["`default` takes a path: `default = some::path`"],
   );
@@ -534,7 +570,7 @@ fn row_50_repr_off_an_enum() {
 
 #[test]
 fn row_51_no_type_of_numbers() {
-  for value in ["u64", "isize", "\"i32\""] {
+  for value in ["u64", "isize"] {
     check(
       &format!("#[grost(repr = «{value}»)] enum E {{ #[grost(number = 1)] A }}"),
       &["the numbers of an enum are `u8`, `u16`, `u32`, `i8`, `i16` or `i32`"],
@@ -1162,8 +1198,8 @@ fn row_66_default_in_a_directive() {
 
 #[test]
 fn row_63_a_borrow_in_a_type_without_a_lifetime() {
-  let text = "`Config` has no lifetime, and this field borrows. Write a type that owns, such as \
-              `String`, or give the type a lifetime: `Config<'a>`, and `&'a str` here";
+  let text = "`Config` has no lifetime, and this borrows. Write a type that owns, such as `String`, \
+              or give the type a lifetime: `Config<'a>`, and `'a` here";
   for ty in [
     "«&»'static str",
     "Vec<«&»'static str>",
@@ -1303,6 +1339,62 @@ fn row_71_a_list_of_messages_keeps_nothing() {
   );
 }
 
+#[test]
+fn row_70_unknown_inline_on_what_has_no_fields() {
+  let text = |word: &str, kind: &str| {
+    format!("`{word}` is about the fields that a message does not know, and {kind} has no fields")
+  };
+  check(
+    "#[grost(«unknown_inline» = 64)] enum E {}",
+    &[&text("unknown_inline", "an enum")],
+  );
+  check(
+    "#[grost(«unknown_inline» = 64)] enum E { #[grost(number = 1)] A(X) }",
+    &[&text("unknown_inline", "a union")],
+  );
+  let entries = [word(
+    "unknownInline",
+    7,
+    Value::Integer(Spanned::new(64, 8)),
+  )];
+  assert_eq!(
+    schema_type(ItemKind::Union, &entries),
+    [(7, text("unknownInline", "a union"))]
+  );
+}
+
+#[test]
+fn row_72_an_attribute_without_parentheses() {
+  let text = "`grost` takes words in parentheses: `#[grost(..)]`";
+  check("struct S { #[«grost»] #[grost(tag = 1)] a: u32 }", &[text]);
+  check(
+    "struct S { #[«grost»[tag = 2]] #[grost(tag = 1)] a: u32 }",
+    &[text],
+  );
+  check(
+    "struct S { #[«grost»{tag = 2}] #[grost(tag = 1)] a: u32 }",
+    &[text],
+  );
+}
+
+/// `groups` words, each of which opens a group around the next. A word's position is its depth.
+fn nested(groups: usize) -> Vec<Entry<usize>> {
+  let mut inner = Vec::new();
+  for depth in (0..groups).rev() {
+    inner = vec![word("list", depth, Value::Group(inner))];
+  }
+  inner
+}
+
+#[test]
+fn row_73_words_that_nest_too_deeply() {
+  assert!(schema(false, &nested(32)).is_empty());
+  assert_eq!(
+    schema(false, &nested(33)),
+    [(32, "the words nest too deeply".to_owned())]
+  );
+}
+
 // What the rows leave to be said.
 
 #[test]
@@ -1351,6 +1443,9 @@ fn words_that_are_no_words() {
 
 #[test]
 fn words_nest_no_deeper_than_a_type() {
+  let words = |groups: usize| format!("tag = 1, {}{}", "list(".repeat(groups), ")".repeat(groups));
+  assert!(common::parse_src(&one(&words(32), "u32")).is_ok());
+  assert!(common::parse_src(&one(&words(33), "u32")).is_err());
   let words = format!("tag = 1, {}{}", "list(".repeat(40), ")".repeat(40));
   let error = common::parse_src(&one(&words, "u32")).expect_err("too deep");
   assert_eq!(error.to_string(), "the words nest too deeply");

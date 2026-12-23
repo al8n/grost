@@ -105,6 +105,8 @@ pub(crate) enum Takes {
   Nothing,
   /// A word. The field is one that the word accepts.
   Word(&'static str),
+  /// A string. The field is one that the word accepts.
+  Quoted(&'static str),
   /// A path.
   Path,
   /// Nothing, or words in parentheses.
@@ -176,8 +178,8 @@ pub(crate) enum RefusalKind {
   TagRange,
   /// A tag that another field has. The tag and that field.
   TagTaken(u32, String),
-  /// A word beside `skip`.
-  SkipNotAlone,
+  /// A word beside `skip`, and the tag among the words.
+  SkipNotAlone(Option<u32>),
   /// Two leaf words on one layer. The first.
   TwoLeafWords(LeafWord),
   /// A word that describes an integer, on a layer that is a leaf.
@@ -286,6 +288,13 @@ pub(crate) enum RefusalKind {
   UnknownVariantShape(Opened),
   /// A number on the `unknown` variant.
   NumberOnUnknownVariant,
+  /// `unknown_inline` on an enum or a union.
+  UnknownInlineMisplaced {
+    /// The word, as it was written.
+    word: String,
+    /// Whether the type is a union.
+    union: bool,
+  },
   /// `keep_source` on an enum or a union. The word, as it was written.
   KeepSourceMisplaced(String),
   /// `keep_source` on a field that is no list, set or map.
@@ -372,7 +381,16 @@ impl fmt::Display for RefusalKind {
       }
       Self::TagRange => f.write_str("a tag runs from 1 to 536870911"),
       Self::TagTaken(tag, field) => write!(f, "tag {tag} belongs to the field `{field}`"),
-      Self::SkipNotAlone => f.write_str("`skip` stands alone"),
+      Self::SkipNotAlone(tag) => {
+        f.write_str("`skip` stands alone")?;
+        if let Some(tag) = tag {
+          write!(
+            f,
+            ". If the field had tag {tag} until now, write `reserved({tag})` at the type"
+          )?;
+        }
+        Ok(())
+      }
       Self::TwoLeafWords(first) => write!(
         f,
         "a layer has one leaf word, and this one has `{}`",
@@ -456,6 +474,9 @@ impl fmt::Display for RefusalKind {
         }
         Takes::Nothing => write!(f, "`{word}` takes no value"),
         Takes::Word(example) => write!(f, "`{word}` takes a word: `{word} = {example}`"),
+        Takes::Quoted(example) => {
+          write!(f, "`{word}` takes a string: `{word}: \"{example}\"`")
+        }
         Takes::Path => write!(f, "`{word}` takes a path: `{word} = some::path`"),
         Takes::Layers => write!(
           f,
@@ -475,8 +496,8 @@ impl fmt::Display for RefusalKind {
       ),
       Self::BorrowsWithoutLifetime(name) => write!(
         f,
-        "`{name}` has no lifetime, and this field borrows. Write a type that owns, such as \
-         `String`, or give the type a lifetime: `{name}<'a>`, and `&'a str` here"
+        "`{name}` has no lifetime, and this borrows. Write a type that owns, such as `String`, or \
+         give the type a lifetime: `{name}<'a>`, and `'a` here"
       ),
       Self::BorrowOfNoCow => f.write_str(
         "`borrow` stands on a field that holds a `Cow`, which owns what is read without the word",
@@ -563,6 +584,13 @@ impl fmt::Display for RefusalKind {
         f.write_str("a union has one `unknown` variant, and it holds a `u32` and its bytes")
       }
       Self::NumberOnUnknownVariant => f.write_str("the `unknown` variant has no number"),
+      Self::UnknownInlineMisplaced { word, union } => {
+        let kind = if *union { "a union" } else { "an enum" };
+        write!(
+          f,
+          "`{word}` is about the fields that a message does not know, and {kind} has no fields"
+        )
+      }
       Self::KeepSourceMisplaced(word) => {
         write!(f, "`{word}` is a word of a message, or of a field")
       }

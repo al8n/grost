@@ -3,7 +3,7 @@
 use proc_macro2::Span;
 
 use crate::{
-  entry::{Entry, Spanned, Value},
+  entry::{Entry, Spanned, Value, too_deep},
   item::{ItemKind, TypeCx, TypeOptions, type_words_into},
   layer::{
     At, Inside, Layer, LayerWord, LeafWord, Level, Reader, Shape, TypeShape, is_field_word, written,
@@ -265,6 +265,11 @@ pub fn field<S: Clone>(
   entries: &[Entry<S>],
   cx: &FieldCx<S>,
 ) -> Result<KeptField<S>, Vec<Refusal<S>>> {
+  // Before anything walks the words, or copies them.
+  if let Some(deep) = too_deep(entries) {
+    let at = deep.word().span().clone();
+    return Err(vec![Refusal::new(RefusalKind::TooDeep, at)]);
+  }
   let mut refusals = Vec::new();
   let model = read(entries, cx, &mut refusals);
   if refusals.is_empty() {
@@ -483,9 +488,12 @@ pub(crate) fn read<S: Clone>(
   });
 
   let json = own.json.map_or_else(Vec::new, |entry| {
-    let Value::Group(words) = entry.value() else {
-      reader.wrong_value(entry, Takes::Group);
-      return Vec::new();
+    let words = match entry.value() {
+      Value::Group(words) if !words.is_empty() => words,
+      _ => {
+        reader.wrong_value(entry, Takes::Group);
+        return Vec::new();
+      }
     };
     if !cx.flavors.json() {
       reader.refuse_word(RefusalKind::NoJsonFlavor, entry);
@@ -544,6 +552,12 @@ pub(crate) fn skip<S: Clone>(
     flavors,
     refusals,
   };
+  // The tag that the field had, if the words still say it.
+  let tag = entries
+    .iter()
+    .filter(|entry| entry.word().value() == "tag")
+    .find_map(|entry| read_tag(entry).ok())
+    .map(|tag| *tag.value());
   let mut skip: Option<&Entry<S>> = None;
   let mut beside = false;
   for entry in entries {
@@ -558,7 +572,7 @@ pub(crate) fn skip<S: Clone>(
     } else if !is_field_word(word, reader.front) {
       reader.unknown(entry, Level::Field);
     } else if !beside {
-      reader.refuse_word(RefusalKind::SkipNotAlone, entry);
+      reader.refuse_word(RefusalKind::SkipNotAlone(tag), entry);
       beside = true;
     }
   }

@@ -73,3 +73,21 @@ pub enum Value<S> {
   /// `list(..)`, or `list: {..}`.
   Group(Vec<Entry<S>>),
 }
+
+/// How deeply words may nest. A field's type has a few layers.
+pub(crate) const MAX_DEPTH: usize = 32;
+
+/// A word that opens a group at [`MAX_DEPTH`] or deeper, where the words of `entries` have depth 0.
+/// It keeps a list of what is still to visit: a caller's words can nest without end.
+pub(crate) fn too_deep<S>(entries: &[Entry<S>]) -> Option<&Entry<S>> {
+  let mut open: Vec<(&Entry<S>, usize)> = entries.iter().map(|entry| (entry, 0)).collect();
+  while let Some((entry, depth)) = open.pop() {
+    if let Value::Group(inner) = entry.value() {
+      if depth >= MAX_DEPTH {
+        return Some(entry);
+      }
+      open.extend(inner.iter().map(|inner| (inner, depth + 1)));
+    }
+  }
+  None
+}

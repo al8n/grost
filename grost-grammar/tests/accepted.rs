@@ -154,7 +154,7 @@ fn a_type_with_json_alone_needs_no_tag() {
 #[test]
 fn two_attributes_say_what_one_says() {
   let two = "struct S { #[grost(tag = 3)] #[grost(bytes)] a: Vec<u8> }";
-  let bare = "struct S { #[grost] #[grost()] #[grost(tag = 3, bytes)] a: Vec<u8> }";
+  let bare = "struct S { #[grost()] #[grost(tag = 3, bytes)] a: Vec<u8> }";
   assert_eq!(first_field(two), "3 bytes");
   assert_eq!(first_field(bare), "3 bytes");
 }

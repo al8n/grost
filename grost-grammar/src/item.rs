@@ -688,11 +688,16 @@ impl<'e, S: Clone> TypeWords<'e, S> {
         refuse(&mut self.implementors, Fault::ImplementorsWithoutInterface);
       }
     }
-    if matches!(kind, ItemKind::Enum | ItemKind::Union)
-      && let Some(entry) = self.keep_source.take()
-    {
-      let word = entry.word().value().clone();
-      out.word(RefusalKind::KeepSourceMisplaced(word), entry);
+    let union = kind == ItemKind::Union;
+    if union || kind == ItemKind::Enum {
+      if let Some(entry) = self.keep_source.take() {
+        let word = entry.word().value().clone();
+        out.word(RefusalKind::KeepSourceMisplaced(word), entry);
+      }
+      if let Some(entry) = self.unknown_inline.take() {
+        let word = entry.word().value().clone();
+        out.word(RefusalKind::UnknownInlineMisplaced { word, union }, entry);
+      }
     }
   }
 
@@ -757,14 +762,19 @@ fn read_repr<S: Clone>(
 ) -> Option<Spanned<Repr, S>> {
   let rust = front == Front::Rust;
   let (written, span) = match entry.value() {
-    Value::Word(word) => (rust.then_some(word.value()), word.span()),
-    Value::Text(text) => ((!rust).then_some(text.value()), text.span()),
+    Value::Word(word) if rust => (word.value(), word.span()),
+    Value::Text(text) if !rust => (text.value(), text.span()),
     _ => {
-      out.wrong_value(entry, Takes::Word("i32"));
+      let takes = if rust {
+        Takes::Word("i32")
+      } else {
+        Takes::Quoted("i32")
+      };
+      out.wrong_value(entry, takes);
       return None;
     }
   };
-  match written.and_then(|written| Repr::from_written(written)) {
+  match Repr::from_written(written) {
     Some(repr) => Some(Spanned::new(repr, span.clone())),
     None => {
       out.add(RefusalKind::UnknownRepr, span);
@@ -913,9 +923,12 @@ fn implementors(
   let Some(entry) = entry else {
     return Vec::new();
   };
-  let Value::Paths(paths) = entry.value() else {
-    out.wrong_value(entry, Takes::Types);
-    return Vec::new();
+  let paths = match entry.value() {
+    Value::Paths(paths) if !paths.is_empty() => paths,
+    _ => {
+      out.wrong_value(entry, Takes::Types);
+      return Vec::new();
+    }
   };
   for path in paths {
     let mut segments = path.value().segments.iter();

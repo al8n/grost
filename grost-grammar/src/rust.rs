@@ -2,19 +2,16 @@
 
 use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use syn::{
-  Attribute, Data, DeriveInput, Fields, GenericArgument, Ident, Lifetime, Lit, Meta, PathArguments,
-  Type, TypePath, TypeReference,
+  Attribute, Data, DeriveInput, Fields, GenericArgument, Ident, Lifetime, Lit, MacroDelimiter,
+  Meta, PathArguments, Type, TypePath, TypeReference,
 };
 
 use crate::{
-  entry::{Entry, Spanned, Value},
+  entry::{Entry, MAX_DEPTH, Spanned, Value},
   item::{self, Body, FieldItem, Item, ItemModel, VariantItem, plain},
   layer::{Inside, Layer, LeafWord, Shape, TypeShape},
   refusal::{Refusal, RefusalKind},
 };
-
-/// How deeply words may nest. A field's type has a few layers.
-const MAX_DEPTH: usize = 32;
 
 /// Containers of one element, by the last segment of their path.
 const ONE: &[&str] = &[
@@ -157,9 +154,10 @@ fn words_of(attrs: &[Attribute], refusals: &mut Vec<Refusal<Span>>) -> Vec<Entry
       continue;
     }
     match &attr.meta {
-      Meta::Path(_) => {}
-      Meta::List(list) => words.extend(entries(list.tokens.clone(), 0, refusals)),
-      Meta::NameValue(_) => {
+      Meta::List(list) if matches!(list.delimiter, MacroDelimiter::Paren(_)) => {
+        words.extend(entries(list.tokens.clone(), 0, refusals));
+      }
+      _ => {
         let span = syn::spanned::Spanned::span(attr.path());
         refusals.push(Refusal::new(RefusalKind::AttributeForm, span));
       }
@@ -292,6 +290,7 @@ fn grouped(
     return Value::Integers(integers(group.stream()).unwrap_or_default());
   }
   if depth == 0 && word.value() == "implementors" {
+    let before = refusals.len();
     let mut paths = Vec::new();
     for (part, _) in split_types(group.stream()) {
       let span = part.first().map_or_else(|| group.span(), TokenTree::span);
@@ -300,13 +299,23 @@ fn grouped(
         Err(_) => refusals.push(Refusal::new(RefusalKind::ExpectedValue, span)),
       }
     }
+    // A list with no type in it is refused as `implementors()` is, and once.
+    if paths.is_empty() {
+      refusals.truncate(before);
+    }
     return Value::Paths(paths);
   }
   if depth >= MAX_DEPTH {
     refusals.push(Refusal::new(RefusalKind::TooDeep, *word.span()));
     return Value::Group(Vec::new());
   }
-  Value::Group(entries(group.stream(), depth + 1, refusals))
+  let before = refusals.len();
+  let words = entries(group.stream(), depth + 1, refusals);
+  // The same for `json(..)` with no word in it.
+  if depth == 0 && word.value() == "json" && words.is_empty() {
+    refusals.truncate(before);
+  }
+  Value::Group(words)
 }
 
 /// The numbers of a list, or `None` if something in it is no number.
