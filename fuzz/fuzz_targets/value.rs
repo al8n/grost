@@ -7,10 +7,7 @@
 
 mod counting;
 
-use std::{
-  collections::{BTreeMap, BTreeSet},
-  iter,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use grost_proto::{
   codec::{Decode, Encode, Whole},
@@ -158,13 +155,12 @@ where
     Ok((key, value)) => {
       let ids = StreamIds::map(1);
       let mut sizes = SizeCx::new(&context);
-      let entry = iter::once((&key, &value));
+      let map = &[(key, value)][..];
       let mut written =
-        vec![0; stream::map_len::<KM, VM, K, V, _, _>(&ids, entry, &Whole, &mut sizes)];
+        vec![0; stream::map_len::<KM, VM, K, V, _, _>(&ids, map, &Whole, &mut sizes)];
       let mut cx = WriteCx::after(sizes).unwrap();
-      let entry = iter::once((&key, &value));
       let mut out = Out::new(&mut written);
-      stream::write_map::<KM, VM, K, V, _, _>(&ids, entry, &Whole, &mut out, &mut cx).unwrap();
+      stream::write_map::<KM, VM, K, V, _, _>(&ids, map, &Whole, &mut out, &mut cx).unwrap();
       cx.finish().unwrap();
       assert_eq!(
         written[ids.element().as_bytes().len()..],

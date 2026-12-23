@@ -377,12 +377,15 @@ pub trait EachRef<E: ?Sized> {
 
 /// Shows each entry of a map by reference, as often as it is asked. A map is written from it where each
 /// entry has a record of its own.
+///
+/// It is no iterator, for the reason that [`EachRef`] is none.
 pub trait EachEntry<K, V> {
-  /// The entries, in the order of the map.
-  fn entries<'m>(&'m self) -> impl Iterator<Item = (&'m K, &'m V)>
-  where
-    K: 'm,
-    V: 'm;
+  /// Gives each entry to `f`, in the order of the map, until one is refused.
+  ///
+  /// # Errors
+  ///
+  /// The first one of `f`.
+  fn each<X>(&self, f: impl FnMut(&K, &V) -> Result<(), X>) -> Result<(), X>;
 }
 
 /// How a borrowed list is read: `Vec<R>` collects, and a view of numbers keeps the bytes.

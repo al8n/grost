@@ -5,7 +5,6 @@
 
 use std::{
   collections::{BTreeMap, BTreeSet},
-  iter,
   process::Command,
   string::String,
   vec,
@@ -395,13 +394,12 @@ where
     Ok((key, value)) => {
       let ids = StreamIds::map(1);
       let mut sizes = SizeCx::new(&context);
-      let entries = iter::once((&key, &value));
-      let len = stream::map_len::<KM, VM, K, V, _, _>(&ids, entries, &Whole, &mut sizes);
+      let map = &[(key, value)][..];
+      let len = stream::map_len::<KM, VM, K, V, _, _>(&ids, map, &Whole, &mut sizes);
       let mut memory = vec![0; len];
       let mut cx = WriteCx::after(sizes).unwrap();
-      let entries = iter::once((&key, &value));
       let mut out = Out::new(&mut memory);
-      stream::write_map::<KM, VM, K, V, _, _>(&ids, entries, &Whole, &mut out, &mut cx).unwrap();
+      stream::write_map::<KM, VM, K, V, _, _>(&ids, map, &Whole, &mut out, &mut cx).unwrap();
       cx.finish().unwrap();
       // The identifier of the field stands in front of the entry.
       let head = ids.element().as_bytes().len();

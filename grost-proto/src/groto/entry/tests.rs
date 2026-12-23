@@ -1,4 +1,4 @@
-use core::fmt::Debug;
+use core::{fmt::Debug, slice::from_ref};
 use std::{string::String, vec, vec::Vec};
 
 use DecodeErrorKind::{InvalidEntry, InvalidTag, UnexpectedEnd};
@@ -34,16 +34,15 @@ where
   Ok(entry)
 }
 
-fn written<K, V>(entry: &(K, V)) -> Vec<u8>
+fn written<K, V>(entry: &[(K, V)]) -> Vec<u8>
 where
   K: Encodable<Groto> + Encode<Groto, Single<K>>,
   V: Encodable<Groto> + Encode<Groto, Single<V>>,
 {
   let ids = StreamIds::map(1);
-  let entries = || core::iter::once((&entry.0, &entry.1));
   let bytes = both_ways(
-    |cx| map_len::<Single<K>, Single<V>, K, V, _, _>(&ids, entries(), &Whole, cx),
-    |out, cx| write_map::<Single<K>, Single<V>, K, V, _, _>(&ids, entries(), &Whole, out, cx),
+    |cx| map_len::<Single<K>, Single<V>, K, V, _, _>(&ids, entry, &Whole, cx),
+    |out, cx| write_map::<Single<K>, Single<V>, K, V, _, _>(&ids, entry, &Whole, out, cx),
   );
   assert_eq!(bytes[0], 0x0a);
   bytes[1..].to_vec()
@@ -56,7 +55,7 @@ where
   V: Encodable<Groto> + for<'de> Decode<'de, Groto, Single<V>> + PartialEq + Debug,
 {
   let entry = (key, value);
-  assert_eq!(written(&entry), bytes);
+  assert_eq!(written(from_ref(&entry)), bytes);
   assert_eq!(read::<K, V>(bytes), Ok(entry));
   for end in 0..bytes.len() {
     assert!(read::<K, V>(&bytes[..end]).is_err());

@@ -74,24 +74,23 @@ written_map!(Vec<(K, V)>, |map| map
 
 impl<K, V> EachEntry<K, V> for BTreeMap<K, V> {
   #[inline]
-  fn entries<'m>(&'m self) -> impl Iterator<Item = (&'m K, &'m V)>
-  where
-    K: 'm,
-    V: 'm,
-  {
-    self.iter()
+  fn each<X>(&self, mut f: impl FnMut(&K, &V) -> Result<(), X>) -> Result<(), X> {
+    self.iter().try_for_each(|(key, value)| f(key, value))
+  }
+}
+
+impl<K, V> EachEntry<K, V> for [(K, V)] {
+  #[inline]
+  fn each<X>(&self, mut f: impl FnMut(&K, &V) -> Result<(), X>) -> Result<(), X> {
+    self.iter().try_for_each(|(key, value)| f(key, value))
   }
 }
 
 /// A borrowed map.
 impl<K, V> EachEntry<K, V> for Vec<(K, V)> {
   #[inline]
-  fn entries<'m>(&'m self) -> impl Iterator<Item = (&'m K, &'m V)>
-  where
-    K: 'm,
-    V: 'm,
-  {
-    self.iter().map(|entry| (&entry.0, &entry.1))
+  fn each<X>(&self, f: impl FnMut(&K, &V) -> Result<(), X>) -> Result<(), X> {
+    self.as_slice().each(f)
   }
 }
 

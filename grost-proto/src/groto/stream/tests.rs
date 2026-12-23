@@ -134,15 +134,15 @@ where
   )
 }
 
-fn map_written<K, V>(tag: u32, map: &BTreeMap<K, V>) -> Vec<u8>
+fn map_written<K, V>(tag: u32, map: &impl EachEntry<K, V>) -> Vec<u8>
 where
   K: Encodable<Groto>,
   V: Encodable<Groto>,
 {
   let ids = StreamIds::map(tag);
   both_ways(
-    |cx| map_len::<Single<K>, Single<V>, K, V, _, _>(&ids, map.iter(), &Whole, cx),
-    |out, cx| write_map::<Single<K>, Single<V>, K, V, _, _>(&ids, map.iter(), &Whole, out, cx),
+    |cx| map_len::<Single<K>, Single<V>, K, V, _, _>(&ids, map, &Whole, cx),
+    |out, cx| write_map::<Single<K>, Single<V>, K, V, _, _>(&ids, map, &Whole, out, cx),
   )
 }
 
@@ -220,6 +220,23 @@ fn a_stream_from_a_view() {
   assert_eq!(
     list_written::<Option<u32>, _>(3, &view),
     [0x18, 0x01, 0x1f, 0x02, 0x00, 0x18, 0xac, 0x02]
+  );
+}
+
+/// So is a map that makes its entries on the way, and holds none.
+#[test]
+fn a_stream_from_a_map_that_holds_nothing() {
+  struct Squares;
+  impl EachEntry<u32, Option<u32>> for Squares {
+    fn each<X>(&self, mut f: impl FnMut(&u32, &Option<u32>) -> Result<(), X>) -> Result<(), X> {
+      (1..=3).try_for_each(|n| f(&n, &(n != 2).then_some(n * n)))
+    }
+  }
+  assert_eq!(
+    map_written(5, &Squares),
+    [
+      0x2a, 0x04, 0x08, 1, 0x10, 1, 0x2a, 0x02, 0x08, 2, 0x2a, 0x04, 0x08, 3, 0x10, 9
+    ]
   );
 }
 

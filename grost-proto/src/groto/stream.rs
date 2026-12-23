@@ -169,22 +169,21 @@ where
 }
 
 /// How many bytes [`write_map`] writes.
-pub fn map_len<'e, KM, VM, K, V, W, I>(
+pub fn map_len<KM, VM, K, V, C, W>(
   ids: &StreamIds,
-  entries: I,
+  map: &C,
   how: &W,
   cx: &mut SizeCx<'_, Groto>,
 ) -> usize
 where
   KM: Wire<Groto>,
   VM: Wire<Groto>,
-  K: Encode<Groto, KM> + 'e,
-  V: 'e,
+  K: Encode<Groto, KM>,
+  C: EachEntry<K, V> + ?Sized,
   W: ItemWriter<Groto, VM, V>,
-  I: Iterator<Item = (&'e K, &'e V)>,
 {
   let (mut empty, mut bytes) = (true, 0_usize);
-  for (key, value) in entries {
+  let Ok(()) = map.each(|key: &K, value: &V| -> Result<(), Infallible> {
     empty = false;
     let entry = cx.delimited(|cx| {
       let head = const { Head::field::<KM>(1) };
@@ -201,7 +200,8 @@ where
     bytes = bytes
       .saturating_add(ids.element.as_bytes().len())
       .saturating_add(entry);
-  }
+    Ok(())
+  });
   if empty { empty_len(ids) } else { bytes }
 }
 
@@ -214,9 +214,9 @@ where
 /// Those of the writer, of the keys and of `how`, and
 /// [`SizeMismatch`](EncodeError::SizeMismatch) when an entry is another one than it was in the first
 /// pass.
-pub fn write_map<'e, KM, VM, K, V, W, I>(
+pub fn write_map<KM, VM, K, V, C, W>(
   ids: &StreamIds,
-  entries: I,
+  map: &C,
   how: &W,
   out: &mut Out<'_>,
   cx: &mut WriteCx<'_, Groto>,
@@ -224,13 +224,12 @@ pub fn write_map<'e, KM, VM, K, V, W, I>(
 where
   KM: Wire<Groto>,
   VM: Wire<Groto>,
-  K: Encode<Groto, KM> + 'e,
-  V: 'e,
+  K: Encode<Groto, KM>,
+  C: EachEntry<K, V> + ?Sized,
   W: ItemWriter<Groto, VM, V>,
-  I: Iterator<Item = (&'e K, &'e V)>,
 {
   let mut empty = true;
-  for (key, value) in entries {
+  map.each(|key: &K, value: &V| -> Result<(), EncodeError> {
     empty = false;
     out.put(ids.element.as_bytes())?;
     cx.delimited(out, |out, cx| {
@@ -241,8 +240,8 @@ where
         how.write(value, out, cx)?;
       }
       Ok(())
-    })?;
-  }
+    })
+  })?;
   if empty { write_empty(ids, out) } else { Ok(()) }
 }
 
@@ -307,10 +306,8 @@ where
 {
   match (map, want) {
     (None, _) | (_, Want::None) => 0,
-    (Some(map), Want::All) => map_len::<KM, VM, K, V, _, _>(ids, map.entries(), &Whole, cx),
-    (Some(map), Want::Part(part)) => {
-      map_len::<KM, VM, K, V, _, _>(ids, map.entries(), &Select(part), cx)
-    }
+    (Some(map), Want::All) => map_len::<KM, VM, K, V, _, _>(ids, map, &Whole, cx),
+    (Some(map), Want::Part(part)) => map_len::<KM, VM, K, V, _, _>(ids, map, &Select(part), cx),
   }
 }
 
@@ -337,9 +334,9 @@ where
 {
   match (map, want) {
     (None, _) | (_, Want::None) => Ok(()),
-    (Some(map), Want::All) => write_map::<KM, VM, K, V, _, _>(ids, map.entries(), &Whole, out, cx),
+    (Some(map), Want::All) => write_map::<KM, VM, K, V, _, _>(ids, map, &Whole, out, cx),
     (Some(map), Want::Part(part)) => {
-      write_map::<KM, VM, K, V, _, _>(ids, map.entries(), &Select(part), out, cx)
+      write_map::<KM, VM, K, V, _, _>(ids, map, &Select(part), out, cx)
     }
   }
 }
