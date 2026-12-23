@@ -19,7 +19,7 @@ pub(crate) type Refusal = (DecodeErrorKind, usize);
 pub(crate) type Single<T> = <T as Encodable<Groto>>::Single;
 
 /// Runs both passes, and then the second one alone. They have to write the same.
-fn both_ways(
+pub(crate) fn both_ways(
   size: impl Fn(&mut SizeCx<'_, Groto>) -> usize,
   write: impl Fn(&mut Out<'_>, &mut WriteCx<'_, Groto>) -> Result<(), EncodeError>,
 ) -> Vec<u8> {

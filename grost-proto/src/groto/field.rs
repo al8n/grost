@@ -1,8 +1,10 @@
 //! One field of a message: what stands in front of its value, and what a record under its tag is.
 
-use super::{Groto, Key, NULL_ELEMENT, Out, WireType, identifier};
+use super::{
+  Groto, Key, NULL_ELEMENT, Out, Reader, Record, WireType, identifier, stream::StreamIds,
+};
 use crate::{
-  codec::ItemWriter,
+  codec::{Grow, ItemWriter},
   context::{DecodeCx, DuplicateFieldPolicy, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
   marker::Wire,
@@ -265,6 +267,147 @@ impl<const WORDS: usize> Seen<WORDS> {
 
 /// None of them.
 impl<const WORDS: usize> Default for Seen<WORDS> {
+  #[inline]
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+/// One container field, while its message is read.
+///
+/// One message has a container either as one packed record or as any number of elements. What becomes
+/// of anything else is a matter of the [policy](DuplicateFieldPolicy):
+///
+/// | Seen before | A packed record comes | An element comes |
+/// |---|---|---|
+/// | nothing | it is taken | it is taken |
+/// | a packed record | `Refuse`: `DuplicateField`. `LastWins`: it takes the place. `ProtobufMerge`: it is added | `Refuse`: `MixedDelivery`. `LastWins`: the container starts again with it. `ProtobufMerge`: it is added |
+/// | elements | `Refuse`: `MixedDelivery`. `LastWins`: it takes the place. `ProtobufMerge`: it is added | it is added |
+#[derive(Debug)]
+pub struct Fill<'de, C> {
+  container: Option<C>,
+  /// `Packed` or `Element`: what the last record of the field was.
+  last: Option<Form>,
+  /// The reader in front of the first record that `container` holds something of.
+  first: Option<Reader<'de>>,
+}
+
+impl<'de, C> Fill<'de, C> {
+  /// No record has come.
+  #[inline]
+  pub const fn new() -> Self {
+    Self {
+      container: None,
+      last: None,
+      first: None,
+    }
+  }
+
+  /// One record of the field, which has this `form`.
+  ///
+  /// `before` is the reader as it stood in front of the identifier, and `r` stands behind it. `whole`
+  /// reads a packed record, `one` an element, and `null` makes a null one, as
+  /// [`Decode::null`](crate::codec::Decode::null) does.
+  ///
+  /// First it is asked whether such a record may stand here, then whether the policy takes it, and then
+  /// the value is read. So a record that is refused as a whole is not read.
+  ///
+  /// # Errors
+  ///
+  /// - [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) for a null element where
+  ///   `null` answers `None`, and [`DuplicateField`](DecodeErrorKind::DuplicateField) and
+  ///   [`MixedDelivery`](DecodeErrorKind::MixedDelivery) by the policy, each at the start of the record;
+  /// - [`InvalidExtension`](DecodeErrorKind::InvalidExtension) for a null element with a length;
+  /// - those of `whole`, `one`, `null` and [`Grow`].
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "generated code calls it, and the three functions are what a field differs in"
+  )]
+  pub fn record<E>(
+    &mut self,
+    form: Form,
+    ids: &StreamIds,
+    before: &Reader<'de>,
+    r: &mut Reader<'de>,
+    cx: &mut DecodeCx<'_, Groto>,
+    whole: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<C, DecodeError>,
+    one: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
+    null: impl FnOnce(usize, &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError>,
+  ) -> Result<(), DecodeError>
+  where
+    C: Grow<'de, Groto, E>,
+  {
+    let at = before.offset();
+    let refused = |kind| DecodeError::new(kind, at);
+    let null = if form == Form::NullElement {
+      Some(null(at, cx)?.ok_or(refused(DecodeErrorKind::UnexpectedNullElement))?)
+    } else {
+      None
+    };
+
+    let form = match form {
+      Form::Value | Form::Packed => Form::Packed,
+      Form::Element | Form::NullElement => Form::Element,
+    };
+    let starts = match (self.last, policy(cx)) {
+      (None, _) => true,
+      (Some(Form::Element), _) if form == Form::Element => false,
+      (Some(last), DuplicateFieldPolicy::Refuse) => {
+        return Err(refused(if last == form {
+          DecodeErrorKind::DuplicateField
+        } else {
+          DecodeErrorKind::MixedDelivery
+        }));
+      }
+      (Some(_), DuplicateFieldPolicy::LastWins) => true,
+      (Some(_), DuplicateFieldPolicy::ProtobufMerge) => false,
+    };
+    self.last = Some(form);
+    if starts {
+      // A container that walks its records walks from the first one, so this one has to be the first.
+      self.first = Some(before.clone());
+      self.container = None;
+    }
+
+    if form == Form::Packed {
+      let more = whole(r, cx)?;
+      let record = self.stretch(ids, r);
+      self.container = Some(match self.container.take() {
+        Some(container) => container.join(more, at, record, cx)?,
+        None => more,
+      });
+      return Ok(());
+    }
+    let item = match null {
+      Some(item) => {
+        r.skip(Key::new(ids.null().identifier(), NULL_ELEMENT))?;
+        item
+      }
+      None => one(r, cx)?,
+    };
+    let record = self.stretch(ids, r);
+    C::grow(&mut self.container, item, at, record, cx)
+  }
+
+  /// The records of the field up to `r`, which stands behind the last of them.
+  #[inline]
+  fn stretch(&self, ids: &StreamIds, r: &Reader<'de>) -> Record<'de> {
+    let stretch = match &self.first {
+      Some(first) => r.since(first),
+      None => &[],
+    };
+    Record::new(stretch, ids.element().identifier())
+  }
+
+  /// The container, or `None` when no record of it came.
+  #[inline]
+  pub fn finish(self) -> Option<C> {
+    self.container
+  }
+}
+
+/// No record has come.
+impl<C> Default for Fill<'_, C> {
   #[inline]
   fn default() -> Self {
     Self::new()
