@@ -104,6 +104,23 @@ fn the_budget_is_that_of_the_limits() {
   assert!(cx.budget().charge_elements(1, 1, 0).is_err());
 }
 
+/// The levels of what is read are given back, whatever became of it.
+#[test]
+fn one_value_inside_another() {
+  let refused = DecodeError::new(crate::error::DecodeErrorKind::DepthLimit, 7);
+  let limits = Limits::DEFAULT.with_depth(1);
+  let context = Context::default().with_common(Common::default().with_limits(limits));
+  let mut cx = DecodeCx::<Groto>::new(&context);
+  let inside = cx.deeper::<u8, _>(0, |cx| {
+    assert_eq!(cx.deeper::<u8, ()>(7, |_| unreachable!()), Err(refused));
+    Ok(1)
+  });
+  assert_eq!(inside, Ok(1));
+  let other = DecodeError::new(crate::error::DecodeErrorKind::UnexpectedEnd, 3);
+  assert_eq!(cx.deeper::<u8, ()>(0, |_| Err(other)), Err(other));
+  assert_eq!(cx.budget(), &Budget::new(limits));
+}
+
 /// A user who sets nothing has the strict reader.
 #[test]
 fn the_policies() {

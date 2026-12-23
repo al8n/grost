@@ -6,7 +6,7 @@
 //! in the same order.
 
 use crate::{
-  error::EncodeError,
+  error::{DecodeError, EncodeError},
   flavor::Flavor,
   limits::{Budget, Limits},
 };
@@ -270,6 +270,25 @@ impl<'c, F: Flavor> DecodeCx<'c, F> {
     &mut self.budget
   }
 
+  /// Reads what stands inside the value that is read, with `read`, and as many levels deeper as a `T`
+  /// [counts](Limits::with_depth): what is read becomes one. They are given back when `read` returns.
+  ///
+  /// # Errors
+  ///
+  /// [`DepthLimit`](crate::error::DecodeErrorKind::DepthLimit) at `at` when fewer levels are left, and
+  /// then nothing is read. Otherwise those of `read`.
+  #[inline]
+  pub fn deeper<T, R>(
+    &mut self,
+    at: usize,
+    read: impl FnOnce(&mut Self) -> Result<R, DecodeError>,
+  ) -> Result<R, DecodeError> {
+    self.budget.enter::<T>(at)?;
+    let read = read(self);
+    self.budget.leave::<T>();
+    read
+  }
+
   /// Whether the flag is set.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
@@ -282,7 +301,7 @@ impl<'c, F: Flavor> DecodeCx<'c, F> {
   /// null.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
-  pub(crate) fn charge_pointee<T>(&mut self, at: usize) -> Result<(), crate::error::DecodeError> {
+  pub(crate) fn charge_pointee<T>(&mut self, at: usize) -> Result<(), DecodeError> {
     self.budget.charge_elements(1, size_of::<T>(), at)
   }
 
@@ -291,11 +310,7 @@ impl<'c, F: Flavor> DecodeCx<'c, F> {
   /// A conversion reads no input, so its error has the offset 0.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
-  pub(crate) fn charge_copy(
-    &mut self,
-    count: usize,
-    size: usize,
-  ) -> Result<(), crate::error::DecodeError> {
+  pub(crate) fn charge_copy(&mut self, count: usize, size: usize) -> Result<(), DecodeError> {
     self.budget.charge_elements(count, size, 0)
   }
 }

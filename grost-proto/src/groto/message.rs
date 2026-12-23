@@ -664,10 +664,7 @@ impl DecodeCx<'_, Groto> {
   ) -> Result<T, DecodeError> {
     let at = r.offset();
     let mut inner = r.delimited()?;
-    self.budget().enter::<T>(at)?;
-    let read = body(&mut inner, self);
-    self.budget().leave::<T>();
-    read
+    self.deeper::<T, _>(at, |cx| body(&mut inner, cx))
   }
 }
 

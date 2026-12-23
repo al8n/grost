@@ -97,7 +97,7 @@ pub trait WireSelector: Selector {
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<(), DecodeError> {
     let at = begin_own(r)?;
-    let read = deeper(at, cx, |cx| {
+    let read = cx.deeper::<(), _>(at, |cx| {
       cx.budget().charge_elements(1, size_of::<Self>(), at)?;
       held.hold_all().read(r, unknown, cx)
     });
@@ -880,23 +880,11 @@ fn begin_own(r: &Reader<'_>) -> Result<usize, DecodeError> {
   }
 }
 
-/// Runs `f` one level deeper. The level is given back when `f` returns.
-fn deeper<T>(
-  at: usize,
-  cx: &mut DecodeCx<'_, Groto>,
-  f: impl FnOnce(&mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
-) -> Result<T, DecodeError> {
-  cx.budget().enter::<()>(at)?;
-  let read = f(cx);
-  cx.budget().leave::<()>();
-  read
-}
-
 /// Reads past the own selector of a field that this version does not have. It is held to every rule,
 /// so that every reader refuses the same bytes.
 fn pass_over_own(r: &mut Reader<'_>, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
   let at = begin_own(r)?;
-  deeper(at, cx, |cx| pass_over(r, false, cx))
+  cx.deeper::<(), _>(at, |cx| pass_over(r, false, cx))
 }
 
 /// `typed`: this one speaks of one type already.
@@ -929,7 +917,7 @@ fn pass_over(
       .ok_or(DecodeError::new(DecodeErrorKind::IntegerOverflow, at))?;
   }
 
-  deeper(r.offset(), cx, |cx| {
+  cx.deeper::<(), _>(r.offset(), |cx| {
     let before = r.clone();
     pass_over(r, true, cx)?;
     let others = r.since(&before);

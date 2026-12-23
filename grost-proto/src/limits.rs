@@ -203,27 +203,18 @@ impl Budget {
     Ok(())
   }
 
-  /// Goes into a message inside the one that is read. It becomes a `T`. Call it before you read that
-  /// message, and [`leave`](Self::leave) behind it, for the same `T`.
-  ///
-  /// It is one level for each 2 KiB that a `T` takes, rounded up, and one at least. See
-  /// [`Limits::with_depth`].
-  ///
-  /// # Errors
-  ///
-  /// [`DepthLimit`](DecodeErrorKind::DepthLimit) when fewer levels are left. Then there is nothing to
-  /// leave.
+  /// Takes the levels of one `T`. [`DecodeCx::deeper`](crate::context::DecodeCx::deeper) calls it, and
+  /// [`leave`](Self::leave) behind it, for the same `T`.
   #[inline]
-  pub fn enter<T>(&mut self, offset: usize) -> Result<(), DecodeError> {
+  pub(crate) fn enter<T>(&mut self, offset: usize) -> Result<(), DecodeError> {
     let left = self.depth.checked_sub(const { levels::<T>() });
     self.depth = left.ok_or(DecodeError::new(DecodeErrorKind::DepthLimit, offset))?;
     Ok(())
   }
 
-  /// Comes back from a message that [`enter`](Self::enter) let in, for the same `T`. Without one before
-  /// it, it allows more levels than the limit.
+  /// Gives the levels of one `T` back.
   #[inline]
-  pub fn leave<T>(&mut self) {
+  pub(crate) fn leave<T>(&mut self) {
     self.depth = self.depth.saturating_add(const { levels::<T>() });
   }
 }
