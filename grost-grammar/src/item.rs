@@ -1,5 +1,7 @@
 //! Messages, interfaces, enums and unions.
 
+use std::ops::RangeInclusive;
+
 use proc_macro2::Span;
 use syn::Ident;
 
@@ -7,7 +9,7 @@ use crate::{
   entry::{Entry, Spanned, Value},
   field::{self, FieldCx, FieldModel, Flavors, Front, inline_capacity},
   layer::TypeShape,
-  refusal::{Place, Refusal, RefusalKind, Takes, TypeWordFault},
+  refusal::{Opened, Place, Refusal, RefusalKind, Takes, TypeWordFault},
   rust::Lending,
 };
 
@@ -24,6 +26,121 @@ pub enum ItemKind {
   Union,
 }
 
+/// The type of an enum's numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Repr {
+  /// `u8`.
+  U8,
+  /// `u16`.
+  U16,
+  /// `u32`, where no word names one.
+  #[default]
+  U32,
+  /// `i8`.
+  I8,
+  /// `i16`.
+  I16,
+  /// `i32`.
+  I32,
+}
+
+impl Repr {
+  const ALL: [Self; 6] = [
+    Self::U8,
+    Self::U16,
+    Self::U32,
+    Self::I8,
+    Self::I16,
+    Self::I32,
+  ];
+
+  /// The type as it is written.
+  pub const fn written(self) -> &'static str {
+    match self {
+      Self::U8 => "u8",
+      Self::U16 => "u16",
+      Self::U32 => "u32",
+      Self::I8 => "i8",
+      Self::I16 => "i16",
+      Self::I32 => "i32",
+    }
+  }
+
+  /// The numbers that the type holds.
+  pub const fn range(self) -> RangeInclusive<i64> {
+    match self {
+      Self::U8 => 0..=u8::MAX as i64,
+      Self::U16 => 0..=u16::MAX as i64,
+      Self::U32 => 0..=u32::MAX as i64,
+      Self::I8 => i8::MIN as i64..=i8::MAX as i64,
+      Self::I16 => i16::MIN as i64..=i16::MAX as i64,
+      Self::I32 => i32::MIN as i64..=i32::MAX as i64,
+    }
+  }
+
+  fn from_written(written: &str) -> Option<Self> {
+    Self::ALL.into_iter().find(|repr| repr.written() == written)
+  }
+}
+
+/// Looks at the numbers of one enum, each with the name of its value. `name` is the enum's, for the
+/// text of a refusal.
+///
+/// # Errors
+///
+/// A number that `repr` does not hold, and one that stands twice.
+pub fn numbers<'m, S: Clone + 'm>(
+  name: &str,
+  repr: Repr,
+  values: impl IntoIterator<Item = (&'m str, &'m Spanned<i64, S>)>,
+) -> Result<(), Vec<Refusal<S>>> {
+  let mut refusals = Vec::new();
+  check_numbers(name, Some(repr), values, &mut refusals);
+  if refusals.is_empty() {
+    Ok(())
+  } else {
+    Err(refusals)
+  }
+}
+
+/// [`numbers`], where `repr` is `None` for a word that has been refused: the range is then left
+/// alone.
+fn check_numbers<'m, S: Clone + 'm>(
+  name: &str,
+  repr: Option<Repr>,
+  values: impl IntoIterator<Item = (&'m str, &'m Spanned<i64, S>)>,
+  refusals: &mut Vec<Refusal<S>>,
+) {
+  let values: Vec<(&str, &Spanned<i64, S>)> = values.into_iter().collect();
+  let holds = |repr: &Repr| {
+    values
+      .iter()
+      .all(|(_, number)| repr.range().contains(number.value()))
+  };
+  let holders: Vec<Repr> = Repr::ALL.into_iter().filter(holds).collect();
+  let mut taken: Vec<(i64, &str)> = Vec::new();
+  for &(value, number) in &values {
+    if let Some(repr) = repr
+      && !repr.range().contains(number.value())
+    {
+      let kind = RefusalKind::EnumNumberRange {
+        name: name.to_owned(),
+        repr,
+        holders: holders.clone(),
+      };
+      refusals.push(Refusal::new(kind, number.span().clone()));
+      continue;
+    }
+    match taken.iter().find(|(used, _)| used == number.value()) {
+      Some(&(used, owner)) => {
+        let kind = RefusalKind::NumberTaken(used, owner.to_owned());
+        refusals.push(Refusal::new(kind, number.span().clone()));
+      }
+      None => taken.push((*number.value(), value)),
+    }
+  }
+}
+
 /// What the words of a type say.
 #[derive(Debug, Clone)]
 pub struct TypeOptions<S> {
@@ -32,9 +149,15 @@ pub struct TypeOptions<S> {
   unknown_inline: Option<Spanned<u32, S>>,
   crate_path: Option<syn::Path>,
   id: Option<Spanned<u32, S>>,
+  repr: Option<Spanned<Repr, S>>,
 }
 
 impl<S> TypeOptions<S> {
+  /// The type that `repr` names.
+  pub const fn repr(&self) -> Option<&Spanned<Repr, S>> {
+    self.repr.as_ref()
+  }
+
   /// The flavors of the type.
   pub const fn flavors(&self) -> Flavors {
     self.flavors
@@ -148,7 +271,7 @@ impl<S> InterfaceModel<S> {
 #[derive(Debug, Clone)]
 pub struct EnumModel<S> {
   options: TypeOptions<S>,
-  values: Vec<(Ident, Option<Spanned<u32, S>>)>,
+  values: Vec<(Ident, Option<Spanned<i64, S>>)>,
   unknown: Option<Ident>,
 }
 
@@ -158,8 +281,18 @@ impl<S> EnumModel<S> {
     &self.options
   }
 
-  /// The values and their numbers. A number is `None` where no binary flavor is on.
-  pub fn values(&self) -> &[(Ident, Option<Spanned<u32, S>>)] {
+  /// The type of the enum's numbers: `u32` where no word names one.
+  pub fn repr(&self) -> Repr {
+    self
+      .options
+      .repr
+      .as_ref()
+      .map_or_else(Repr::default, |repr| *repr.value())
+  }
+
+  /// The values and their numbers, each inside the range of [`Self::repr`]. A number is `None`
+  /// where no binary flavor is on.
+  pub fn values(&self) -> &[(Ident, Option<Spanned<i64, S>>)] {
     &self.values
   }
 
@@ -312,6 +445,7 @@ struct TypeWords<'e> {
   unknown_inline: Option<&'e Entry<Span>>,
   crate_path: Option<&'e Entry<Span>>,
   id: Option<&'e Entry<Span>>,
+  repr: Option<&'e Entry<Span>>,
   interface: Option<&'e Entry<Span>>,
   implementors: Option<&'e Entry<Span>>,
 }
@@ -327,6 +461,7 @@ impl<'e> TypeWords<'e> {
         "unknown_inline" => &mut sorted.unknown_inline,
         "crate" => &mut sorted.crate_path,
         "id" => &mut sorted.id,
+        "repr" => &mut sorted.repr,
         "interface" => &mut sorted.interface,
         "implementors" => &mut sorted.implementors,
         _ => {
@@ -437,7 +572,25 @@ fn options(words: &TypeWords<'_>, flavors: Flavors, out: &mut Refusals<'_>) -> T
     unknown_inline,
     crate_path,
     id,
+    repr: None,
   }
+}
+
+/// The type that `repr` names. An enum alone has one.
+fn read_repr(entry: &Entry<Span>, out: &mut Refusals<'_>) -> Option<Spanned<Repr, Span>> {
+  let span = match entry.value() {
+    Value::Word(word) => match Repr::from_written(word.value()) {
+      Some(repr) => return Some(Spanned::new(repr, *word.span())),
+      None => *word.span(),
+    },
+    Value::Text(text) => *text.span(),
+    _ => {
+      out.wrong_value(entry, Takes::Word("i32"));
+      return None;
+    }
+  };
+  out.add(RefusalKind::UnknownRepr, span);
+  None
 }
 
 /// Refuses a word of a type that its form does not take.
@@ -449,6 +602,9 @@ fn placed(words: &TypeWords<'_>, kind: ItemKind, out: &mut Refusals<'_>) {
       out.word(RefusalKind::MisplacedTypeWord(fault), entry);
     }
   };
+  if kind != ItemKind::Enum {
+    refuse(words.repr, Fault::ReprOffEnum);
+  }
   match kind {
     ItemKind::Message => refuse(words.implementors, Fault::ImplementorsWithoutInterface),
     ItemKind::Interface => refuse(words.id, Fault::IdOnInterface),
@@ -617,8 +773,42 @@ fn unmixed(variants: &[VariantItem], out: &mut Refusals<'_>) {
 }
 
 struct Variants {
-  numbers: Vec<(Ident, Option<Spanned<u32, Span>>)>,
+  /// The members of a union, and their numbers.
+  members: Vec<(Ident, Option<Spanned<u32, Span>>)>,
+  /// The values of an enum, and their numbers.
+  values: Vec<(Ident, Option<Spanned<i64, Span>>)>,
   unknown: Option<Ident>,
+}
+
+/// The number that `entry` gives a value of an enum. Its range is looked at with all the others.
+fn value_number(entry: &Entry<Span>, out: &mut Refusals<'_>) -> Option<Spanned<i64, Span>> {
+  let Value::Integer(number) = entry.value() else {
+    out.wrong_value(entry, Takes::Number(1));
+    return None;
+  };
+  // What does not fit in an `i64` fits no type of an enum's numbers either way.
+  let value = i64::try_from(*number.value()).unwrap_or(if number.value().is_negative() {
+    i64::MIN
+  } else {
+    i64::MAX
+  });
+  Some(Spanned::new(value, *number.span()))
+}
+
+/// The primitive integer that `ty` is, as it is written.
+fn primitive_integer(ty: &syn::Type) -> Option<String> {
+  const INTEGERS: &[&str] = &[
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+  ];
+  match ty {
+    syn::Type::Paren(inner) => primitive_integer(&inner.elem),
+    syn::Type::Group(inner) => primitive_integer(&inner.elem),
+    syn::Type::Path(path) if path.qself.is_none() => {
+      let name = path.path.get_ident()?.to_string();
+      INTEGERS.contains(&name.as_str()).then_some(name)
+    }
+    _ => None,
+  }
 }
 
 fn variants(
@@ -626,12 +816,19 @@ fn variants(
   kind: ItemKind,
   item: &Item,
   flavors: Flavors,
+  repr: Option<Repr>,
   out: &mut Refusals<'_>,
 ) -> Variants {
   let union = kind == ItemKind::Union;
+  let opened = if union {
+    Opened::Union
+  } else {
+    Opened::Enum(repr.unwrap_or_default())
+  };
   let place = if union { Place::Member } else { Place::Value };
   unmixed(items, out);
-  let mut numbers = Vec::new();
+  let mut members = Vec::new();
+  let mut values: Vec<(Ident, Option<Spanned<i64, Span>>)> = Vec::new();
   let mut taken: Vec<(u32, String)> = Vec::new();
   let mut unknown = None;
   for variant in items {
@@ -647,9 +844,19 @@ fn variants(
       let expected = if union { 2 } else { 1 };
       if unknown.is_some() || variant.holds != expected || variant.named {
         out.add(
-          RefusalKind::UnknownVariantShape { union },
+          RefusalKind::UnknownVariantShape(opened),
           variant.name.span(),
         );
+      } else if let Opened::Enum(_) = opened
+        && let Some(repr) = repr
+        && let Some(ty) = variant.types.first()
+        && primitive_integer(ty).is_some_and(|found| found != repr.written())
+      {
+        let kind = RefusalKind::UnknownVariantType {
+          name: plain(&item.name),
+          repr,
+        };
+        out.add(kind, syn::spanned::Spanned::span(ty));
       }
       unknown = unknown.or_else(|| Some(variant.name.clone()));
       continue;
@@ -657,15 +864,23 @@ fn variants(
     if union && let Some((name, span)) = &variant.parameter {
       out.add(RefusalKind::ParameterMember(name.clone()), *span);
     }
-    let number = match words.number {
-      Some(entry) => {
-        let min = u32::from(union);
-        out.number(entry, 1, min, |number| match (union, number < 1) {
-          (false, _) => RefusalKind::EnumNumberRange,
-          (true, true) => RefusalKind::MemberNumberZero,
-          (true, false) => RefusalKind::MemberNumberRange,
-        })
+    if !union {
+      let number = words.number.and_then(|entry| value_number(entry, out));
+      if words.number.is_none() && flavors.groto() {
+        let kind = RefusalKind::MissingNumber(plain(&variant.name));
+        out.add(kind, variant.name.span());
       }
+      values.push((variant.name.clone(), number));
+      continue;
+    }
+    let number = match words.number {
+      Some(entry) => out.number(entry, 1, 1, |number| {
+        if number < 1 {
+          RefusalKind::MemberNumberZero
+        } else {
+          RefusalKind::MemberNumberRange
+        }
+      }),
       None => {
         if flavors.groto() {
           let kind = RefusalKind::MissingNumber(plain(&variant.name));
@@ -677,18 +892,39 @@ fn variants(
     if let Some(number) = &number {
       match taken.iter().find(|(used, _)| used == number.value()) {
         Some((used, owner)) => {
-          let kind = RefusalKind::NumberTaken(*used, owner.clone());
+          let kind = RefusalKind::NumberTaken(i64::from(*used), owner.clone());
           out.add(kind, *number.span());
         }
         None => taken.push((*number.value(), plain(&variant.name))),
       }
     }
-    numbers.push((variant.name.clone(), number));
+    members.push((variant.name.clone(), number));
+  }
+  if !union {
+    let names: Vec<(String, Spanned<i64, Span>)> = values
+      .iter()
+      .filter_map(|(name, number)| Some((plain(name), number.clone()?)))
+      .collect();
+    let numbers = names.iter().map(|(name, number)| (name.as_str(), number));
+    check_numbers(&plain(&item.name), repr, numbers, out.0);
+    let range = repr.unwrap_or_default().range();
+    for (_, number) in &mut values {
+      if number
+        .as_ref()
+        .is_some_and(|number| !range.contains(number.value()))
+      {
+        *number = None;
+      }
+    }
   }
   if item.non_exhaustive && unknown.is_none() {
-    out.add(RefusalKind::NoUnknownVariant { union }, item.name.span());
+    out.add(RefusalKind::NoUnknownVariant(opened), item.name.span());
   }
-  Variants { numbers, unknown }
+  Variants {
+    members,
+    values,
+    unknown,
+  }
 }
 
 /// What the walk over the fields found.
@@ -719,7 +955,16 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
     Body::Variants(items) => {
       let kind = kind_of_variants(&items);
       placed(&words, kind, &mut out);
-      let read = variants(&items, kind, &item, flavors, &mut out);
+      // A refused `repr` leaves the type of the numbers unknown, and nothing is judged by it.
+      let mut options = options;
+      let repr = match words.repr {
+        Some(entry) if kind == ItemKind::Enum => {
+          options.repr = read_repr(entry, &mut out);
+          options.repr.as_ref().map(|repr| *repr.value())
+        }
+        _ => Some(Repr::default()),
+      };
+      let read = variants(&items, kind, &item, flavors, repr, &mut out);
       if kind == ItemKind::Union {
         for variant in &items {
           for ty in &variant.types {
@@ -731,13 +976,13 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
         ItemModel::Union(UnionModel {
           borrowing: borrowing(lending, &item),
           options,
-          members: read.numbers,
+          members: read.members,
           unknown: read.unknown,
         })
       } else {
         ItemModel::Enum(EnumModel {
           options,
-          values: read.numbers,
+          values: read.values,
           unknown: read.unknown,
         })
       }

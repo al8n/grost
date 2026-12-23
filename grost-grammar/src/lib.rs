@@ -25,9 +25,10 @@ mod rust;
 pub use entry::{Entry, Spanned, Value};
 pub use field::{FieldCx, FieldModel, Flavors, Front, KeptField, field, inline_capacity};
 pub use item::{
-  EnumModel, InterfaceModel, ItemKind, ItemModel, MessageModel, TypeOptions, UnionModel,
+  EnumModel, InterfaceModel, ItemKind, ItemModel, MessageModel, Repr, TypeOptions, UnionModel,
+  numbers,
 };
 pub use layer::{Inside, KeyValue, Layer, LeafWord, Options, TypeShape, WireWord};
 pub use names::{Clash, Named, generated_names, name_clash};
-pub use refusal::{Holder, Place, Refusal, RefusalKind, Takes, TypeWordFault};
+pub use refusal::{Holder, Opened, Place, Refusal, RefusalKind, Takes, TypeWordFault};
 pub use rust::parse;

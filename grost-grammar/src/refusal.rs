@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use crate::layer::LeafWord;
+use crate::{item::Repr, layer::LeafWord};
 
 /// Why the words were refused, and where. [`Display`](fmt::Display) gives the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,8 +72,8 @@ impl Place {
       }
       Self::SchemaLayer => "A layer takes: `nullable`, `list`, `set`, `map`, `wire` and `packed`",
       Self::Type => {
-        "A type takes: `flavors`, `lazy`, `unknown_inline`, `crate`, `id`, `interface` and \
-         `implementors`"
+        "A type takes: `flavors`, `lazy`, `unknown_inline`, `crate`, `id`, `repr`, `interface` \
+         and `implementors`"
       }
       Self::Value => "A value takes: `number` and `unknown`",
       Self::Member => "A member takes: `number` and `unknown`",
@@ -109,6 +109,15 @@ pub enum Holder {
   Element,
 }
 
+/// What an `unknown` variant opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opened {
+  /// An enum, whose numbers have this type.
+  Enum(Repr),
+  /// A union.
+  Union,
+}
+
 /// A word of a type that the type's form does not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypeWordFault {
@@ -124,6 +133,8 @@ pub enum TypeWordFault {
   InterfaceOnEnum,
   /// `implementors(..)` without `interface`.
   ImplementorsWithoutInterface,
+  /// `repr` on anything but an enum.
+  ReprOffEnum,
 }
 
 /// Why words were refused.
@@ -220,28 +231,38 @@ pub enum RefusalKind {
   /// A value or a member without a number. The variant.
   MissingNumber(String),
   /// A number that another variant has. The number and that variant.
-  NumberTaken(u32, String),
-  /// An enum's number outside its range.
-  EnumNumberRange,
+  NumberTaken(i64, String),
+  /// An enum's number that the type of its numbers does not hold.
+  EnumNumberRange {
+    /// The enum's name.
+    name: String,
+    /// The type of its numbers.
+    repr: Repr,
+    /// The types that hold every number of the enum.
+    holders: Vec<Repr>,
+  },
+  /// A value of `repr` that is no type of an enum's numbers.
+  UnknownRepr,
+  /// An `unknown` variant that holds another integer than the enum's numbers are.
+  UnknownVariantType {
+    /// The enum's name.
+    name: String,
+    /// The type of its numbers.
+    repr: Repr,
+  },
   /// A union's number below one.
   MemberNumberZero,
   /// A union's number above its range.
   MemberNumberRange,
   /// An open enum, or union, without an `unknown` variant.
-  NoUnknownVariant {
-    /// Whether the type is a union.
-    union: bool,
-  },
+  NoUnknownVariant(Opened),
   /// An `unknown` variant on a closed enum, or union.
   UnknownOnClosed {
     /// Whether the type is a union.
     union: bool,
   },
   /// A second `unknown` variant, or one that holds the wrong number of things.
-  UnknownVariantShape {
-    /// Whether the type is a union.
-    union: bool,
-  },
+  UnknownVariantShape(Opened),
   /// A number on the `unknown` variant.
   NumberOnUnknownVariant,
   /// A type parameter as a member of a union or an interface. Its name.
@@ -414,14 +435,51 @@ impl fmt::Display for RefusalKind {
       Self::NumberTaken(number, variant) => {
         write!(f, "number {number} belongs to `{variant}`")
       }
-      Self::EnumNumberRange => f.write_str("an enum's number runs from 0 to 4294967295"),
+      Self::EnumNumberRange {
+        name,
+        repr,
+        holders,
+      } => {
+        let range = repr.range();
+        write!(
+          f,
+          "a number of `{name}` runs from {} to {}, because its numbers are `{}`",
+          range.start(),
+          range.end(),
+          repr.written()
+        )?;
+        if holders.is_empty() {
+          return Ok(());
+        }
+        f.write_str(". ")?;
+        for (index, holder) in holders.iter().enumerate() {
+          let separator = match index {
+            0 => "",
+            _ if index + 1 == holders.len() => " or ",
+            _ => ", ",
+          };
+          write!(f, "{separator}`repr = {}`", holder.written())?;
+        }
+        f.write_str(" holds every number of this enum")
+      }
+      Self::UnknownRepr => {
+        f.write_str("the numbers of an enum are `u8`, `u16`, `u32`, `i8`, `i16` or `i32`")
+      }
+      Self::UnknownVariantType { name, repr } => write!(
+        f,
+        "the numbers of `{name}` are `{}`, so its `unknown` variant holds one `{}`",
+        repr.written(),
+        repr.written()
+      ),
       Self::MemberNumberZero => f.write_str("members are numbered from 1"),
       Self::MemberNumberRange => f.write_str("a member's number runs from 1 to 4294967295"),
-      Self::NoUnknownVariant { union: false } => f.write_str(
+      Self::NoUnknownVariant(Opened::Enum(repr)) => write!(
+        f,
         "an open enum needs a variant for the numbers it does not list: \
-         `#[grost(unknown)] Unknown(u32)`",
+         `#[grost(unknown)] Unknown({})`",
+        repr.written()
       ),
-      Self::NoUnknownVariant { union: true } => f.write_str(
+      Self::NoUnknownVariant(Opened::Union) => f.write_str(
         "an open union needs a variant for the numbers it does not list: \
          `#[grost(unknown)] Unknown(u32, Bytes)`",
       ),
@@ -430,10 +488,12 @@ impl fmt::Display for RefusalKind {
         "this {} is closed. `#[non_exhaustive]` opens it",
         if *union { "union" } else { "enum" }
       ),
-      Self::UnknownVariantShape { union: false } => {
-        f.write_str("an enum has one `unknown` variant, and it holds a `u32`")
-      }
-      Self::UnknownVariantShape { union: true } => {
+      Self::UnknownVariantShape(Opened::Enum(repr)) => write!(
+        f,
+        "an enum has one `unknown` variant, and it holds one `{}`",
+        repr.written()
+      ),
+      Self::UnknownVariantShape(Opened::Union) => {
         f.write_str("a union has one `unknown` variant, and it holds a `u32` and its bytes")
       }
       Self::NumberOnUnknownVariant => f.write_str("the `unknown` variant has no number"),
@@ -453,6 +513,9 @@ impl fmt::Display for RefusalKind {
         }
         TypeWordFault::InterfaceOnEnum => {
           "`interface` marks a struct of common fields, and not an enum"
+        }
+        TypeWordFault::ReprOffEnum => {
+          "`repr` is the type of an enum's numbers, and only an enum has them"
         }
         TypeWordFault::ImplementorsWithoutInterface => {
           "`implementors(..)` names the types of an interface: write `interface` beside it"

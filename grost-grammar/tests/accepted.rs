@@ -4,7 +4,7 @@ mod common;
 
 use common::{field, first_field, kept, model};
 use grost_grammar::{
-  FieldModel, ItemKind, ItemModel, Named, generated_names, inline_capacity, name_clash,
+  FieldModel, ItemKind, ItemModel, Named, Repr, generated_names, inline_capacity, name_clash,
 };
 
 #[test]
@@ -528,4 +528,65 @@ fn a_union_borrows_as_a_message_does() {
   let src = "enum Media<'a> { #[grost(number = 1)] U(&'a User) }";
   let at = src.find('&').expect("a reference");
   assert_eq!(borrowed(src).1, Some((at, at + 1)));
+}
+
+/// The type of the numbers of the enum that `src` is, and its numbers.
+fn numbered(src: &str) -> (Repr, Vec<i64>) {
+  let ItemModel::Enum(found) = model(src) else {
+    panic!("{src}: not an enum");
+  };
+  let numbers = found
+    .values()
+    .iter()
+    .filter_map(|(_, number)| number.as_ref().map(|number| *number.value()))
+    .collect();
+  (found.repr(), numbers)
+}
+
+#[test]
+fn each_type_of_numbers_holds_its_two_ends() {
+  for (written, repr, low, high) in [
+    ("u8", Repr::U8, 0, 255),
+    ("u16", Repr::U16, 0, 65_535),
+    ("u32", Repr::U32, 0, 4_294_967_295),
+    ("i8", Repr::I8, -128, 127),
+    ("i16", Repr::I16, -32_768, 32_767),
+    ("i32", Repr::I32, -2_147_483_648, 2_147_483_647_i64),
+  ] {
+    let src = format!(
+      "#[grost(repr = {written})] enum E {{ #[grost(number = {low})] A, \
+       #[grost(number = {high})] B }}"
+    );
+    assert_eq!(numbered(&src), (repr, vec![low, high]), "{src}");
+    assert_eq!(repr.range(), low..=high);
+    assert_eq!(repr.written(), written);
+  }
+}
+
+#[test]
+fn the_memory_layout_is_not_looked_at() {
+  let src = "#[repr(u8)] #[grost(repr = i32)] enum E { #[grost(number = -1)] A = 0 }";
+  assert_eq!(numbered(src), (Repr::I32, vec![-1]));
+  let src = "#[repr(u8)] enum E { #[grost(number = 300)] A = 0 }";
+  assert_eq!(numbered(src), (Repr::U32, vec![300]));
+}
+
+#[test]
+fn an_unknown_variant_holds_the_type_of_the_numbers() {
+  for (src, repr) in [
+    (
+      "#[non_exhaustive] #[grost(repr = i8)] enum E { #[grost(unknown)] U(i8) }",
+      Repr::I8,
+    ),
+    (
+      "#[non_exhaustive] #[grost(repr = i32)] enum E { #[grost(unknown)] U(i32) }",
+      Repr::I32,
+    ),
+    (
+      "#[non_exhaustive] #[grost(repr = i32)] enum E { #[grost(unknown)] U(Number) }",
+      Repr::I32,
+    ),
+  ] {
+    assert_eq!(numbered(src), (repr, Vec::new()), "{src}");
+  }
 }

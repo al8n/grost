@@ -5,8 +5,8 @@ mod common;
 
 use common::check;
 use grost_grammar::{
-  Entry, FieldCx, Flavors, Front, ItemKind, Named, Refusal, Spanned, TypeShape, Value, field,
-  name_clash,
+  Entry, FieldCx, Flavors, Front, ItemKind, Named, Refusal, Repr, Spanned, TypeShape, Value, field,
+  name_clash, numbers,
 };
 
 const RUST_WORDS: &str = "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `borrow`, \
@@ -473,10 +473,59 @@ fn row_34_a_number_twice() {
 
 #[test]
 fn row_35_an_enum_number_out_of_range() {
-  for number in ["-1", "4294967296"] {
+  let range = "a number of `E` runs from 0 to 4294967295, because its numbers are `u32`";
+  check(
+    "enum E { #[grost(number = «-1»)] A }",
+    &[&format!(
+      "{range}. `repr = i8`, `repr = i16` or `repr = i32` holds every number of this enum"
+    )],
+  );
+  check("enum E { #[grost(number = «4294967296»)] A }", &[range]);
+  check(
+    "#[grost(repr = i8)] enum Level { #[grost(number = -1)] A, #[grost(number = «200»)] B }",
+    &[
+      "a number of `Level` runs from -128 to 127, because its numbers are `i8`. `repr = i16` or \
+       `repr = i32` holds every number of this enum",
+    ],
+  );
+}
+
+#[test]
+fn row_50_repr_off_an_enum() {
+  let text = "`repr` is the type of an enum's numbers, and only an enum has them";
+  for src in [
+    "#[grost(«repr» = i32)] struct S {}",
+    "#[grost(interface, «repr» = i32)] struct S {}",
+    "#[grost(«repr» = i32)] enum E { #[grost(number = 1)] A(X) }",
+  ] {
+    check(src, &[text]);
+  }
+}
+
+#[test]
+fn row_51_no_type_of_numbers() {
+  for value in ["u64", "isize", "\"i32\""] {
     check(
-      &format!("enum E {{ #[grost(number = «{number}»)] A }}"),
-      &["an enum's number runs from 0 to 4294967295"],
+      &format!("#[grost(repr = «{value}»)] enum E {{ #[grost(number = 1)] A }}"),
+      &["the numbers of an enum are `u8`, `u16`, `u32`, `i8`, `i16` or `i32`"],
+    );
+  }
+}
+
+#[test]
+fn row_52_an_unknown_variant_of_another_type() {
+  for (repr, ty, expected) in [
+    ("repr = i32", "u32", "i32"),
+    ("", "u8", "u32"),
+    ("", "u64", "u32"),
+  ] {
+    check(
+      &format!(
+        "#[non_exhaustive] #[grost({repr})] enum Level {{ #[grost(unknown)] Unknown(«{ty}») }}"
+      ),
+      &[&format!(
+        "the numbers of `Level` are `{expected}`, so its `unknown` variant holds one `{expected}`"
+      )],
     );
   }
 }
@@ -497,6 +546,13 @@ fn row_36_a_member_number_out_of_range() {
 
 #[test]
 fn row_37_open_without_unknown() {
+  check(
+    "#[non_exhaustive] #[grost(repr = i8)] enum «E» { #[grost(number = 1)] A }",
+    &[
+      "an open enum needs a variant for the numbers it does not list: \
+       `#[grost(unknown)] Unknown(i8)`",
+    ],
+  );
   check(
     "#[non_exhaustive] enum «E» { #[grost(number = 1)] A }",
     &[
@@ -527,7 +583,7 @@ fn row_38_unknown_on_a_closed_type() {
 
 #[test]
 fn row_39_the_wrong_unknown_variant() {
-  let an_enum = "an enum has one `unknown` variant, and it holds a `u32`";
+  let an_enum = "an enum has one `unknown` variant, and it holds one `u32`";
   check(
     "#[non_exhaustive] enum E { #[grost(unknown)] A(u32), #[grost(unknown)] «B»(u32) }",
     &[an_enum],
@@ -684,6 +740,38 @@ fn row_47_a_rust_word_in_a_directive() {
       [(7, format!("unknown word `{name}`. {SCHEMA_WORDS}"))]
     );
   }
+}
+
+#[test]
+fn rows_34_and_35_from_a_schema() {
+  let (first, second, third) = (
+    Spanned::new(1, 1_usize),
+    Spanned::new(1, 2_usize),
+    Spanned::new(300, 3_usize),
+  );
+  let refusals = numbers(
+    "Level",
+    Repr::U8,
+    [("Low", &first), ("High", &second), ("Top", &third)],
+  )
+  .expect_err("refused");
+  let found: Vec<(usize, String)> = refusals
+    .iter()
+    .map(|refusal| (*refusal.span(), refusal.to_string()))
+    .collect();
+  assert_eq!(
+    found,
+    [
+      (2, "number 1 belongs to `Low`".to_owned()),
+      (
+        3,
+        "a number of `Level` runs from 0 to 255, because its numbers are `u8`. `repr = u16`, \
+         `repr = u32`, `repr = i16` or `repr = i32` holds every number of this enum"
+          .to_owned()
+      ),
+    ]
+  );
+  assert!(numbers("Level", Repr::U8, [("Low", &first)]).is_ok());
 }
 
 #[test]
