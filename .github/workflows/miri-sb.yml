@@ -1,7 +1,7 @@
 name: Miri (Stacked Borrows)
 
-# Miri interprets the tests of the crates that have `unsafe` code. That is slow, so it has workflows
-# of its own. There is one for each aliasing model, because code can be right under one of them and
+# Miri interprets the tests of the crates that have `unsafe` code, and those of the family, which
+# run that code through whole messages. That is slow, so it has workflows of its own. There is one for each aliasing model, because code can be right under one of them and
 # wrong under the other. The two files differ in the names and in `MIRIFLAGS`.
 
 on:
@@ -67,3 +67,8 @@ jobs:
         run: cargo +nightly miri setup --target ${{ matrix.target }}
       - name: cargo miri test -p grost-proto
         run: cargo +nightly miri test -p grost-proto --target ${{ matrix.target }} --${{ matrix.features }}
+      # A command of its own: the family asks for `std`, and in one build with `grost-proto` it would
+      # give a heap to the tests that have to run without one. So it has no leg without a heap.
+      - name: cargo miri test -p grost-family
+        if: matrix.features == 'all-features'
+        run: cargo +nightly miri test -p grost-family --target ${{ matrix.target }}

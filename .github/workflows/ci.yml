@@ -212,6 +212,8 @@ jobs:
         run: rustup update stable --no-self-update && rustup default stable && rustup target add i686-unknown-linux-gnu
       - name: cargo test -p grost-proto
         run: cargo test -p grost-proto --target i686-unknown-linux-gnu
+      - name: cargo test -p grost-family
+        run: cargo test -p grost-family --target i686-unknown-linux-gnu
 
   # The reader, the codecs and whole messages against the reference decoders, which are scripts. Seed 1 is the same for
   # everybody. The number of the run brings new bodies and values each time, so when such a step alone

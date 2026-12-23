@@ -1,7 +1,8 @@
 name: Sanitizers
 
-# The tests of the crates that have `unsafe` code once more, natively: under the address, leak and
-# memory sanitizers, and under valgrind.
+# The tests of the crates that have `unsafe` code once more, natively, and those of the family, which
+# run that code through whole messages: under the address, leak and memory sanitizers, and under
+# valgrind.
 
 on:
   push:
@@ -64,8 +65,8 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install nightly --profile minimal --component rust-src --no-self-update
       # With `--target`, build scripts and macros are built without the sanitizer.
-      - name: cargo test -p grost-proto --tests
-        run: cargo +nightly test ${{ matrix.cargo }} -p grost-proto --tests --all-features --target x86_64-unknown-linux-gnu
+      - name: cargo test -p grost-proto -p grost-family --tests
+        run: cargo +nightly test ${{ matrix.cargo }} -p grost-proto -p grost-family --tests --all-features --target x86_64-unknown-linux-gnu
 
   valgrind:
     name: valgrind
@@ -90,9 +91,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends valgrind
       # Only a definite loss is an error. `std` holds some blocks by a pointer into their middle, and
       # valgrind calls those possibly lost.
-      - name: The test binaries of grost-proto, under valgrind
+      - name: The test binaries of grost-proto and of the family, under valgrind
         run: |
-          cargo test -p grost-proto --tests --all-features --no-run \
+          cargo test -p grost-proto -p grost-family --tests --all-features --no-run \
             --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test and .executable) | .executable' > binaries
           if ! [ -s binaries ]; then
