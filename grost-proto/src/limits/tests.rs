@@ -84,20 +84,42 @@ fn depth() {
   let refused = |offset| Err(DecodeError::new(DecodeErrorKind::DepthLimit, offset));
   let mut budget = Budget::new(Limits::DEFAULT);
   for offset in 0..100 {
-    assert_eq!(budget.enter(offset), Ok(()));
+    assert_eq!(budget.enter::<u8>(offset), Ok(()));
   }
   let before = budget.clone();
-  assert_eq!(budget.enter(100), refused(100));
+  assert_eq!(budget.enter::<u8>(100), refused(100));
   assert_eq!(budget, before);
 
-  budget.leave();
-  assert_eq!(budget.enter(101), Ok(()));
-  assert_eq!(budget.enter(102), refused(102));
+  budget.leave::<u8>();
+  assert_eq!(budget.enter::<u8>(101), Ok(()));
+  assert_eq!(budget.enter::<u8>(102), refused(102));
 
   for _ in 0..100 {
-    budget.leave();
+    budget.leave::<u8>();
   }
   assert_eq!(budget, Budget::new(Limits::DEFAULT));
+}
+
+/// A message counts by what it takes: one level for each 2 KiB, rounded up, and one at least.
+#[test]
+fn levels_of_a_type() {
+  assert_eq!(levels::<()>(), 1);
+  assert_eq!(levels::<[u8; 2 << 10]>(), 1);
+  assert_eq!(levels::<[u8; (2 << 10) + 1]>(), 2);
+  assert_eq!(levels::<[u8; 5 << 10]>(), 3);
+
+  let mut budget = Budget::new(Limits::DEFAULT.with_depth(5));
+  assert_eq!(budget.enter::<[u8; 5 << 10]>(0), Ok(()));
+  let before = budget.clone();
+  assert_eq!(
+    budget.enter::<[u8; 5 << 10]>(7),
+    Err(DecodeError::new(DecodeErrorKind::DepthLimit, 7))
+  );
+  assert_eq!(budget, before);
+  assert_eq!(budget.enter::<[u8; 4 << 10]>(0), Ok(()));
+  budget.leave::<[u8; 4 << 10]>();
+  budget.leave::<[u8; 5 << 10]>();
+  assert_eq!(budget, Budget::new(Limits::DEFAULT.with_depth(5)));
 }
 
 /// A list that grows takes each of its rooms before it makes it: four elements, twice as many each

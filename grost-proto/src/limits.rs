@@ -22,7 +22,7 @@ impl Limits {
   };
 
   /// How many messages may stand inside each other. See [`with_depth`](Self::with_depth) for what
-  /// counts.
+  /// counts, and for how much.
   #[inline]
   pub const fn depth(&self) -> u32 {
     self.depth
@@ -45,6 +45,11 @@ impl Limits {
   /// That outermost message does not count. So with a limit of 100 a chain of 101 messages is read,
   /// and one of 102 is refused. A union or an interface around a message counts as one with it.
   /// Selectors that stand inside each other are counted in the same way.
+  ///
+  /// A message lies on the stack while it is read. So it counts as one level for each 2 KiB that its type
+  /// takes, rounded up, and most types take less than that. With the default a release build then needs
+  /// at most 1 MiB of stack for what stands inside the outermost message, whatever the types are. A debug
+  /// build needs several times as much.
   #[inline]
   #[must_use]
   pub const fn with_depth(self, depth: u32) -> Self {
@@ -198,25 +203,47 @@ impl Budget {
     Ok(())
   }
 
-  /// Goes one message deeper. Call it before you read a message inside this one, and
-  /// [`leave`](Self::leave) behind it.
+  /// Goes into a message inside the one that is read. It becomes a `T`. Call it before you read that
+  /// message, and [`leave`](Self::leave) behind it, for the same `T`.
+  ///
+  /// It is one level for each 2 KiB that a `T` takes, rounded up, and one at least. See
+  /// [`Limits::with_depth`].
   ///
   /// # Errors
   ///
-  /// [`DepthLimit`](DecodeErrorKind::DepthLimit) when the limit is reached. Then there is nothing
-  /// to leave.
+  /// [`DepthLimit`](DecodeErrorKind::DepthLimit) when fewer levels are left. Then there is nothing to
+  /// leave.
   #[inline]
-  pub fn enter(&mut self, offset: usize) -> Result<(), DecodeError> {
-    let left = self.depth.checked_sub(1);
+  pub fn enter<T>(&mut self, offset: usize) -> Result<(), DecodeError> {
+    let left = self.depth.checked_sub(const { levels::<T>() });
     self.depth = left.ok_or(DecodeError::new(DecodeErrorKind::DepthLimit, offset))?;
     Ok(())
   }
 
-  /// Comes back from a message that [`enter`](Self::enter) let in. Without one before it, it allows
-  /// one level more than the limit.
+  /// Comes back from a message that [`enter`](Self::enter) let in, for the same `T`. Without one before
+  /// it, it allows more levels than the limit.
   #[inline]
-  pub fn leave(&mut self) {
-    self.depth = self.depth.saturating_add(1);
+  pub fn leave<T>(&mut self) {
+    self.depth = self.depth.saturating_add(const { levels::<T>() });
+  }
+}
+
+/// How many bytes of a message in memory count as one level.
+///
+/// A message lies on the stack while it is read. With the default limit, a release build then needs at
+/// most 1 MiB for what stands inside the outermost message. The test `the_stack_that_depth_needs` holds
+/// that.
+const LEVEL: usize = 2 << 10;
+
+/// For how many levels a message counts that becomes a `T`.
+const fn levels<T>() -> u32 {
+  let levels = size_of::<T>().div_ceil(LEVEL);
+  if levels == 0 {
+    1
+  } else if levels > u32::MAX as usize {
+    u32::MAX
+  } else {
+    levels as u32
   }
 }
 

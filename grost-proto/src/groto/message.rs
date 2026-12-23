@@ -279,8 +279,9 @@ macro_rules! object_codec {
 }
 
 impl DecodeCx<'_, Groto> {
-  /// Reads a message that stands inside another one: its length, one level deeper, and then `body`
-  /// over as many bytes. The level is given back when `body` returns.
+  /// Reads a message that stands inside another one: its length, and then `body` over as many bytes,
+  /// deeper by the levels that a `T` [counts](crate::limits::Limits::with_depth). They are given back
+  /// when `body` returns.
   ///
   /// The message that an entry point was called for is no level of its own.
   ///
@@ -295,9 +296,9 @@ impl DecodeCx<'_, Groto> {
   ) -> Result<T, DecodeError> {
     let at = r.offset();
     let mut inner = r.delimited()?;
-    self.budget().enter(at)?;
+    self.budget().enter::<T>(at)?;
     let read = body(&mut inner, self);
-    self.budget().leave();
+    self.budget().leave::<T>();
     read
   }
 }
