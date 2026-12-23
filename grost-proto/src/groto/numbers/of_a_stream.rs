@@ -8,7 +8,7 @@ use crate::{
   groto::{
     Context, Groto, Out, Reader,
     encoding::{Fixed32, Varint},
-    field::{Fill, list_form},
+    field::{list_form, read_fields},
     stream::{StreamIds, write_list},
   },
   limits::Limits,
@@ -31,33 +31,32 @@ where
 {
   let context = Context::default().with_common(common);
   let mut cx = DecodeCx::new(&context);
+  let mut list = None;
+  read_list::<S, P, E>(body, &mut list, &mut cx).map_err(|error| (error.kind(), error.offset()))?;
+  Ok(list.expect("a record of the list"))
+}
+
+/// The same, into a list that may be there already.
+fn read_list<'de, S, P, E>(
+  body: &'de [u8],
+  list: &mut Option<Numbers<'de, E>>,
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<(), DecodeError>
+where
+  S: Wire<Groto>,
+  P: Wire<Groto>,
+  E: NumberItem + Decode<'de, Groto, S> + Decode<'de, Groto, P>,
+{
   let ids = StreamIds::list::<S>(3);
-  let mut r = Reader::new(body);
-  let mut list = Fill::new();
-  let mut read = || -> Result<(), DecodeError> {
-    loop {
-      let before = r.clone();
-      let Some(key) = r.key()? else {
-        return Ok(());
-      };
-      let Some(form) = list_form::<S>(key).filter(|_| key.tag() == 3) else {
-        r.skip(key)?;
-        continue;
-      };
-      list.record(
-        form,
-        &ids,
-        &before,
-        &mut r,
-        &mut cx,
-        <Numbers<'de, E> as Decode<'de, Groto, ListMarker<P>>>::decode,
-        <E as Decode<'de, Groto, S>>::decode,
-        <E as Decode<'de, Groto, S>>::null,
-      )?;
-    }
-  };
-  read().map_err(|error| (error.kind(), error.offset()))?;
-  Ok(list.finish().expect("a record of the list"))
+  read_fields::<1, _>(
+    &mut Reader::new(body),
+    cx,
+    |key| {
+      let form = list_form::<S>(key).filter(|_| key.tag() == 3);
+      form.map(|form| (0_u32, form))
+    },
+    |_, record| record.list::<ListMarker<P>, S, _, E>(&ids, list),
+  )
 }
 
 type Refusal = (DecodeErrorKind, usize);
@@ -205,28 +204,15 @@ fn a_list_that_goes_on() {
   let common = policy(DuplicateFieldPolicy::ProtobufMerge);
   let context = Context::default().with_common(common);
   for body in [&[0x18, 1][..], &[0x1b, 0x05, 0x01, 1, 0, 0, 0]] {
-    let first = read::<Varints, Fixed, u32>(body, common).unwrap();
-    let mut list = Fill::resume(Some(first));
-    let mut r = Reader::new(&[0x18, 2]);
-    let before = r.clone();
-    let key = r.key().unwrap().unwrap();
-    let grown = list.record(
-      list_form::<Varints>(key).unwrap(),
-      &StreamIds::list::<Varints>(3),
-      &before,
-      &mut r,
-      &mut DecodeCx::new(&context),
-      <Numbers<'_, u32> as Decode<'_, Groto, ListMarker<Fixed>>>::decode,
-      <u32 as Decode<'_, Groto, Varints>>::decode,
-      <u32 as Decode<'_, Groto, Varints>>::null,
-    );
+    let mut list = Some(read::<Varints, Fixed, u32>(body, common).unwrap());
+    let grown =
+      read_list::<Varints, Fixed, u32>(&[0x18, 2], &mut list, &mut DecodeCx::new(&context));
     if HEAP {
       assert_eq!(grown, Ok(()));
-      assert!(list.finish().unwrap().iter().eq([1, 2]));
+      assert!(list.unwrap().iter().eq([1, 2]));
     } else {
       let refused = DecodeError::new(DecodeErrorKind::MixedDelivery, 0);
       assert_eq!(grown, Err(refused));
     }
   }
-  assert!(Fill::<Numbers<'_, u32>>::resume(None).finish().is_none());
 }

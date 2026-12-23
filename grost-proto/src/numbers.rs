@@ -332,19 +332,21 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
     }
   }
 
-  /// Takes one element more, which ends `longer`. `false`, and nothing is done, for a view that
-  /// walks no records, and where the records of an earlier body cannot be in `longer`, which is empty.
+  /// Takes one element more. `longer` gives the stretch that takes it in, where it is given the one that
+  /// is there. `false`, and nothing is done, for a view that walks no records, and where there is no such
+  /// stretch.
   #[cfg(not(any(feature = "std", feature = "alloc")))]
   #[inline]
-  pub(crate) fn lengthen(&mut self, longer: &'a [u8]) -> bool {
-    match &mut self.form {
-      Form::Scattered { stretch, .. } if !longer.is_empty() => {
-        *stretch = longer;
-        self.count += 1;
-        true
-      }
-      _ => false,
-    }
+  pub(crate) fn lengthen(&mut self, longer: impl FnOnce(&'a [u8]) -> Option<&'a [u8]>) -> bool {
+    let Form::Scattered { stretch, .. } = &mut self.form else {
+      return false;
+    };
+    let Some(longer) = longer(stretch) else {
+      return false;
+    };
+    *stretch = longer;
+    self.count += 1;
+    true
   }
 
   /// A list that has no element yet, and will hold its own.

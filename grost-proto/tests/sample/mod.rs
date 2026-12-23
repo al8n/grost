@@ -18,14 +18,13 @@ use std::{
 };
 
 use grost_proto::{
-  codec::{Decode, Whole},
+  codec::Whole,
   context::{DecodeCx, SizeCx, WriteCx},
-  error::{DecodeError, DecodeErrorKind, EncodeError},
+  error::{DecodeError, EncodeError},
   groto::{
     Body, DecodeBody, Groto, Key, Out, Reader,
     encoding::{Fixed32, Varint},
-    field::{self, Fill, Form, Head, Seen, leaf_form, list_form, map_form, one_value},
-    read_entry,
+    field::{self, Form, Head, finish_field, leaf_form, list_form, map_form, read_fields},
     stream::{self, StreamIds},
   },
   marker::{ListMarker, MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker},
@@ -94,11 +93,6 @@ fn form(key: Key) -> Option<Form> {
     8 => leaf_form::<Flag>(key),
     _ => None,
   }
-}
-
-/// A field that may not be null did not come, to the message that begins at `at`.
-fn missing(name: &'static str, at: usize) -> DecodeError {
-  DecodeError::new(DecodeErrorKind::MissingField(name), at)
 }
 
 impl Body for Sample {
@@ -181,214 +175,58 @@ impl Body for SampleRef<'_> {
 
 impl<'de> DecodeBody<'de> for Sample {
   fn decode_body(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    let begins = r.offset();
-    let (mut id, mut name, mut on) = (None, None, None);
-    let mut seen = Seen::<1>::new();
-    let (mut sizes, mut notes, mut counts) = (Fill::new(), Fill::new(), Fill::new());
-    let (mut marks, mut rows) = (Fill::new(), Fill::new());
-    loop {
-      let before = r.clone();
-      let Some(key) = r.key()? else {
-        break;
-      };
-      let Some(form) = form(key) else {
-        r.skip(key)?;
-        continue;
-      };
-      let at = before.offset();
-      match key.tag() {
-        1 => {
-          one_value(form, at)?;
-          seen.once(0, at, cx)?;
-          id = Some(<u32 as Decode<'de, Groto, Single>>::decode(r, cx)?);
-        }
-        2 => {
-          one_value(form, at)?;
-          seen.once(1, at, cx)?;
-          name = Some(<String as Decode<'de, Groto, StringMarker>>::decode(r, cx)?);
-        }
-        3 => sizes.record(
-          form,
-          &SIZES,
-          &before,
-          r,
-          cx,
-          <Vec<u32> as Decode<'de, Groto, ListMarker<Element>>>::decode,
-          <u32 as Decode<'de, Groto, Single>>::decode,
-          <u32 as Decode<'de, Groto, Single>>::null,
-        )?,
-        4 => notes.record(
-          form,
-          &NOTES,
-          &before,
-          r,
-          cx,
-          <Vec<Option<String>> as Decode<'de, Groto, ListMarker<Note>>>::decode,
-          <Option<String> as Decode<'de, Groto, Note>>::decode,
-          <Option<String> as Decode<'de, Groto, Note>>::null,
-        )?,
-        5 => counts.record(
-          form,
-          &COUNTS,
-          &before,
-          r,
-          cx,
-          <BTreeMap<String, Option<u32>> as Decode<'de, Groto, Counts>>::decode,
-          |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
-            read_entry::<StringMarker, CountAlone, String, Option<u32>>(
-              r,
-              cx,
-              <String as Decode<'de, Groto, StringMarker>>::decode,
-              <Option<u32> as Decode<'de, Groto, CountAlone>>::decode,
-              <Option<u32> as Decode<'de, Groto, CountAlone>>::null,
-            )
-          },
-          |_, _| Ok(None),
-        )?,
-        6 => marks.record(
-          form,
-          &MARKS,
-          &before,
-          r,
-          cx,
-          <BTreeSet<u32> as Decode<'de, Groto, SetMarker<Element>>>::decode,
-          <u32 as Decode<'de, Groto, Single>>::decode,
-          <u32 as Decode<'de, Groto, Single>>::null,
-        )?,
-        7 => rows.record(
-          form,
-          &ROWS,
-          &before,
-          r,
-          cx,
-          <Vec<Vec<u32>> as Decode<'de, Groto, ListMarker<Row>>>::decode,
-          <Vec<u32> as Decode<'de, Groto, Row>>::decode,
-          <Vec<u32> as Decode<'de, Groto, Row>>::null,
-        )?,
-        _ => {
-          one_value(form, at)?;
-          seen.once(2, at, cx)?;
-          on = Some(<bool as Decode<'de, Groto, Flag>>::decode(r, cx)?);
-        }
-      }
-    }
+    let at = r.offset();
+    let (mut id, mut name, mut sizes, mut notes) = (None, None, None, None);
+    let (mut counts, mut marks, mut rows, mut on) = (None, None, None, None);
+    let field_of = |key: Key| form(key).map(|form| (key.tag(), form));
+    read_fields::<1, _>(r, cx, field_of, |tag, record| match tag {
+      1 => record.value::<Single, _>(&mut id),
+      2 => record.value::<StringMarker, _>(&mut name),
+      3 => record.list::<ListMarker<Element>, Single, _, _>(&SIZES, &mut sizes),
+      4 => record.list::<ListMarker<Note>, Note, _, _>(&NOTES, &mut notes),
+      5 => record.map::<Counts, StringMarker, CountAlone, _, _, _>(&COUNTS, &mut counts),
+      6 => record.list::<SetMarker<Element>, Single, _, _>(&MARKS, &mut marks),
+      7 => record.list::<ListMarker<Row>, Row, _, _>(&ROWS, &mut rows),
+      _ => record.value::<Flag, _>(&mut on),
+    })?;
     Ok(Self {
-      id: id.ok_or(missing("Sample.id", begins))?,
+      id: finish_field::<Single, _>(id, "Sample.id", at, cx)?,
       name,
-      sizes: sizes.finish().ok_or(missing("Sample.sizes", begins))?,
-      notes: notes.finish(),
-      counts: counts.finish().ok_or(missing("Sample.counts", begins))?,
-      marks: marks.finish().ok_or(missing("Sample.marks", begins))?,
-      rows: rows.finish().ok_or(missing("Sample.rows", begins))?,
-      on: on.ok_or(missing("Sample.on", begins))?,
+      sizes: finish_field::<ListMarker<Element>, _>(sizes, "Sample.sizes", at, cx)?,
+      notes,
+      counts: finish_field::<Counts, _>(counts, "Sample.counts", at, cx)?,
+      marks: finish_field::<SetMarker<Element>, _>(marks, "Sample.marks", at, cx)?,
+      rows: finish_field::<ListMarker<Row>, _>(rows, "Sample.rows", at, cx)?,
+      on: finish_field::<Flag, _>(on, "Sample.on", at, cx)?,
     })
   }
 }
 
 impl<'de> DecodeBody<'de> for SampleRef<'de> {
   fn decode_body(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    let begins = r.offset();
-    let (mut id, mut name, mut on) = (None, None, None);
-    let mut seen = Seen::<1>::new();
-    let (mut sizes, mut notes, mut counts) = (Fill::new(), Fill::new(), Fill::new());
-    let (mut marks, mut rows) = (Fill::new(), Fill::new());
-    loop {
-      let before = r.clone();
-      let Some(key) = r.key()? else {
-        break;
-      };
-      let Some(form) = form(key) else {
-        r.skip(key)?;
-        continue;
-      };
-      let at = before.offset();
-      match key.tag() {
-        1 => {
-          one_value(form, at)?;
-          seen.once(0, at, cx)?;
-          id = Some(<u32 as Decode<'de, Groto, Single>>::decode(r, cx)?);
-        }
-        2 => {
-          one_value(form, at)?;
-          seen.once(1, at, cx)?;
-          name = Some(<&'de str as Decode<'de, Groto, StringMarker>>::decode(
-            r, cx,
-          )?);
-        }
-        3 => sizes.record(
-          form,
-          &SIZES,
-          &before,
-          r,
-          cx,
-          <Numbers<'de, u32> as Decode<'de, Groto, ListMarker<Element>>>::decode,
-          <u32 as Decode<'de, Groto, Single>>::decode,
-          <u32 as Decode<'de, Groto, Single>>::null,
-        )?,
-        4 => notes.record(
-          form,
-          &NOTES,
-          &before,
-          r,
-          cx,
-          <Vec<Option<&'de str>> as Decode<'de, Groto, ListMarker<Note>>>::decode,
-          <Option<&'de str> as Decode<'de, Groto, Note>>::decode,
-          <Option<&'de str> as Decode<'de, Groto, Note>>::null,
-        )?,
-        5 => counts.record(
-          form,
-          &COUNTS,
-          &before,
-          r,
-          cx,
-          <Vec<(&'de str, Option<u32>)> as Decode<'de, Groto, Counts>>::decode,
-          |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
-            read_entry::<StringMarker, CountAlone, &'de str, Option<u32>>(
-              r,
-              cx,
-              <&'de str as Decode<'de, Groto, StringMarker>>::decode,
-              <Option<u32> as Decode<'de, Groto, CountAlone>>::decode,
-              <Option<u32> as Decode<'de, Groto, CountAlone>>::null,
-            )
-          },
-          |_, _| Ok(None),
-        )?,
-        6 => marks.record(
-          form,
-          &MARKS,
-          &before,
-          r,
-          cx,
-          <Numbers<'de, u32> as Decode<'de, Groto, SetMarker<Element>>>::decode,
-          <u32 as Decode<'de, Groto, Single>>::decode,
-          <u32 as Decode<'de, Groto, Single>>::null,
-        )?,
-        7 => rows.record(
-          form,
-          &ROWS,
-          &before,
-          r,
-          cx,
-          <Vec<Numbers<'de, u32>> as Decode<'de, Groto, ListMarker<Row>>>::decode,
-          <Numbers<'de, u32> as Decode<'de, Groto, Row>>::decode,
-          <Numbers<'de, u32> as Decode<'de, Groto, Row>>::null,
-        )?,
-        _ => {
-          one_value(form, at)?;
-          seen.once(2, at, cx)?;
-          on = Some(<bool as Decode<'de, Groto, Flag>>::decode(r, cx)?);
-        }
-      }
-    }
+    let at = r.offset();
+    let (mut id, mut name, mut sizes, mut notes) = (None, None, None, None);
+    let (mut counts, mut marks, mut rows, mut on) = (None, None, None, None);
+    let field_of = |key: Key| form(key).map(|form| (key.tag(), form));
+    read_fields::<1, _>(r, cx, field_of, |tag, record| match tag {
+      1 => record.value::<Single, _>(&mut id),
+      2 => record.value::<StringMarker, _>(&mut name),
+      3 => record.list::<ListMarker<Element>, Single, _, _>(&SIZES, &mut sizes),
+      4 => record.list::<ListMarker<Note>, Note, _, _>(&NOTES, &mut notes),
+      5 => record.map::<Counts, StringMarker, CountAlone, _, _, _>(&COUNTS, &mut counts),
+      6 => record.list::<SetMarker<Element>, Single, _, _>(&MARKS, &mut marks),
+      7 => record.list::<ListMarker<Row>, Row, _, _>(&ROWS, &mut rows),
+      _ => record.value::<Flag, _>(&mut on),
+    })?;
     Ok(Self {
-      id: id.ok_or(missing("Sample.id", begins))?,
+      id: finish_field::<Single, _>(id, "Sample.id", at, cx)?,
       name,
-      sizes: sizes.finish().ok_or(missing("Sample.sizes", begins))?,
-      notes: notes.finish(),
-      counts: counts.finish().ok_or(missing("Sample.counts", begins))?,
-      marks: marks.finish().ok_or(missing("Sample.marks", begins))?,
-      rows: rows.finish().ok_or(missing("Sample.rows", begins))?,
-      on: on.ok_or(missing("Sample.on", begins))?,
+      sizes: finish_field::<ListMarker<Element>, _>(sizes, "Sample.sizes", at, cx)?,
+      notes,
+      counts: finish_field::<Counts, _>(counts, "Sample.counts", at, cx)?,
+      marks: finish_field::<SetMarker<Element>, _>(marks, "Sample.marks", at, cx)?,
+      rows: finish_field::<ListMarker<Row>, _>(rows, "Sample.rows", at, cx)?,
+      on: finish_field::<Flag, _>(on, "Sample.on", at, cx)?,
     })
   }
 }

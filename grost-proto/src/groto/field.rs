@@ -1,7 +1,8 @@
 //! One field of a message: what stands in front of its value, and what a record under its tag is.
 
 use super::{
-  Groto, Key, NULL_ELEMENT, Out, Reader, Record, WireType, identifier, stream::StreamIds,
+  Groto, Key, NULL_ELEMENT, Out, Reader, Record, SingleOf, WireType, identifier, read_entry,
+  stream::StreamIds,
 };
 use crate::{
   codec::{Decode, Grow, ItemWriter, PartialDecode, PartialEncode, Select, Whole},
@@ -9,7 +10,7 @@ use crate::{
   error::{DecodeError, DecodeErrorKind, EncodeError},
   marker::Wire,
   selector::Want,
-  shape::Encodable,
+  shape::{Encodable, Selectable, Shape},
 };
 
 /// What stands in front of a value, as bytes: the identifier, and for an
@@ -261,7 +262,7 @@ pub fn leaf_form<M: Wire<Groto>>(key: Key) -> Option<Form> {
 /// [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) for a null element, and
 /// [`UnexpectedElement`](DecodeErrorKind::UnexpectedElement) for each other form.
 #[inline]
-pub const fn one_value(form: Form, at: usize) -> Result<(), DecodeError> {
+const fn one_value(form: Form, at: usize) -> Result<(), DecodeError> {
   let kind = match form {
     Form::Value => return Ok(()),
     Form::NullElement => DecodeErrorKind::UnexpectedNullElement,
@@ -270,204 +271,451 @@ pub const fn one_value(form: Form, at: usize) -> Result<(), DecodeError> {
   Err(DecodeError::new(kind, at))
 }
 
-/// Which fields of one message were read: a bit for each, by its place among the fields, from 0 on.
-#[derive(Debug, Clone, Copy)]
-pub struct Seen<const WORDS: usize>([u64; WORDS]);
-
-impl<const WORDS: usize> Seen<WORDS> {
-  /// None of them.
-  #[inline]
-  pub const fn new() -> Self {
-    Self([0; WORDS])
+/// What a null element is to a message without a type parameter. `tags` are those of all its places, the
+/// reserved ones too, and `at` gives the field at a place. `None` for every other record, and where no
+/// field has the tag.
+///
+/// A null element is one under every tag, and then the function that reads the field takes it or refuses
+/// it.
+#[inline]
+pub fn null_element<I>(
+  key: Key,
+  tags: &[u32],
+  at: impl FnOnce(u32) -> Option<I>,
+) -> Option<(I, Form)> {
+  if key.wire_type() != WireType::Extended || key.code() != NULL_ELEMENT {
+    return None;
   }
-
-  /// For a leaf. The second time it is an error under [`Refuse`](DuplicateFieldPolicy::Refuse), and
-  /// otherwise the later value takes the place of the first. `at` is where the record begins.
-  ///
-  /// # Errors
-  ///
-  /// [`DuplicateField`](DecodeErrorKind::DuplicateField) at `at`.
-  ///
-  /// # Panics
-  ///
-  /// When there is no bit for this place: there are 64 in each word.
-  #[inline]
-  pub fn once(
-    &mut self,
-    place: usize,
-    at: usize,
-    cx: &DecodeCx<'_, Groto>,
-  ) -> Result<(), DecodeError> {
-    self.once_or_merged(place, at, true, cx)
-  }
-
-  /// For one value that is no leaf: a message, or what fills a type parameter. [`read_one`] reads it.
-  ///
-  /// `merges` says whether the shape can do with a second value what
-  /// [`ProtobufMerge`](DuplicateFieldPolicy::ProtobufMerge) asks. One that borrows keeps one body, and
-  /// cannot read a second message into the first. There that policy refuses the record, as
-  /// [`Refuse`](DuplicateFieldPolicy::Refuse) does.
-  ///
-  /// # Errors
-  ///
-  /// As for [`once`](Self::once).
-  ///
-  /// # Panics
-  ///
-  /// As [`once`](Self::once) does.
-  #[inline]
-  pub fn once_or_merged(
-    &mut self,
-    place: usize,
-    at: usize,
-    merges: bool,
-    cx: &DecodeCx<'_, Groto>,
-  ) -> Result<(), DecodeError> {
-    let word = &mut self.0[place / 64];
-    let bit = 1_u64 << (place % 64);
-    if *word & bit != 0 {
-      let refused = match policy(cx) {
-        DuplicateFieldPolicy::Refuse => true,
-        DuplicateFieldPolicy::LastWins => false,
-        DuplicateFieldPolicy::ProtobufMerge => !merges,
-      };
-      if refused {
-        return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
-      }
-    }
-    *word |= bit;
-    Ok(())
-  }
+  let place = tags.binary_search(&key.tag()).ok()?;
+  Some((at(u32::try_from(place).ok()?)?, Form::NullElement))
 }
 
-/// Reads one value that is no leaf into its `slot`. Where an earlier one stands there,
-/// [`ProtobufMerge`](DuplicateFieldPolicy::ProtobufMerge) reads the record into that. Otherwise the
-/// later one takes the place. [`Seen::once_or_merged`] has asked before whether it may.
+/// Reads all records of a message.
+///
+/// `field_of` says which field a record belongs to, and in which form. Where it says `None` the record is
+/// skipped, so a shape that does not want a field lets it say so. `read` gets each record of a field, and
+/// hands it to one of the functions of [`Incoming`].
+///
+/// `WORDS` is the number of places in the message, divided by 64 and rounded up.
 ///
 /// # Errors
 ///
-/// Those of [`Decode::decode`] and [`Decode::merge`].
-pub fn read_one<'de, M, T>(
-  slot: &mut Option<T>,
+/// Those of the reader, and of `read`.
+///
+/// # Panics
+///
+/// When a container has a place for which there is no bit in so many words.
+#[inline]
+pub fn read_fields<'de, const WORDS: usize, I: Into<u32> + Copy>(
   r: &mut Reader<'de>,
   cx: &mut DecodeCx<'_, Groto>,
-) -> Result<(), DecodeError>
-where
-  M: Wire<Groto>,
-  T: Decode<'de, Groto, M>,
-{
-  *slot = Some(match slot.take() {
-    Some(old) if policy(cx) == DuplicateFieldPolicy::ProtobufMerge => old.merge(r, cx)?,
-    _ => T::decode(r, cx)?,
-  });
-  Ok(())
-}
-
-/// As [`read_one`], for what `sel` wants of the value.
-///
-/// # Errors
-///
-/// Those of [`PartialDecode::partial_decode`] and [`PartialDecode::partial_merge`].
-pub fn read_one_through<'de, M, T>(
-  slot: &mut Option<T>,
-  sel: &M::Selector,
-  r: &mut Reader<'de>,
-  cx: &mut DecodeCx<'_, Groto>,
-) -> Result<(), DecodeError>
-where
-  M: Wire<Groto>,
-  T: PartialDecode<'de, Groto, M>,
-{
-  *slot = Some(match slot.take() {
-    Some(old) if policy(cx) == DuplicateFieldPolicy::ProtobufMerge => {
-      old.partial_merge(r, sel, cx)?
+  field_of: impl Fn(Key) -> Option<(I, Form)>,
+  mut read: impl FnMut(I, Incoming<'_, 'de, '_>) -> Result<(), DecodeError>,
+) -> Result<(), DecodeError> {
+  let start = r.clone();
+  let mut elements = [0; WORDS];
+  loop {
+    let before = r.clone();
+    let Some(key) = r.key()? else {
+      return Ok(());
+    };
+    match field_of(key) {
+      Some((field, form)) => read(
+        field,
+        Incoming {
+          key,
+          form,
+          place: field.into(),
+          elements: &mut elements,
+          start: &start,
+          before: &before,
+          r: &mut *r,
+          cx: &mut *cx,
+        },
+      )?,
+      None => r.skip(key)?,
     }
-    _ => T::partial_decode(r, sel, cx)?,
-  });
-  Ok(())
-}
-
-/// None of them.
-impl<const WORDS: usize> Default for Seen<WORDS> {
-  #[inline]
-  fn default() -> Self {
-    Self::new()
   }
 }
 
-/// One container field, while its message is read.
+/// One record of a field that is wanted. Its identifier is read already.
 ///
-/// One message has a container either as one packed record or as any number of elements. What becomes
-/// of anything else is a matter of the [policy](DuplicateFieldPolicy):
+/// Each function puts what it reads into the field's `slot`, which is empty until a record came. So the
+/// slot says whether this is a second one, and nothing is noted beside it. What an earlier body of the
+/// same message gave stands in the slot too, and is asked about in the same way.
 ///
-/// | Seen before | A packed record comes | An element comes |
+/// Each asks in this order: may such a record stand here, may the field come again, is its frame right,
+/// and is there memory. So a record that the [policy](DuplicateFieldPolicy) refuses is not read. The first
+/// two are named where the record begins.
+///
+/// What becomes of a second record is a matter of the policy. For one value:
+///
+/// | `Refuse` | `LastWins` | `ProtobufMerge` |
+/// |---|---|---|
+/// | [`DuplicateField`](DecodeErrorKind::DuplicateField) | it takes the place | it is read into the first one by [`Decode::merge`]. A borrowed shape refuses it, as `Refuse` does, unless it [takes the place](Shape::MERGES) anyway |
+///
+/// A message has a container either as one packed record or as any number of elements:
+///
+/// | There is | A packed record comes | An element comes |
 /// |---|---|---|
 /// | nothing | it is taken | it is taken |
 /// | a packed record | `Refuse`: `DuplicateField`. `LastWins`: it takes the place. `ProtobufMerge`: it is added | `Refuse`: `MixedDelivery`. `LastWins`: the container starts again with it. `ProtobufMerge`: it is added |
 /// | elements | `Refuse`: `MixedDelivery`. `LastWins`: it takes the place. `ProtobufMerge`: it is added | it is added |
 #[derive(Debug)]
-pub struct Fill<'de, C> {
-  container: Option<C>,
-  /// `Packed` or `Element`: what the last record of the field was.
-  last: Option<Form>,
-  /// The reader in front of the first record that `container` holds something of.
-  first: Option<Reader<'de>>,
+pub struct Incoming<'r, 'de, 'c> {
+  key: Key,
+  form: Form,
+  place: u32,
+  /// One bit for each place: whether the last record of that field was one element of a container.
+  elements: &'r mut [u64],
+  /// The reader where the message begins, and where this record does.
+  start: &'r Reader<'de>,
+  before: &'r Reader<'de>,
+  r: &'r mut Reader<'de>,
+  cx: &'r mut DecodeCx<'c, Groto>,
 }
 
-impl<'de, C> Fill<'de, C> {
-  /// No record has come.
-  #[inline]
-  pub const fn new() -> Self {
-    Self {
-      container: None,
-      last: None,
-      first: None,
-    }
-  }
-
-  /// Goes on with what an earlier body of the same message gave, when a second one is read into it.
-  /// See [`merge_body`](super::DecodeBody::merge_body).
-  ///
-  /// Every record adds up there, as [`ProtobufMerge`](DuplicateFieldPolicy::ProtobufMerge) says. Without
-  /// a heap a view of numbers cannot, and refuses each as
-  /// [`MixedDelivery`](DecodeErrorKind::MixedDelivery).
-  #[inline]
-  pub fn resume(container: Option<C>) -> Self {
-    Self {
-      last: container.is_some().then_some(Form::Packed),
-      container,
-      first: None,
-    }
-  }
-
-  /// One record of the field, which has this `form`.
-  ///
-  /// `before` is the reader as it stood in front of the identifier, and `r` stands behind it. `whole`
-  /// reads a packed record, `one` an element, and `null` makes a null one, as
-  /// [`Decode::null`](crate::codec::Decode::null) does.
-  ///
-  /// First it is asked whether such a record may stand here, then whether the policy takes it, then
-  /// whether its frame is right, and the memory last. So a record that the policy refuses is not read,
-  /// and [`MemoryLimit`](DecodeErrorKind::MemoryLimit) is named only when nothing else is wrong yet.
+impl<'de> Incoming<'_, 'de, '_> {
+  /// One value, written as `M`.
   ///
   /// # Errors
   ///
-  /// - [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) for a null element where
-  ///   `ids` know no null, or `null` answers `None`, and [`DuplicateField`](DecodeErrorKind::DuplicateField) and
-  ///   [`MixedDelivery`](DecodeErrorKind::MixedDelivery) by the policy, each at the start of the record;
-  /// - [`InvalidExtension`](DecodeErrorKind::InvalidExtension) for a null element with a length;
-  /// - those of `whole`, `one`, `null` and [`Grow`].
-  #[allow(
-    clippy::too_many_arguments,
-    reason = "generated code calls it, and the three functions are what a field differs in"
-  )]
-  pub fn record<E>(
-    &mut self,
-    form: Form,
+  /// [`UnexpectedElement`](DecodeErrorKind::UnexpectedElement) and
+  /// [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) for another form,
+  /// [`DuplicateField`](DecodeErrorKind::DuplicateField), and those of the codec.
+  pub fn value<M, T>(mut self, slot: &mut Option<T>) -> Result<(), DecodeError>
+  where
+    M: Wire<Groto>,
+    T: Decode<'de, Groto, M>,
+  {
+    self.one(slot, T::decode, T::merge)
+  }
+
+  /// What `want` wants of one value. Where that is nothing, the record is passed over.
+  ///
+  /// # Errors
+  ///
+  /// As for [`value`](Self::value).
+  pub fn value_through<M, T>(
+    mut self,
+    slot: &mut Option<T>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<(), DecodeError>
+  where
+    M: Wire<Groto>,
+    T: PartialDecode<'de, Groto, M>,
+  {
+    let read = want.through(|part| {
+      self.one(
+        slot,
+        |r, cx| T::partial_decode(r, part, cx),
+        |old, r, cx| old.partial_merge(r, part, cx),
+      )
+    });
+    read.unwrap_or_else(|| self.pass_over())
+  }
+
+  /// One value of a borrowed shape. None of these can read a second value into the first. So where the
+  /// policy asks for that, the record is refused, unless a second value takes the place of the first
+  /// anyway.
+  ///
+  /// # Errors
+  ///
+  /// As for [`value`](Self::value).
+  pub fn value_ref<T>(mut self, slot: &mut Option<T::Ref<'de>>) -> Result<(), DecodeError>
+  where
+    T: Shape<Groto> + 'de,
+  {
+    self.one_lent(slot, T::MERGES, T::decode_ref)
+  }
+
+  /// What `want` wants of one value of a borrowed shape. Where that is nothing, the record is passed
+  /// over.
+  ///
+  /// # Errors
+  ///
+  /// As for [`value`](Self::value).
+  pub fn value_ref_through<T>(
+    mut self,
+    slot: &mut Option<T::PartialRefValue<'de>>,
+    want: Want<'_, T::Selector>,
+  ) -> Result<(), DecodeError>
+  where
+    T: Shape<Groto> + 'de,
+  {
+    let read = want
+      .through(|part| self.one_lent(slot, T::MERGES, |r, cx| T::decode_partial_ref(r, part, cx)));
+    read.unwrap_or_else(|| self.pass_over())
+  }
+
+  /// A list or a set. A packed record of it is written as `MC`, and an element behind an identifier of
+  /// its own as `M`.
+  ///
+  /// # Errors
+  ///
+  /// [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) where the elements have no null,
+  /// [`DuplicateField`](DecodeErrorKind::DuplicateField) and
+  /// [`MixedDelivery`](DecodeErrorKind::MixedDelivery), and those of the codecs and of [`Grow`].
+  pub fn list<MC, M, C, E>(
+    mut self,
     ids: &StreamIds,
-    before: &Reader<'de>,
-    r: &mut Reader<'de>,
-    cx: &mut DecodeCx<'_, Groto>,
+    slot: &mut Option<C>,
+  ) -> Result<(), DecodeError>
+  where
+    MC: Wire<Groto>,
+    M: Wire<Groto>,
+    C: Decode<'de, Groto, MC> + Grow<'de, Groto, E>,
+    E: Decode<'de, Groto, M>,
+  {
+    self.container(ids, slot, C::decode, E::decode, E::null)
+  }
+
+  /// What `want` wants of each element of a list. Where that is nothing, the record is passed over.
+  ///
+  /// # Errors
+  ///
+  /// As for [`list`](Self::list).
+  pub fn list_through<MC, M, C, E>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Option<C>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<(), DecodeError>
+  where
+    MC: Wire<Groto, Selector = M::Selector>,
+    M: Wire<Groto>,
+    C: PartialDecode<'de, Groto, MC> + Grow<'de, Groto, E>,
+    E: PartialDecode<'de, Groto, M>,
+  {
+    let read = want.through(|part| {
+      self.container(
+        ids,
+        slot,
+        |r, cx| C::partial_decode(r, part, cx),
+        |r, cx| E::partial_decode(r, part, cx),
+        E::null,
+      )
+    });
+    read.unwrap_or_else(|| self.pass_over())
+  }
+
+  /// A list or a set of a borrowed shape. `C` is the container that owns, and `E` its element.
+  ///
+  /// # Errors
+  ///
+  /// As for [`list`](Self::list).
+  pub fn list_ref<C, E>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Option<C::Ref<'de>>,
+  ) -> Result<(), DecodeError>
+  where
+    C: Shape<Groto> + 'de,
+    E: Shape<Groto> + 'de,
+    C::Ref<'de>: Grow<'de, Groto, E::Ref<'de>>,
+  {
+    self.container(ids, slot, C::decode_ref, E::decode_ref, E::null_ref)
+  }
+
+  /// What `want` wants of each element of a list of a borrowed shape. Where that is nothing, the record is
+  /// passed over.
+  ///
+  /// # Errors
+  ///
+  /// As for [`list`](Self::list).
+  pub fn list_ref_through<C, E>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Option<C::PartialRefValue<'de>>,
+    want: Want<'_, E::Selector>,
+  ) -> Result<(), DecodeError>
+  where
+    C: Shape<Groto> + Selectable<Selector = <E as Selectable>::Selector> + 'de,
+    E: Shape<Groto> + 'de,
+    C::PartialRefValue<'de>: Grow<'de, Groto, E::PartialRef<'de>>,
+  {
+    let read = want.through(|part| {
+      self.container(
+        ids,
+        slot,
+        |r, cx| C::decode_partial_ref(r, part, cx),
+        |r, cx| E::decode_partial_ref_single(r, part, cx),
+        E::null_partial_ref,
+      )
+    });
+    read.unwrap_or_else(|| self.pass_over())
+  }
+
+  /// A map. A packed record of it is written as `MC`, and in an entry of its own the key as `KM` and the
+  /// value as `VM`.
+  ///
+  /// # Errors
+  ///
+  /// As for [`list`](Self::list), and those of [`read_entry`].
+  pub fn map<MC, KM, VM, C, K, V>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Option<C>,
+  ) -> Result<(), DecodeError>
+  where
+    MC: Wire<Groto>,
+    KM: Wire<Groto>,
+    VM: Wire<Groto>,
+    C: Decode<'de, Groto, MC> + Grow<'de, Groto, (K, V)>,
+    K: Decode<'de, Groto, KM>,
+    V: Decode<'de, Groto, VM>,
+  {
+    let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
+      read_entry::<KM, VM, K, V>(r, cx, K::decode, V::decode, V::null)
+    };
+    self.container(ids, slot, C::decode, entry, no_entry_is_null)
+  }
+
+  /// What `want` wants of each value of a map. Where that is nothing, the record is passed over. A key is
+  /// read whole.
+  ///
+  /// # Errors
+  ///
+  /// As for [`map`](Self::map).
+  pub fn map_through<MC, KM, VM, C, K, V>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Option<C>,
+    want: Want<'_, VM::Selector>,
+  ) -> Result<(), DecodeError>
+  where
+    MC: Wire<Groto, Selector = VM::Selector>,
+    KM: Wire<Groto>,
+    VM: Wire<Groto>,
+    C: PartialDecode<'de, Groto, MC> + Grow<'de, Groto, (K, V)>,
+    K: Decode<'de, Groto, KM>,
+    V: PartialDecode<'de, Groto, VM>,
+  {
+    let read = want.through(|part| {
+      let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
+        let value =
+          |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| V::partial_decode(r, part, cx);
+        read_entry::<KM, VM, K, V>(r, cx, K::decode, value, V::null)
+      };
+      let whole =
+        |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| C::partial_decode(r, part, cx);
+      self.container(ids, slot, whole, entry, no_entry_is_null)
+    });
+    read.unwrap_or_else(|| self.pass_over())
+  }
+
+  /// A map of a borrowed shape. `C` is the map that owns, and `K` and `V` are its key and its value.
+  ///
+  /// # Errors
+  ///
+  /// As for [`map`](Self::map).
+  pub fn map_ref<C, K, V>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Option<C::Ref<'de>>,
+  ) -> Result<(), DecodeError>
+  where
+    C: Shape<Groto> + 'de,
+    K: Shape<Groto> + 'de,
+    V: Shape<Groto> + 'de,
+    C::Ref<'de>: Grow<'de, Groto, (K::Ref<'de>, V::Ref<'de>)>,
+  {
+    let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
+      read_entry::<SingleOf<K>, SingleOf<V>, _, _>(r, cx, K::decode_ref, V::decode_ref, V::null_ref)
+    };
+    self.container(ids, slot, C::decode_ref, entry, no_entry_is_null)
+  }
+
+  /// What `want` wants of each value of a map of a borrowed shape. Where that is nothing, the record is
+  /// passed over. A key is read whole.
+  ///
+  /// # Errors
+  ///
+  /// As for [`map`](Self::map).
+  pub fn map_ref_through<C, K, V>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Option<C::PartialRefValue<'de>>,
+    want: Want<'_, V::Selector>,
+  ) -> Result<(), DecodeError>
+  where
+    C: Shape<Groto> + Selectable<Selector = <V as Selectable>::Selector> + 'de,
+    K: Shape<Groto> + 'de,
+    V: Shape<Groto> + 'de,
+    C::PartialRefValue<'de>: Grow<'de, Groto, (K::Ref<'de>, V::PartialRef<'de>)>,
+  {
+    let read = want.through(|part| {
+      let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
+        read_entry::<SingleOf<K>, SingleOf<V>, _, _>(
+          r,
+          cx,
+          K::decode_ref,
+          |r, cx| V::decode_partial_ref_single(r, part, cx),
+          V::null_partial_ref,
+        )
+      };
+      let whole =
+        |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| C::decode_partial_ref(r, part, cx);
+      self.container(ids, slot, whole, entry, no_entry_is_null)
+    });
+    read.unwrap_or_else(|| self.pass_over())
+  }
+
+  /// The record of a field that is not wanted after all.
+  fn pass_over(self) -> Result<(), DecodeError> {
+    self.r.skip(self.key)
+  }
+
+  /// One value. `merge` reads a second one into the first, where the policy asks for that.
+  fn one<T>(
+    &mut self,
+    slot: &mut Option<T>,
+    decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
+    merge: impl FnOnce(T, &mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
+  ) -> Result<(), DecodeError> {
+    let at = self.before.offset();
+    one_value(self.form, at)?;
+    let old = match (slot.take(), policy(self.cx)) {
+      (Some(_), DuplicateFieldPolicy::Refuse) => {
+        return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+      }
+      (Some(old), DuplicateFieldPolicy::ProtobufMerge) => Some(old),
+      _ => None,
+    };
+    *slot = Some(match old {
+      Some(old) => merge(old, self.r, self.cx)?,
+      None => decode(self.r, self.cx)?,
+    });
+    Ok(())
+  }
+
+  /// One value of a borrowed shape. `merges` says that it would have to add a second one to the first.
+  fn one_lent<T>(
+    &mut self,
+    slot: &mut Option<T>,
+    merges: bool,
+    decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
+  ) -> Result<(), DecodeError> {
+    let at = self.before.offset();
+    one_value(self.form, at)?;
+    let refused = match policy(self.cx) {
+      DuplicateFieldPolicy::Refuse => true,
+      DuplicateFieldPolicy::LastWins => false,
+      DuplicateFieldPolicy::ProtobufMerge => merges,
+    };
+    if slot.is_some() && refused {
+      return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+    }
+    *slot = Some(decode(self.r, self.cx)?);
+    Ok(())
+  }
+
+  /// One record of a container. `whole` reads a packed one, `one` an element, and `null` makes a null
+  /// one, as [`Decode::null`] does.
+  pub(super) fn container<C, E>(
+    &mut self,
+    ids: &StreamIds,
+    slot: &mut Option<C>,
     whole: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<C, DecodeError>,
     one: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
     null: impl FnOnce(usize, &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError>,
@@ -475,80 +723,108 @@ impl<'de, C> Fill<'de, C> {
   where
     C: Grow<'de, Groto, E>,
   {
-    let at = before.offset();
+    let at = self.before.offset();
     let refused = |kind| DecodeError::new(kind, at);
-    let null_element = form == Form::NullElement;
+    let null_element = self.form == Form::NullElement;
     if null_element && !ids.nullable() {
       return Err(refused(DecodeErrorKind::UnexpectedNullElement));
     }
 
-    let form = match form {
-      Form::Value | Form::Packed => Form::Packed,
-      Form::Element | Form::NullElement => Form::Element,
-    };
-    let starts = match (self.last, policy(cx)) {
-      (None, _) => true,
-      (Some(Form::Element), _) if form == Form::Element => false,
-      (Some(last), DuplicateFieldPolicy::Refuse) => {
-        return Err(refused(if last == form {
-          DecodeErrorKind::DuplicateField
-        } else {
-          DecodeErrorKind::MixedDelivery
-        }));
+    let element = null_element || self.form == Form::Element;
+    let last = &mut self.elements[self.place as usize / 64];
+    let bit = 1_u64 << (self.place % 64);
+    let was_element = *last & bit != 0;
+    // Two elements of one container are no repeat.
+    if slot.is_some() && !(element && was_element) {
+      match policy(self.cx) {
+        DuplicateFieldPolicy::Refuse if element == was_element => {
+          return Err(refused(DecodeErrorKind::DuplicateField));
+        }
+        DuplicateFieldPolicy::Refuse => return Err(refused(DecodeErrorKind::MixedDelivery)),
+        DuplicateFieldPolicy::LastWins => *slot = None,
+        DuplicateFieldPolicy::ProtobufMerge => {}
       }
-      (Some(_), DuplicateFieldPolicy::LastWins) => true,
-      (Some(_), DuplicateFieldPolicy::ProtobufMerge) => false,
-    };
-    self.last = Some(form);
-    if starts {
-      // A container that walks its records walks from the first one, so this one has to be the first.
-      self.first = Some(before.clone());
-      self.container = None;
     }
+    *last = if element { *last | bit } else { *last & !bit };
 
-    if form == Form::Packed {
-      let more = whole(r, cx)?;
-      let record = self.stretch(ids, r);
-      self.container = Some(match self.container.take() {
-        Some(container) => container.join(more, at, record, cx)?,
+    if !element {
+      let more = whole(self.r, self.cx)?;
+      *slot = Some(match slot.take() {
+        Some(first) => first.join(more, at, self.record(ids), self.cx)?,
         None => more,
       });
       return Ok(());
     }
     let item = if null_element {
       // Its frame first, and then what it takes in memory.
-      r.skip(Key::new(ids.null().identifier(), NULL_ELEMENT))?;
-      null(at, cx)?.ok_or(refused(DecodeErrorKind::UnexpectedNullElement))?
+      self.r.skip(self.key)?;
+      null(at, self.cx)?.ok_or(refused(DecodeErrorKind::UnexpectedNullElement))?
     } else {
-      one(r, cx)?
+      one(self.r, self.cx)?
     };
-    let record = self.stretch(ids, r);
-    C::grow(&mut self.container, item, at, record, cx)
+    let record = self.record(ids);
+    C::grow(slot, item, at, record, self.cx)
   }
 
-  /// The records of the field up to `r`, which stands behind the last of them.
-  #[inline]
-  fn stretch(&self, ids: &StreamIds, r: &Reader<'de>) -> Record<'de> {
-    let stretch = match &self.first {
-      Some(first) => r.since(first),
-      None => &[],
-    };
-    Record::new(stretch, ids.element().identifier(), ids.zigzag())
-  }
-
-  /// The container, or `None` when no record of it came.
-  #[inline]
-  pub fn finish(self) -> Option<C> {
-    self.container
+  /// This record, and the message in front of it.
+  fn record(&self, ids: &StreamIds) -> Record<'de> {
+    let begins = self.before.offset() - self.start.offset();
+    let element = ids.element().identifier();
+    Record::new(self.r.since(self.start), begins, element, ids.zigzag())
   }
 }
 
-/// No record has come.
-impl<C> Default for Fill<'_, C> {
-  #[inline]
-  fn default() -> Self {
-    Self::new()
-  }
+/// The ids of a map know no null, so nobody asks for one.
+fn no_entry_is_null<E>(_: usize, _: &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError> {
+  Ok(None)
+}
+
+/// A field of a whole message: what `came`, and otherwise what a missing one stands for, as
+/// [`Decode::null`] says it. `at` is where the message begins.
+///
+/// # Errors
+///
+/// [`MissingField`](DecodeErrorKind::MissingField) with `name` at `at`, and those of [`Decode::null`].
+#[allow(single_use_lifetimes, reason = "a bound cannot say `Decode<'_, ..>`")]
+#[inline]
+pub fn finish_field<'de, M, T>(
+  came: Option<T>,
+  name: &'static str,
+  at: usize,
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<T, DecodeError>
+where
+  M: Wire<Groto>,
+  T: Decode<'de, Groto, M>,
+{
+  let value = match came {
+    Some(value) => Some(value),
+    None => T::null(at, cx)?,
+  };
+  value.ok_or(missing(name, at))
+}
+
+/// The same for a field of a borrowed message. `T` is the type that owns.
+///
+/// # Errors
+///
+/// As for [`finish_field`].
+#[inline]
+pub fn finish_field_ref<'a, T: Shape<Groto> + 'a>(
+  came: Option<T::Ref<'a>>,
+  name: &'static str,
+  at: usize,
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<T::Ref<'a>, DecodeError> {
+  let value = match came {
+    Some(value) => Some(value),
+    None => T::null_ref(at, cx)?,
+  };
+  value.ok_or(missing(name, at))
+}
+
+const fn missing(name: &'static str, at: usize) -> DecodeError {
+  DecodeError::new(DecodeErrorKind::MissingField(name), at)
 }
 
 #[inline]

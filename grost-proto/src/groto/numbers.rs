@@ -246,7 +246,7 @@ impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
   ) -> Result<(), DecodeError> {
     match container {
       Some(list) => {
-        if list.lengthen(record.stretch()) {
+        if list.lengthen(|stretch| record.since(stretch)) {
           Ok(())
         } else {
           Err(DecodeError::new(DecodeErrorKind::MixedDelivery, at))

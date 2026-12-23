@@ -43,13 +43,15 @@ impl AsRef<Common> for Context {
   }
 }
 
-/// Where the records of a container field stand that came as one record for each element: the stretch
-/// of the message from the first of them to the last.
+/// One record of a container field, and where it stands in its message.
 ///
-/// Whoever collects the elements needs none of it.
+/// Whoever collects the elements needs none of it. A view that keeps the records asks where they stand.
 #[derive(Debug, Clone, Copy)]
 pub struct Record<'de> {
-  stretch: &'de [u8],
+  /// The message, up to the end of this record.
+  message: &'de [u8],
+  /// Where this record begins in it.
+  begins: usize,
   element: u32,
   /// Whether a varint element is zigzag-coded.
   #[cfg_attr(
@@ -60,24 +62,39 @@ pub struct Record<'de> {
 }
 
 impl<'de> Record<'de> {
-  /// `stretch` begins in front of the identifier of the field's first record, and ends behind its last
-  /// one.
+  /// `message` ends behind this record, which begins at `begins` in it, in front of its identifier.
   #[inline]
-  pub(super) const fn new(stretch: &'de [u8], element: u32, zigzag: bool) -> Self {
+  pub(super) const fn new(message: &'de [u8], begins: usize, element: u32, zigzag: bool) -> Self {
     Self {
-      stretch,
+      message,
+      begins,
       element,
       zigzag,
     }
   }
 
-  /// Whole records, one behind the other. The first and the last one are the field's own, and records
-  /// of other fields can stand between them.
-  ///
-  /// Empty where the container goes on with what an earlier body of the message gave.
+  /// This record alone, its identifier included.
   #[inline]
-  pub const fn stretch(&self) -> &'de [u8] {
-    self.stretch
+  pub fn stretch(&self) -> &'de [u8] {
+    self.message.get(self.begins..).unwrap_or(&[])
+  }
+
+  /// The message from where `part` begins to the end of this record. Records of other fields can stand
+  /// there too. `None` where `part` is none of this message's, as when an earlier body of the same message
+  /// gave it.
+  ///
+  /// So a container that keeps where its records stand gives the stretch that it has, and gets the one
+  /// that takes in this record.
+  pub fn since(&self, part: &[u8]) -> Option<&'de [u8]> {
+    let begins = part
+      .as_ptr()
+      .addr()
+      .checked_sub(self.message.as_ptr().addr())?;
+    let end = begins.checked_add(part.len())?;
+    if end > self.message.len() {
+      return None;
+    }
+    self.message.get(begins..)
   }
 
   /// The identifier of one element: `tag × 8 + wire type`.

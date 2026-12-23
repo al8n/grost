@@ -325,9 +325,10 @@ pub trait Entries<'de, F: Flavor> {
 pub trait Grow<'a, F: Flavor, E>: Sized {
   /// Adds one element, and makes the container for the first one.
   ///
-  /// `at` is where the element's record begins, and `record` runs from the field's first record to the
-  /// end of this one. It is empty where the container goes on with what an earlier body of the message
-  /// gave. What the element takes in the container is charged before it is added.
+  /// `at` is where the element's record begins, and `record` is that record. A container that keeps where
+  /// its records stand asks it for the message from the first of them on, and refuses the record where
+  /// that is none of this message's. What the element takes in the container is charged before it is
+  /// added.
   ///
   /// # Errors
   ///

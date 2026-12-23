@@ -132,34 +132,96 @@ fn what_stands_under_one_value() {
   }
 }
 
+type Number = ScalarMarker<u32, Varint>;
+
+/// Reads a body whose tag 1 is a number, at the place 70.
+fn number(
+  body: &[u8],
+  first: Option<u32>,
+  policy: DuplicateFieldPolicy,
+) -> Result<Option<u32>, DecodeError> {
+  let context = Context::default().with_common(Common::default().with_duplicates(policy));
+  let mut slot = first;
+  read_fields::<2, _>(
+    &mut Reader::new(body),
+    &mut DecodeCx::new(&context),
+    |key| {
+      leaf_form::<Number>(key)
+        .filter(|_| key.tag() == 1)
+        .map(|form| (70_u32, form))
+    },
+    |_, record| record.value::<Number, _>(&mut slot),
+  )
+  .map(|()| slot)
+}
+
+/// The slot says whether a record came, be it in this body or in an earlier one.
 #[test]
 fn a_field_that_comes_twice() {
-  for (policy, second) in [
+  let twice = [0x08, 1, 0x10, 9, 0x08, 2];
+  let refused = |at| Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+  for (policy, second, other_body) in [
+    (DuplicateFieldPolicy::Refuse, refused(4), refused(0)),
+    (DuplicateFieldPolicy::LastWins, Ok(Some(2)), Ok(Some(2))),
     (
-      DuplicateFieldPolicy::Refuse,
-      Err(DecodeError::new(DecodeErrorKind::DuplicateField, 9)),
+      DuplicateFieldPolicy::ProtobufMerge,
+      Ok(Some(2)),
+      Ok(Some(2)),
     ),
-    (DuplicateFieldPolicy::LastWins, Ok(())),
-    (DuplicateFieldPolicy::ProtobufMerge, Ok(())),
   ] {
-    let context = Context::default().with_common(Common::default().with_duplicates(policy));
-    let cx = DecodeCx::new(&context);
-    let mut seen = Seen::<2>::new();
-    for place in [0, 63, 64, 127] {
-      assert_eq!(seen.once(place, 5, &cx), Ok(()));
-    }
-    for place in [0, 63, 64, 127] {
-      assert_eq!(seen.once(place, 9, &cx), second);
-      assert_eq!(seen.once_or_merged(place, 9, true, &cx), second);
-      // A shape that cannot merge refuses where it would have to.
-      let refused = Err(DecodeError::new(DecodeErrorKind::DuplicateField, 9));
-      let without = match policy {
-        DuplicateFieldPolicy::LastWins => Ok(()),
-        _ => refused,
-      };
-      assert_eq!(seen.once_or_merged(place, 9, false, &cx), without);
-    }
-    assert_eq!(seen.once(1, 9, &cx), Ok(()));
-    assert_eq!(seen.once_or_merged(2, 9, false, &cx), Ok(()));
+    assert_eq!(number(&twice, None, policy), second);
+    assert_eq!(number(&twice[..2], None, policy), Ok(Some(1)));
+    assert_eq!(number(&twice[4..], Some(1), policy), other_body);
+    assert_eq!(number(&twice[2..4], Some(1), policy), Ok(Some(1)));
   }
+}
+
+/// A field that nobody wants is passed over by whoever reads it, too. Its frame is looked at.
+#[test]
+fn a_field_that_is_not_wanted() {
+  let read = |body: &[u8]| {
+    let mut slot = None::<u32>;
+    read_fields::<1, _>(
+      &mut Reader::new(body),
+      &mut DecodeCx::new(&Context::default()),
+      |key| leaf_form::<Number>(key).map(|form| (0_u32, form)),
+      |_, record| record.value_through::<Number, _>(&mut slot, Want::None),
+    )
+    .map(|()| slot)
+  };
+  assert_eq!(read(&[0x08, 1, 0x08, 2]), Ok(None));
+  assert_eq!(
+    read(&[0x08, 0x81, 0x00]),
+    Err(DecodeError::new(DecodeErrorKind::OverlongVarint, 1))
+  );
+}
+
+/// The tags of a message with three places, the second of them reserved.
+#[test]
+fn null_elements() {
+  let field = |body: &[u8]| {
+    let key = Reader::new(body).key().unwrap().unwrap();
+    null_element(key, &[1, 2, 16], |place| (place != 1).then_some(place))
+  };
+  assert_eq!(field(&[0x0f, 2, 0]), Some((0, Form::NullElement)));
+  assert_eq!(field(&[0x87, 0x01, 2, 0]), Some((2, Form::NullElement)));
+  // Of the reserved tag, of one that is unknown, with another code, and no extended record.
+  for body in [&[0x17, 2, 0][..], &[0x1f, 2, 0], &[0x0f, 1, 0], &[0x08, 2]] {
+    assert_eq!(field(body), None);
+  }
+}
+
+/// What a record says of where it stands.
+#[test]
+fn where_a_record_stands() {
+  let message = [0x08, 9, 0x18, 1, 0x18, 2];
+  let record = Record::new(&message, 4, 0x18, false);
+  assert_eq!(record.stretch(), &message[4..]);
+  assert_eq!(record.since(&message[2..4]), Some(&message[2..]));
+  assert_eq!(record.since(&message), Some(&message[..]));
+  // Of another message, and in front of this one.
+  assert_eq!(record.since(&[0x18, 1]), None);
+  let record = Record::new(&message[2..4], 0, 0x18, false);
+  assert_eq!(record.since(&message[..2]), None);
+  assert_eq!(record.since(&message[2..]), None);
 }

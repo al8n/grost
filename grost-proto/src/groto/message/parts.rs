@@ -13,17 +13,14 @@ use std::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 
 use super::*;
 use crate::{
-  codec::{Decode, PartialDecode, PartialEncode},
+  codec::{Decode, PartialDecode},
   context::{Common, DuplicateFieldPolicy},
   groto::{
     Key,
     encoding::Varint,
-    field::{
-      Fill, Form, Head, Seen, leaf_form, len_through, list_form, map_form, one_value, put_through,
-      read_one, read_one_through,
-    },
-    read_entry,
-    stream::{StreamIds, list_len_through, map_len_through, write_list_through, write_map_through},
+    field::{Form, Head, finish_field, leaf_form, list_form, map_form, read_fields},
+    selector,
+    stream::StreamIds,
   },
   limits::Limits,
   marker::{ListMarker, MapMarker, NullMarker, ScalarMarker, StringMarker},
@@ -109,122 +106,8 @@ crate::groto_codec! {
   read_part ['de] 'de PartialNode as Node;
 }
 
-/// How one shape reads what stands in a field that holds nodes. `sel` is what is wanted inside.
-trait ReadNode<'de>: Sized {
-  fn one(
-    r: &mut Reader<'de>,
-    sel: &NodeSelector,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError>;
-  fn next(
-    slot: &mut Option<Box<Self>>,
-    sel: &NodeSelector,
-    r: &mut Reader<'de>,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<(), DecodeError>;
-  fn list(
-    r: &mut Reader<'de>,
-    sel: &NodeSelector,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Vec<Option<Self>>, DecodeError>;
-  fn map(
-    r: &mut Reader<'de>,
-    sel: &NodeSelector,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<BTreeMap<String, Self>, DecodeError>;
-}
-
 type Kids = ListMarker<Kid>;
 type Named = MapMarker<StringMarker, Object>;
-
-impl<'de> ReadNode<'de> for Node {
-  fn one(
-    r: &mut Reader<'de>,
-    _: &NodeSelector,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, Groto, Object>>::decode(r, cx)
-  }
-
-  fn next(
-    slot: &mut Option<Box<Self>>,
-    _: &NodeSelector,
-    r: &mut Reader<'de>,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<(), DecodeError> {
-    read_one::<Object, _>(slot, r, cx)
-  }
-
-  fn list(
-    r: &mut Reader<'de>,
-    _: &NodeSelector,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Vec<Option<Self>>, DecodeError> {
-    <Vec<Option<Self>> as Decode<'de, Groto, Kids>>::decode(r, cx)
-  }
-
-  fn map(
-    r: &mut Reader<'de>,
-    _: &NodeSelector,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<BTreeMap<String, Self>, DecodeError> {
-    <BTreeMap<String, Self> as Decode<'de, Groto, Named>>::decode(r, cx)
-  }
-}
-
-impl<'de> ReadNode<'de> for PartialNode {
-  fn one(
-    r: &mut Reader<'de>,
-    sel: &NodeSelector,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError> {
-    <Self as PartialDecode<'de, Groto, Object>>::partial_decode(r, sel, cx)
-  }
-
-  fn next(
-    slot: &mut Option<Box<Self>>,
-    sel: &NodeSelector,
-    r: &mut Reader<'de>,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<(), DecodeError> {
-    read_one_through::<Object, _>(slot, sel, r, cx)
-  }
-
-  fn list(
-    r: &mut Reader<'de>,
-    sel: &NodeSelector,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Vec<Option<Self>>, DecodeError> {
-    <Vec<Option<Self>> as PartialDecode<'de, Groto, Kids>>::partial_decode(r, sel, cx)
-  }
-
-  fn map(
-    r: &mut Reader<'de>,
-    sel: &NodeSelector,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<BTreeMap<String, Self>, DecodeError> {
-    <BTreeMap<String, Self> as PartialDecode<'de, Groto, Named>>::partial_decode(r, sel, cx)
-  }
-}
-
-/// What the loop has read of a node.
-struct Reading<'de, N> {
-  id: Option<u32>,
-  kids: Fill<'de, Vec<Option<N>>>,
-  named: Fill<'de, BTreeMap<String, N>>,
-  next: Option<Box<N>>,
-}
-
-impl<N> Reading<'_, N> {
-  fn new() -> Self {
-    Self {
-      id: None,
-      kids: Fill::new(),
-      named: Fill::new(),
-      next: None,
-    }
-  }
-}
 
 fn field_of(key: Key) -> Option<(NodeIndex, Form)> {
   let (field, form) = match key.tag() {
@@ -237,89 +120,39 @@ fn field_of(key: Key) -> Option<(NodeIndex, Form)> {
   form.map(|form| (field, form))
 }
 
-/// The one loop, for both shapes.
-fn read<'de, N: ReadNode<'de>>(
-  mut node: Reading<'de, N>,
-  r: &mut Reader<'de>,
-  sel: &NodeSelector,
-  cx: &mut DecodeCx<'_, Groto>,
-) -> Result<Reading<'de, N>, DecodeError> {
-  let mut seen = Seen::<1>::new();
-  loop {
-    let before = r.clone();
-    let Some(key) = r.key()? else {
-      return Ok(node);
-    };
-    let at = before.offset();
-    let Some((field, form)) = field_of(key).filter(|(field, _)| sel.contains(*field)) else {
-      r.skip(key)?;
-      continue;
-    };
-    match field {
-      NodeIndex::Id => {
-        one_value(form, at)?;
-        seen.once(0, at, cx)?;
-        node.id = Some(<u32 as Decode<'de, Groto, Number>>::decode(r, cx)?);
-      }
-      NodeIndex::Kids => sel.want_kids().through(|kid| {
-        node.kids.record(
-          form,
-          &KIDS,
-          &before,
-          r,
-          cx,
-          |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| N::list(r, kid, cx),
-          |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| N::one(r, kid, cx).map(Some),
-          |_, _| Ok(Some(None)),
-        )
-      })?,
-      NodeIndex::Named => sel.want_named().through(|value| {
-        node.named.record(
-          form,
-          &NAMED,
-          &before,
-          r,
-          cx,
-          |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| N::map(r, value, cx),
-          |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
-            read_entry::<StringMarker, Object, String, N>(
-              r,
-              cx,
-              <String as Decode<'de, Groto, StringMarker>>::decode,
-              |r, cx| N::one(r, value, cx),
-              |_, _| Ok(None),
-            )
-          },
-          |_, _| Ok(None),
-        )
-      })?,
-      NodeIndex::Next => {
-        one_value(form, at)?;
-        seen.once_or_merged(3, at, true, cx)?;
-        sel
-          .want_next()
-          .through(|next| N::next(&mut node.next, next, r, cx))?;
-      }
-    }
-  }
-}
-
 impl Node {
-  fn finish(node: Reading<'_, Self>, at: usize) -> Result<Self, DecodeError> {
-    let missing = |name| DecodeError::new(DecodeErrorKind::MissingField(name), at);
+  /// `old` is what an earlier body of the message gave.
+  fn read(
+    old: Option<Self>,
+    r: &mut Reader<'_>,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    let at = r.offset();
+    let (mut id, mut kids, mut named, mut next) = (None, None, None, None);
+    if let Some(old) = old {
+      id = Some(old.id);
+      kids = Some(old.kids);
+      named = Some(old.named);
+      next = old.next;
+    }
+    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+      NodeIndex::Id => record.value::<Number, _>(&mut id),
+      NodeIndex::Kids => record.list::<Kids, Kid, _, _>(&KIDS, &mut kids),
+      NodeIndex::Named => record.map::<Named, StringMarker, Object, _, _, _>(&NAMED, &mut named),
+      NodeIndex::Next => record.value::<Object, _>(&mut next),
+    })?;
     Ok(Self {
-      id: node.id.ok_or(missing("Node.id"))?,
-      kids: node.kids.finish().ok_or(missing("Node.kids"))?,
-      named: node.named.finish().ok_or(missing("Node.named"))?,
-      next: node.next,
+      id: finish_field::<Number, _>(id, "Node.id", at, cx)?,
+      kids: finish_field::<Kids, _>(kids, "Node.kids", at, cx)?,
+      named: finish_field::<Named, _>(named, "Node.named", at, cx)?,
+      next,
     })
   }
 }
 
 impl<'de> DecodeBody<'de> for Node {
   fn decode_body(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    let at = r.offset();
-    Self::finish(read(Reading::new(), r, &NodeSelector::ALL, cx)?, at)
+    Self::read(None, r, cx)
   }
 
   fn merge_body(
@@ -327,25 +160,7 @@ impl<'de> DecodeBody<'de> for Node {
     r: &mut Reader<'de>,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
-    let at = r.offset();
-    let old = Reading {
-      id: Some(self.id),
-      kids: Fill::resume(Some(self.kids)),
-      named: Fill::resume(Some(self.named)),
-      next: self.next,
-    };
-    Self::finish(read(old, r, &NodeSelector::ALL, cx)?, at)
-  }
-}
-
-impl PartialNode {
-  fn finish(node: Reading<'_, Self>) -> Self {
-    Self {
-      id: node.id,
-      kids: node.kids.finish(),
-      named: node.named.finish(),
-      next: node.next,
-    }
+    Self::read(Some(self), r, cx)
   }
 }
 
@@ -355,22 +170,35 @@ impl<'de> PartialDecodeBody<'de, NodeSelector> for PartialNode {
     sel: &NodeSelector,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
-    read(Reading::new(), r, sel, cx).map(Self::finish)
+    let nothing = Self {
+      id: None,
+      kids: None,
+      named: None,
+      next: None,
+    };
+    nothing.partial_merge_body(r, sel, cx)
   }
 
   fn partial_merge_body(
-    self,
+    mut self,
     r: &mut Reader<'de>,
     sel: &NodeSelector,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
-    let old = Reading {
-      id: self.id,
-      kids: Fill::resume(self.kids),
-      named: Fill::resume(self.named),
-      next: self.next,
-    };
-    read(old, r, sel, cx).map(Self::finish)
+    let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
+    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+      NodeIndex::Id => record.value_through::<Number, _>(&mut self.id, sel.want_id()),
+      NodeIndex::Kids => {
+        record.list_through::<Kids, Kid, _, _>(&KIDS, &mut self.kids, sel.want_kids())
+      }
+      NodeIndex::Named => record.map_through::<Named, StringMarker, Object, _, _, _>(
+        &NAMED,
+        &mut self.named,
+        sel.want_named(),
+      ),
+      NodeIndex::Next => record.value_through::<Object, _>(&mut self.next, sel.want_next()),
+    })?;
+    Ok(self)
   }
 }
 
@@ -401,12 +229,6 @@ const WHOLE: &[u8] = &[
   0x08, 0x04, 0x13, 0x01, 0x00, 0x1b, 0x01, 0x00, 0x22, 0x08, 0x08, 0x05, 0x13, 0x01, 0x00, 0x1b,
   0x01, 0x00,
 ];
-
-fn sel(bytes: &[u8]) -> NodeSelector {
-  let (sel, unknown) = crate::groto::selector::decode(bytes, &Context::default()).unwrap();
-  assert!(unknown.is_none(), "{:02x?}", unknown.as_bytes());
-  sel
-}
 
 fn under(policy: DuplicateFieldPolicy) -> Context {
   Context::default().with_common(Common::default().with_duplicates(policy))
@@ -441,25 +263,30 @@ fn a_whole_message() {
 #[test]
 fn a_part_of_a_message() {
   let context = Context::default();
-  // A selector, and the part.
-  let parts: [(&[u8], &[u8]); 9] = [
-    (&[0x00], &[]),
-    (&[0x02], &[0x08, 0x01]),
+  // A selector, what is not known of it, and the part.
+  type Row = (&'static [u8], &'static [u8], &'static [u8]);
+  let parts: [Row; 9] = [
+    (&[0x00], &[0x00], &[]),
+    (&[0x02], &[0x00], &[0x08, 0x01]),
     (
       &[0x09, 0x01, 0x02],
+      &[0x00],
       &[0x12, 0x02, 0x08, 0x02, 0x17, 0x02, 0x00],
     ),
     (
       &[0x11, 0x01, 0x02],
+      &[0x00],
       &[0x1a, 0x07, 0x0a, 0x01, 0x61, 0x12, 0x02, 0x08, 0x03],
     ),
-    (&[0x21, 0x01, 0x02], &[0x22, 0x02, 0x08, 0x04]),
+    (&[0x21, 0x01, 0x02], &[0x00], &[0x22, 0x02, 0x08, 0x04]),
     (
       &[0x21, 0x01, 0x21, 0x01, 0x02],
+      &[0x00],
       &[0x22, 0x04, 0x22, 0x02, 0x08, 0x05],
     ),
     (
       &[0x39, 0x03, 0x02, 0x04],
+      &[0x00],
       &[
         0x12, 0x02, 0x08, 0x02, 0x17, 0x02, 0x00, 0x1a, 0x08, 0x0a, 0x01, 0x61, 0x12, 0x03, 0x13,
         0x01, 0x00, 0x22, 0x12, 0x08, 0x04, 0x13, 0x01, 0x00, 0x1b, 0x01, 0x00, 0x22, 0x08, 0x08,
@@ -468,6 +295,7 @@ fn a_part_of_a_message() {
     ),
     (
       &[0x3d, 0x0e, 0x20, 0x20, 0x20],
+      &[0x39, 0x07, 0x20, 0x20, 0x20],
       &[
         0x08, 0x01, 0x12, 0x00, 0x17, 0x02, 0x00, 0x1a, 0x05, 0x0a, 0x01, 0x61, 0x12, 0x00, 0x22,
         0x00,
@@ -475,11 +303,13 @@ fn a_part_of_a_message() {
     ),
     (
       &[0x21, 0x01, 0x25, 0x02, 0x20],
+      &[0x21, 0x01, 0x21, 0x01, 0x20],
       &[0x22, 0x04, 0x08, 0x04, 0x22, 0x00],
     ),
   ];
-  for (bytes, want) in parts {
-    let sel = sel(bytes);
+  for (bytes, report, want) in parts {
+    let (sel, unknown) = selector::decode::<NodeSelector>(bytes, &context).unwrap();
+    assert_eq!(unknown.as_bytes(), report, "{sel:?}");
     assert_eq!(part(WHOLE, &sel, &context).unwrap(), want, "{sel:?}");
     let whole = whole();
     let projection = Projection::new(&whole, &sel);
