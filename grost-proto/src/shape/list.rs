@@ -267,7 +267,7 @@ mod owned {
       <Self as ReadList<'de, F, M, T>>::read(r, T::null, |r, cx| T::partial_decode(r, sel, cx), cx)
     }
 
-    fn merge(
+    fn partial_merge(
       self,
       r: &mut F::Reader<'de>,
       sel: &M::Selector,
@@ -321,6 +321,8 @@ mod owned {
   }
 
   impl<F: Flavor, T: Shape<F>> Shape<F> for Vec<T> {
+    const MERGES: bool = true;
+
     type Ref<'a>
       = T::ListRef<'a>
     where

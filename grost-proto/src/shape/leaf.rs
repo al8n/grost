@@ -124,6 +124,16 @@ macro_rules! __leaf_partial_decode {
       ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
         <Self as $crate::codec::Decode<'de, $f, $m>>::decode(r, cx)
       }
+
+      #[inline]
+      fn partial_merge(
+        self,
+        r: &mut <$f as $crate::flavor::Flavor>::Reader<'de>,
+        _: &(),
+        cx: &mut $crate::context::DecodeCx<'_, $f>,
+      ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
+        <Self as $crate::codec::Decode<'de, $f, $m>>::decode(r, cx)
+      }
     }
   };
 }
@@ -144,7 +154,7 @@ macro_rules! __number_shape {
     }
 
     impl $crate::shape::Shape<$f> for $ty {
-      const LEAF: ::core::primitive::bool = true;
+      const MERGES: ::core::primitive::bool = false;
 
       type Ref<'a> = $ty;
       type PartialRef<'a> = $ty;

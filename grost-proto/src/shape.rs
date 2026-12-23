@@ -199,12 +199,13 @@ pub trait Shape<F: Flavor>:
   + DecodeOwned<F, <Self as Encodable<F>>::Element>
   + DecodeOwned<F, <Self as Encodable<F>>::Single>
 {
-  /// Whether a later value can take the place of an earlier one under a policy that adds up. `true` for
-  /// a leaf, and what an `Option` or a pointer says is what its content says.
+  /// Whether [`Decode::merge`] adds a second value to the first. It is `false` where the second takes
+  /// the place of the first, as with a number, a text or an enum. An `Option` and a pointer say what
+  /// their `T` says.
   ///
-  /// Where a type parameter is filled with a type that does not say so, a borrowed message refuses a
-  /// second record of the field.
-  const LEAF: bool = false;
+  /// A borrowed shape cannot add one value to another. So where this is `true` it refuses the second. It
+  /// has no default, as [`Decode::merge`] has none.
+  const MERGES: bool;
 
   /// The whole value, borrowed.
   type Ref<'a>: Borrowed<F, Self::Element, Self> + Borrowed<F, Self::Single, Self>

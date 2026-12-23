@@ -75,7 +75,7 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> PartialDecode<'de, F, Set
     <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)
   }
 
-  fn merge(
+  fn partial_merge(
     self,
     r: &mut F::Reader<'de>,
     _: &(),
@@ -209,7 +209,7 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M> + Ord> PartialDecode<'de, 
     <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)
   }
 
-  fn merge(
+  fn partial_merge(
     self,
     r: &mut F::Reader<'de>,
     _: &(),
@@ -281,6 +281,8 @@ where
   T: Shape<F> + OwnedShape<Partial = T> + Selectable<Selector = (), Null = Never> + Ord,
   <T as Encodable<F>>::Element: KeyMarker,
 {
+  const MERGES: bool = true;
+
   type Ref<'a>
     = T::ListRef<'a>
   where

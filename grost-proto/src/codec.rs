@@ -85,11 +85,13 @@ pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
   /// each limit that it exceeds.
   fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError>;
 
-  /// One more record of the same field, under [`ProtobufMerge`], where records add up.
+  /// One more record of the same field, under [`ProtobufMerge`], where records add up. A container adds
+  /// the new elements, a message reads the record into itself, and an `Option` and a pointer hand it
+  /// inward. Where a later value takes the place of an earlier one, as with a number or a text, it is
+  /// `Self::decode(r, cx)`.
   ///
-  /// A leaf takes the place of the old one, and that is what this does for a type that does not say
-  /// otherwise. A container adds the new elements, a message reads the record into itself, and an
-  /// `Option` and a pointer hand it inward.
+  /// There is no default: a container that forgot this would lose what came first, and nobody would
+  /// hear of it.
   ///
   /// # Errors
   ///
@@ -99,10 +101,7 @@ pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
   /// so is a [`MemoryLimit`](DecodeErrorKind::MemoryLimit) for the two together.
   ///
   /// [`ProtobufMerge`]: crate::context::DuplicateFieldPolicy::ProtobufMerge
-  #[inline]
-  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
-    Self::decode(r, cx)
-  }
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError>;
 }
 
 /// Reads what a selector wants of a value.
@@ -133,11 +132,15 @@ pub trait PartialDecode<'de, F: Flavor, M: Wire<F>>: Sized {
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError>;
 
-  /// One more record of the same field, under [`ProtobufMerge`], where records add up.
+  /// One more record of the same field, under [`ProtobufMerge`], where records add up. A container adds
+  /// the new elements, a message reads the record into itself, and an `Option` and a pointer hand it
+  /// inward. Where a later value takes the place of an earlier one, as with a number or a text, it is
+  /// `Self::partial_decode(r, sel, cx)`.
   ///
-  /// A leaf takes the place of the old one, and that is what this does for a type that does not say
-  /// otherwise. A container adds the new elements, a message reads the record into itself, and an
-  /// `Option` and a pointer hand it inward.
+  /// There is no default: a container that forgot this would lose what came first, and nobody would
+  /// hear of it.
+  ///
+  /// It has a name of its own, because many types are read in both ways.
   ///
   /// # Errors
   ///
@@ -147,15 +150,12 @@ pub trait PartialDecode<'de, F: Flavor, M: Wire<F>>: Sized {
   /// so is a [`MemoryLimit`](DecodeErrorKind::MemoryLimit) for the two together.
   ///
   /// [`ProtobufMerge`]: crate::context::DuplicateFieldPolicy::ProtobufMerge
-  #[inline]
-  fn merge(
+  fn partial_merge(
     self,
     r: &mut F::Reader<'de>,
     sel: &M::Selector,
     cx: &mut DecodeCx<'_, F>,
-  ) -> Result<Self, DecodeError> {
-    Self::partial_decode(r, sel, cx)
-  }
+  ) -> Result<Self, DecodeError>;
 }
 
 /// How one element of a container is written: [whole](Whole), or [through a selector](Select).

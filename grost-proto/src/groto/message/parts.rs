@@ -648,7 +648,8 @@ fn a_shape_that_keeps_its_body() {
   let refused = Err(DecodeError::new(DecodeErrorKind::DuplicateField, 3));
   let all = &NodeSelector::ALL;
   let part = Kept(kept.0);
-  let again = <Kept<'_> as PartialDecode<'_, Groto, Object>>::merge(part, &mut r.clone(), all, cx);
+  let again =
+    <Kept<'_> as PartialDecode<'_, Groto, Object>>::partial_merge(part, &mut r.clone(), all, cx);
   assert_eq!(again, refused);
   let again = <Kept<'_> as Decode<'_, Groto, Object>>::merge(kept, r, cx);
   assert_eq!(again, refused);

@@ -261,7 +261,7 @@ where
     Ok(map)
   }
 
-  fn merge(
+  fn partial_merge(
     self,
     r: &mut F::Reader<'de>,
     sel: &VM::Selector,
@@ -315,7 +315,7 @@ where
     Ok(entries)
   }
 
-  fn merge(
+  fn partial_merge(
     self,
     r: &mut F::Reader<'de>,
     sel: &VM::Selector,
@@ -399,6 +399,8 @@ where
   V: Shape<F>,
   <K as Encodable<F>>::Element: KeyMarker,
 {
+  const MERGES: bool = true;
+
   type Ref<'a>
     = Vec<(K::Ref<'a>, V::Ref<'a>)>
   where

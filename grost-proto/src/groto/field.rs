@@ -367,7 +367,7 @@ where
 ///
 /// # Errors
 ///
-/// Those of [`PartialDecode::partial_decode`] and [`PartialDecode::merge`].
+/// Those of [`PartialDecode::partial_decode`] and [`PartialDecode::partial_merge`].
 pub fn read_one_through<'de, M, T>(
   slot: &mut Option<T>,
   sel: &M::Selector,
@@ -379,7 +379,9 @@ where
   T: PartialDecode<'de, Groto, M>,
 {
   *slot = Some(match slot.take() {
-    Some(old) if policy(cx) == DuplicateFieldPolicy::ProtobufMerge => old.merge(r, sel, cx)?,
+    Some(old) if policy(cx) == DuplicateFieldPolicy::ProtobufMerge => {
+      old.partial_merge(r, sel, cx)?
+    }
     _ => T::partial_decode(r, sel, cx)?,
   });
   Ok(())

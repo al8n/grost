@@ -154,6 +154,11 @@ fn a_null_for_a_type_that_has_none() {
     fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
       r.take(4).map(|_| Self)
     }
+
+    #[inline]
+    fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+      <Self as Decode<'de, Groto, M>>::decode(r, cx)
+    }
   }
 
   let bytes = [0x0a, 0x05, 0x01, 1, 0, 0, 0, 0, 0, 0, 0];

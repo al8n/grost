@@ -229,14 +229,14 @@ mod owned {
           T::partial_decode(r, sel, cx).map($ptr::new)
         }
 
-        fn merge(
+        fn partial_merge(
           self,
           r: &mut F::Reader<'de>,
           sel: &M::Selector,
           cx: &mut DecodeCx<'_, F>,
         ) -> Result<Self, DecodeError> {
           let $this = self;
-          T::merge($pointee, r, sel, cx).map($ptr::new)
+          T::partial_merge($pointee, r, sel, cx).map($ptr::new)
         }
       }
 
@@ -251,7 +251,7 @@ mod owned {
       where
         $($bound)*
       {
-        const LEAF: bool = T::LEAF;
+        const MERGES: bool = T::MERGES;
 
         type Ref<'a>
           = Box<T::Ref<'a>>

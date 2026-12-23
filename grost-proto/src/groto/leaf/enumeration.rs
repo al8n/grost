@@ -122,6 +122,19 @@ macro_rules! enum_leaf {
       ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
         $crate::groto::__private::enum_decode(r)
       }
+
+      #[inline]
+      fn merge(
+        self,
+        r: &mut $crate::groto::Reader<'de>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+      ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
+        <Self as $crate::codec::Decode<
+          'de,
+          $crate::groto::Groto,
+          $crate::marker::EnumMarker<$ty>,
+        >>::decode(r, cx)
+      }
     }
 
     $crate::__leaf_partial_encode!($crate::groto::Groto, $crate::marker::EnumMarker<$ty>, $ty);

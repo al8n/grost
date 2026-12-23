@@ -163,7 +163,7 @@ macro_rules! packed_view {
         check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
       }
 
-      fn merge(
+      fn partial_merge(
         self,
         r: &mut Reader<'de>,
         _: &<$marker<M> as Marker>::Selector,

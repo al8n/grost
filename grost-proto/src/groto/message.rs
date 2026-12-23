@@ -262,7 +262,7 @@ macro_rules! object_codec {
         })
       }
 
-      fn merge(
+      fn partial_merge(
         self,
         r: &mut $crate::groto::Reader<$de>,
         sel: &<$message as $crate::shape::Selectable>::Selector,
