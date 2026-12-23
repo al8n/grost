@@ -3,6 +3,7 @@
 //!
 //! A probe: nothing in it ships.
 pub mod comment;
+pub mod event;
 pub mod options;
 pub mod page;
 pub mod page_groto;
@@ -63,6 +64,19 @@ impl Nullness<Scope> for comment::Comment {
   type NonNull = Self;
 }
 impl<T: Nullness<Scope>> Nullness<Scope> for page::Page<T> {
+  type NonNull = Self;
+}
+// A reference is transparent too, so each type behind one has an impl of its own.
+impl Nullness<Scope> for &str {
+  type NonNull = Self;
+}
+impl Nullness<Scope> for &comment::Comment {
+  type NonNull = Self;
+}
+impl<T: Nullness<Scope>> Nullness<Scope> for &page::Page<T> {
+  type NonNull = Self;
+}
+impl Nullness<Scope> for event::Event<'_, '_> {
   type NonNull = Self;
 }
 /// `T!`

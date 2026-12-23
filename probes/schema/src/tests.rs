@@ -9,6 +9,7 @@ use traits::{
 };
 
 mod bits;
+mod borrowing;
 mod labelled;
 mod options;
 mod pages;
