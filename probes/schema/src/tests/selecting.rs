@@ -24,20 +24,20 @@ fn name_email_and_city() -> UserSelector {
   user
 }
 
-/// One bit for each field, and nothing for a leaf. The selector of an address is bits alone, so it
-/// is held as it is. That of a comment can hold another comment's, so it holds pointers.
+/// One bit for each field, nothing beside it for a leaf, and a pointer for each field that holds a
+/// message.
 #[test]
 fn sizes() {
+  const POINTER: usize = size_of::<usize>();
+  assert_eq!(size_of::<AddressSelector>(), 1);
+  assert_eq!(size_of::<PageSelector<()>>(), 1);
+  assert_eq!(size_of::<UserSelector>(), 2 * POINTER);
+  assert_eq!(size_of::<CommentSelector>(), 3 * POINTER);
+  assert_eq!(size_of::<PageSelector<AddressSelector>>(), 5 * POINTER);
   assert_eq!(
-    (size_of::<AddressSelector>(), size_of::<UserSelector>()),
-    (1, 2)
+    size_of::<WideSelector>(),
+    (17 + POINTER).next_multiple_of(POINTER)
   );
-  assert_eq!(
-    (size_of::<PageSelector<()>>(), size_of::<WideSelector>()),
-    (1, 18)
-  );
-  assert_eq!(size_of::<PageSelector<AddressSelector>>(), 5);
-  assert_eq!(size_of::<CommentSelector>(), 3 * size_of::<usize>());
 }
 
 fn hash_of(value: &impl Hash) -> u64 {
@@ -67,7 +67,7 @@ fn one_selection_is_one_value() {
   user.set_address(CITY);
   user.set_address(AddressSelector::ALL);
   assert!(user.address().is_everything());
-  // Behind a pointer it is the same.
+  // The same where a message contains itself.
   let id = CommentSelector::of(&[CommentIndex::Id]);
   let mut comment = id.clone();
   comment.set_replies(id.clone());

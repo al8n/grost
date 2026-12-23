@@ -16,9 +16,8 @@ pub use places::Places;
 pub trait Selector: Clone + Eq + Hash + Debug {
   /// Everything, what a later version of the type adds included.
   const ALL: Self;
-  /// Whether this is the selector of a leaf.
-  const LEAF: bool = false;
-  /// How the selector of a message holds this one, for one of its fields.
+  /// How the selector of a message holds this one, for one of its fields: that of a leaf as it is,
+  /// and that of a message behind a pointer.
   type Held: Held<Self>;
 
   fn is_all(&self) -> bool;
@@ -36,7 +35,6 @@ pub trait Selector: Clone + Eq + Hash + Debug {
 }
 impl Selector for () {
   const ALL: Self = ();
-  const LEAF: bool = true;
   type Held = ();
   fn is_all(&self) -> bool {
     true
@@ -98,21 +96,22 @@ pub trait Held<S>: Clone + Eq + Hash + Debug {
   /// `part` is neither nothing nor everything.
   fn hold(part: S) -> Self;
 }
-/// As it is.
-impl<S: Selector> Held<S> for S {
-  const WHOLE: Self = S::ALL;
-  fn part(&self) -> Option<&S> {
-    if self.is_all() { None } else { Some(self) }
+/// A leaf is never wanted in part, so its bit says all.
+impl Held<()> for () {
+  const WHOLE: Self = ();
+  fn part(&self) -> Option<&()> {
+    None
   }
-  fn part_mut(&mut self) -> Option<&mut S> {
-    if self.is_all() { None } else { Some(self) }
+  fn part_mut(&mut self) -> Option<&mut ()> {
+    None
   }
-  fn hold(part: S) -> Self {
+  fn hold(part: ()) -> Self {
     part
   }
 }
-/// Behind a pointer. So a message can contain itself, and the selector of a message stays small
-/// however many others a schema connects it to.
+/// Behind a pointer, whatever the message is. So a message can contain itself, and nobody has to
+/// ask whether it does. The selector of a message stays small too, however many others a schema
+/// connects it to.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Part<S>(Option<Box<S>>);
 impl<S: Selector> Held<S> for Part<S> {
@@ -126,18 +125,6 @@ impl<S: Selector> Held<S> for Part<S> {
   fn hold(part: S) -> Self {
     Self(Some(Box::new(part)))
   }
-}
-/// Picks one of the two. A selector that is nothing but bits, because each field of its message is
-/// a leaf, is held as it is.
-pub struct Choice<const BITS_ALONE: bool>;
-pub trait Choose<S> {
-  type Held;
-}
-impl<S> Choose<S> for Choice<true> {
-  type Held = S;
-}
-impl<S> Choose<S> for Choice<false> {
-  type Held = Part<S>;
 }
 
 /// Adds what `theirs` wants of a field to what `mine` holds of it. `wanted`: the field's bit.
@@ -158,8 +145,8 @@ pub fn merge_field<S: Selector, H: Held<S>>(wanted: bool, mine: &mut H, theirs: 
 /// selector. It is given the place of each field and the selector of its type, and it never asks
 /// which of them is a leaf's.
 ///
-/// `[S]` is the selector of the message's type parameter. The number behind the index is that of the
-/// bytes in the set of places: `n / 8 + 1` for `n` places.
+/// `[S]` is the selector of the message's type parameter. The number behind the index is that of
+/// the bytes in the set of places: `n / 8 + 1` for `n` places.
 #[macro_export]
 macro_rules! message_selector {
   ($name:ident [$($s:ident)?] $index:ident $bytes:literal {
@@ -255,7 +242,7 @@ macro_rules! message_selector {
         places: $crate::selector::Places::EVERYTHING,
         $($field: <<$part as $crate::selector::Selector>::Held as $crate::selector::Held<$part>>::WHOLE,)*
       };
-      type Held = $crate::held!([$($s)?] $($part),*);
+      type Held = $crate::selector::Part<Self>;
       fn is_all(&self) -> bool {
         self.places.is_everything()
       }
@@ -312,17 +299,5 @@ macro_rules! message_selector {
         Ok(true)
       }
     }
-  };
-}
-/// How the selector of a message with these fields is held by another one. Under a type parameter
-/// nobody can say here whether every field is a leaf.
-#[macro_export]
-macro_rules! held {
-  ([] $($part:ty),*) => {
-    <$crate::selector::Choice<{ true $(&& <$part as $crate::selector::Selector>::LEAF)* }>
-      as $crate::selector::Choose<Self>>::Held
-  };
-  ([$s:ident] $($part:ty),*) => {
-    $crate::selector::Part<Self>
   };
 }
