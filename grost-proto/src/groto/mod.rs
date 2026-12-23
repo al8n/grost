@@ -8,7 +8,7 @@ mod numbers;
 mod out;
 mod reader;
 
-pub use flavor::{Context, Groto};
+pub use flavor::{Context, Groto, Record};
 
 /// What the code of [`enum_leaf!`](crate::enum_leaf) calls. It is no interface of its own.
 #[doc(hidden)]

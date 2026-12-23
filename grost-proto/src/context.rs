@@ -260,6 +260,14 @@ impl<'c, F: Flavor> DecodeCx<'c, F> {
     &mut self.budget
   }
 
+  /// Whether the flag is set.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline]
+  pub(crate) fn has(&self, flag: Flags) -> bool {
+    let common: &Common = self.context.as_ref();
+    common.flags().contains(flag)
+  }
+
   /// Takes the memory of the `T` that a pointer will hold. `at` is where the value stands, or the
   /// null.
   #[cfg(any(feature = "std", feature = "alloc"))]

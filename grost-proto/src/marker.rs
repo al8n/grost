@@ -26,6 +26,21 @@ pub trait Marker: Sealed {
   const NULLABLE: bool = false;
 }
 
+/// What a map's key and a set's element may be: every leaf but a float. Two such values are equal
+/// exactly when their bytes are.
+///
+/// It looks at the scalar and not at its encoding, so it holds for a flavor of another crate too,
+/// whose encodings nobody here knows. No other crate can add to it.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` can be neither a map's key nor a set's element",
+  note = "a key is a `bool`, an integer, a `char`, an enum, a text, bytes or an opaque value"
+)]
+pub trait KeyMarker: Marker {}
+
+/// Compiles for the marker of a key alone. Where a label names the marker of a key or of a set's
+/// element, no impl asks for [`KeyMarker`], so generated code calls this in a constant.
+pub const fn key<M: KeyMarker>() {}
+
 /// How a flavor writes a schema type.
 pub trait Wire<F: Flavor>: Marker {
   /// The wire type behind an identifier. `None` for an encoding that lives only inside a packed
@@ -80,6 +95,12 @@ pub struct EnumMarker<E>(PhantomData<E>);
 /// A list whose elements are `M`.
 pub struct ListMarker<M>(PhantomData<M>);
 
+/// A set whose elements are `M`. It has the bytes of a list.
+pub struct SetMarker<M>(PhantomData<M>);
+
+/// A map from `K` to `V`.
+pub struct MapMarker<K, V>(PhantomData<(K, V)>);
+
 /// `M`, or null.
 pub struct NullMarker<M>(PhantomData<M>);
 
@@ -88,6 +109,8 @@ impl Sealed for StringMarker {}
 impl Sealed for BytesMarker {}
 impl<E> Sealed for EnumMarker<E> {}
 impl<M> Sealed for ListMarker<M> {}
+impl<M> Sealed for SetMarker<M> {}
+impl<K, V> Sealed for MapMarker<K, V> {}
 impl<M> Sealed for NullMarker<M> {}
 
 impl<S, W> Marker for ScalarMarker<S, W> {
@@ -110,6 +133,16 @@ impl<M: Marker> Marker for ListMarker<M> {
   type Selector = M::Selector;
 }
 
+/// A set is taken whole or not at all.
+impl<M: Marker> Marker for SetMarker<M> {
+  type Selector = ();
+}
+
+/// A selector is about the values. A key is always whole.
+impl<K: Marker, V: Marker> Marker for MapMarker<K, V> {
+  type Selector = V::Selector;
+}
+
 impl<M: Marker> Marker for NullMarker<M> {
   type Selector = M::Selector;
   const NULLABLE: bool = true;
@@ -119,9 +152,29 @@ impl<F: Flavor, M: Wire<F>> Wire<F> for ListMarker<M> {
   const WIRE_TYPE: Option<F::WireType> = Some(F::LIST);
 }
 
+impl<F: Flavor, M: Wire<F>> Wire<F> for SetMarker<M> {
+  const WIRE_TYPE: Option<F::WireType> = Some(F::LIST);
+}
+
+impl<F: Flavor, K: Wire<F>, V: Wire<F>> Wire<F> for MapMarker<K, V> {
+  const WIRE_TYPE: Option<F::WireType> = Some(F::MAP);
+}
+
 impl<F: Flavor, M: Wire<F>> Wire<F> for NullMarker<M> {
   const WIRE_TYPE: Option<F::WireType> = M::WIRE_TYPE;
   const FIXED: Option<usize> = M::FIXED;
   const MIN_LEN: usize = M::MIN_LEN;
   const ZIGZAG: bool = M::ZIGZAG;
 }
+
+macro_rules! key_scalars {
+  ($($schema:ty),*) => {$(
+    impl<W> KeyMarker for ScalarMarker<$schema, W> {}
+  )*};
+}
+key_scalars!(
+  bool, char, u8, u16, u32, u64, u128, i8, i16, i32, i64, i128, [u8; 16], [u8; 32]
+);
+impl KeyMarker for StringMarker {}
+impl KeyMarker for BytesMarker {}
+impl<E> KeyMarker for EnumMarker<E> {}

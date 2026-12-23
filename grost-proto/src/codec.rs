@@ -227,6 +227,106 @@ pub trait Elements<'de, F: Flavor> {
   fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
 }
 
+/// Who receives the entries of a map while it is read.
+///
+/// An entry arrives as [`key`](Self::key), and then as [`value`](Self::value) or
+/// [`null`](Self::null), because the keys and the values of a map can stand in two columns.
+pub trait Entries<'de, F: Flavor> {
+  /// Once, before the first entry. `at` is where the count stands. `None`: this flavor does not know
+  /// the count ahead.
+  ///
+  /// # Errors
+  ///
+  /// [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the entries need more memory than is left.
+  fn begin(
+    &mut self,
+    count: Option<usize>,
+    at: usize,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<(), DecodeError>;
+
+  /// Reads the key of the next entry. Where [`begin`](Self::begin) was told no count, this charges the
+  /// entry first.
+  ///
+  /// # Errors
+  ///
+  /// Those of the key's codec, and [`DuplicateKey`](DecodeErrorKind::DuplicateKey) at a key that was
+  /// there before.
+  fn key(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
+
+  /// Reads the value of that key, one that is there.
+  ///
+  /// # Errors
+  ///
+  /// Those of the value's codec.
+  fn value(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
+
+  /// The value of that key is a null. Its slot begins at `at`.
+  ///
+  /// # Errors
+  ///
+  /// [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) when the values have no null,
+  /// and [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the null needs more memory than is left.
+  fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
+}
+
+/// A container that is filled one element at a time, because each came in a record of its own.
+///
+/// `E` is what an element becomes: `T`, `Option<T>` or `(K, V)`. A container of another crate can have
+/// it too.
+///
+/// A container that grows so doubles its room now and then. It can hold twice what was charged.
+pub trait Grow<'a, F: Flavor, E>: Sized {
+  /// Adds one element, and makes the container for the first one.
+  ///
+  /// `at` is where the element's record begins, and `record` runs from the field's first record to the
+  /// end of this one. The element is charged before it is added.
+  ///
+  /// # Errors
+  ///
+  /// [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the element needs more memory than is left,
+  /// and [`DuplicateKey`](DecodeErrorKind::DuplicateKey) or
+  /// [`DuplicateElement`](DecodeErrorKind::DuplicateElement) for one that was there before. Each is at
+  /// `at`.
+  fn grow(
+    container: &mut Option<Self>,
+    item: E,
+    at: usize,
+    record: F::Record<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<(), DecodeError>;
+
+  /// Adds all of `more`, a second container under the same field, where a policy allows it. `at` and
+  /// `record` are as for [`grow`](Self::grow).
+  ///
+  /// Whoever read `more` has charged for what `more` holds in memory. So this charges only for what
+  /// neither of the two has paid for.
+  ///
+  /// # Errors
+  ///
+  /// As for [`grow`](Self::grow).
+  fn join(
+    self,
+    more: Self,
+    at: usize,
+    record: F::Record<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError>;
+}
+
+/// Shows each element by reference, as often as it is asked. A container is written from it where
+/// each element has a record of its own.
+///
+/// It is no iterator, because a view of numbers makes each number on the way and holds none.
+pub trait EachRef<E: ?Sized> {
+  /// Gives each element to `f`, in order, until one is refused.
+  ///
+  /// # Errors
+  ///
+  /// The first one of `f`.
+  fn each<X>(&self, f: impl FnMut(&E) -> Result<(), X>) -> Result<(), X>;
+}
+
 /// How a borrowed list is read: `Vec<R>` collects, and a view of numbers keeps the bytes.
 pub trait ReadList<'a, F: Flavor, M: Wire<F>, R>: Sized {
   /// The whole list, as one value. `one` reads an element, and `null` makes a null one.
@@ -270,7 +370,8 @@ pub(crate) trait Put<R> {
   /// Makes room for exactly `n` elements.
   fn reserve(&mut self, n: usize);
 
-  fn put(&mut self, item: R);
+  /// `at` is where the element began.
+  fn put(&mut self, item: R, at: usize) -> Result<(), DecodeError>;
 }
 
 impl<'de, F, R, N, D, P> Elements<'de, F> for Each<N, D, P>
@@ -297,12 +398,12 @@ where
 
   #[inline]
   fn value(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    let at = F::offset(r);
     if !self.counted {
-      cx.budget().charge_elements(1, P::SIZE, F::offset(r))?;
+      cx.budget().charge_elements(1, P::SIZE, at)?;
     }
     let item = (self.one)(r, cx)?;
-    self.put.put(item);
-    Ok(())
+    self.put.put(item, at)
   }
 
   #[inline]
@@ -312,8 +413,127 @@ where
     if !self.counted {
       cx.budget().charge_elements(1, P::SIZE, at)?;
     }
-    self.put.put(item);
-    Ok(())
+    self.put.put(item, at)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) use pairs::{Pairs, PutEntry};
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod pairs {
+  use super::*;
+
+  /// The sink that makes entries: `one_key`, `null` and `one` say how, and `put` where they go.
+  pub(crate) struct Pairs<K, KD, N, D, P> {
+    one_key: KD,
+    null: N,
+    one: D,
+    put: P,
+    /// The key whose value did not come yet.
+    key: Option<K>,
+    counted: bool,
+  }
+
+  impl<K, KD, N, D, P> Pairs<K, KD, N, D, P> {
+    #[inline]
+    pub(crate) const fn new(one_key: KD, null: N, one: D, put: P) -> Self {
+      Self {
+        one_key,
+        null,
+        one,
+        put,
+        key: None,
+        counted: false,
+      }
+    }
+  }
+
+  /// Where a [`Pairs`] puts its entries.
+  pub(crate) trait PutEntry<K, V> {
+    /// The memory that one entry takes there.
+    const SIZE: usize;
+
+    /// Makes room for exactly `n` entries, where the container can.
+    fn reserve(&mut self, n: usize);
+
+    /// Whether this key is there already, and may not come again.
+    fn refuses(&self, key: &K) -> bool;
+
+    fn put(&mut self, key: K, value: V);
+  }
+
+  impl<K, KD, N, D, P> Pairs<K, KD, N, D, P> {
+    /// The key of the entry whose value stands at `at`. A flavor that gives a value without a key
+    /// breaks the contract of [`Entries`].
+    #[inline]
+    fn take_key(&mut self, at: usize) -> Result<K, DecodeError> {
+      self
+        .key
+        .take()
+        .ok_or(DecodeError::new(DecodeErrorKind::InvalidEntry, at))
+    }
+  }
+
+  impl<'de, F, K, V, KD, N, D, P> Entries<'de, F> for Pairs<K, KD, N, D, P>
+  where
+    F: Flavor,
+    KD: FnMut(&mut F::Reader<'de>, &mut DecodeCx<'_, F>) -> Result<K, DecodeError>,
+    N: Fn(usize, &mut DecodeCx<'_, F>) -> Result<Option<V>, DecodeError>,
+    D: FnMut(&mut F::Reader<'de>, &mut DecodeCx<'_, F>) -> Result<V, DecodeError>,
+    P: PutEntry<K, V>,
+  {
+    #[inline]
+    fn begin(
+      &mut self,
+      count: Option<usize>,
+      at: usize,
+      cx: &mut DecodeCx<'_, F>,
+    ) -> Result<(), DecodeError> {
+      self.counted = count.is_some();
+      if let Some(count) = count {
+        cx.budget().charge_elements(count, P::SIZE, at)?;
+        self.put.reserve(count);
+      }
+      Ok(())
+    }
+
+    // A repeat is refused here and not when the entry is put, so that the key is named before a fault
+    // in its value.
+    #[inline]
+    fn key(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+      let at = F::offset(r);
+      if !self.counted {
+        cx.budget().charge_elements(1, P::SIZE, at)?;
+      }
+      let key = (self.one_key)(r, cx)?;
+      if self.put.refuses(&key) {
+        return Err(DecodeError::new(DecodeErrorKind::DuplicateKey, at));
+      }
+      self.key = Some(key);
+      Ok(())
+    }
+
+    #[inline]
+    fn value(
+      &mut self,
+      r: &mut F::Reader<'de>,
+      cx: &mut DecodeCx<'_, F>,
+    ) -> Result<(), DecodeError> {
+      let key = self.take_key(F::offset(r))?;
+      let value = (self.one)(r, cx)?;
+      self.put.put(key, value);
+      Ok(())
+    }
+
+    #[inline]
+    fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+      let key = self.take_key(at)?;
+      let value =
+        (self.null)(at, cx)?.ok_or(DecodeError::new(DecodeErrorKind::UnexpectedNullElement, at))?;
+      self.put.put(key, value);
+      Ok(())
+    }
   }
 }
 

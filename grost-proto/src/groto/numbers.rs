@@ -9,10 +9,10 @@ use super::{
   flavor::{Packed, header, size_items, varint_len, write_items},
 };
 use crate::{
-  codec::{Decode, Each, Encode, PartialDecode, PartialEncode, Put, ReadList, Whole},
+  codec::{Decode, Each, EachRef, Encode, PartialDecode, PartialEncode, Put, ReadList, Whole},
   context::{DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, Edited, EncodeError},
-  marker::{ListMarker, Wire},
+  marker::{ListMarker, Marker, SetMarker, Wire},
   numbers::{Layout, Number, NumberItem, Numbers},
   shape::{IntoOwnedList, Keep},
 };
@@ -47,77 +47,117 @@ fn held<'n, M: Wire<Groto>, E: NumberItem>(
   (stands == layout::<M>()).then_some((validity, values))
 }
 
-impl<M, E> Encode<Groto, ListMarker<M>> for Numbers<'_, E>
+/// How many bytes the packed list of these numbers takes.
+fn size<M, E>(list: &Numbers<'_, E>, cx: &mut SizeCx<'_, Groto>) -> usize
 where
   M: Wire<Groto>,
   E: Encode<Groto, M> + NumberItem,
 {
-  fn encoded_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
-    let Some((validity, values)) = held::<M, E>(self) else {
-      return size_items::<M, E, _, _>(self.iter(), &Whole, cx);
-    };
-    cx.delimited(|_| {
-      let header = header(self.len() as u64, M::NULLABLE, validity.is_some());
-      varint_len(header) + validity.map_or(0, <[u8]>::len) + values.len()
-    })
-  }
+  let Some((validity, values)) = held::<M, E>(list) else {
+    return size_items::<M, E, _, _>(list.iter(), &Whole, cx);
+  };
+  cx.delimited(|_| {
+    let header = header(list.len() as u64, M::NULLABLE, validity.is_some());
+    varint_len(header) + validity.map_or(0, <[u8]>::len) + values.len()
+  })
+}
 
-  fn encode(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
-    let Some((validity, values)) = held::<M, E>(self) else {
-      return write_items::<M, E, _, _>(self.iter(), &Whole, out, cx);
-    };
-    cx.delimited(out, |out, _| {
-      out.varint64(header(self.len() as u64, M::NULLABLE, validity.is_some()))?;
-      if let Some(bits) = validity {
-        out.put(bits)?;
+/// Writes that list.
+fn write<M, E>(
+  list: &Numbers<'_, E>,
+  out: &mut Out<'_>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError>
+where
+  M: Wire<Groto>,
+  E: Encode<Groto, M> + NumberItem,
+{
+  let Some((validity, values)) = held::<M, E>(list) else {
+    return write_items::<M, E, _, _>(list.iter(), &Whole, out, cx);
+  };
+  cx.delimited(out, |out, _| {
+    out.varint64(header(list.len() as u64, M::NULLABLE, validity.is_some()))?;
+    if let Some(bits) = validity {
+      out.put(bits)?;
+    }
+    out.put(values)
+  })
+}
+
+/// The codecs of the view under `$marker`: a list, or a set, which has the same bytes. A number has
+/// no parts, so each partial codec is the whole one.
+///
+/// A view of a set keeps what comes twice. To look for it would need memory.
+macro_rules! packed_view {
+  ($($marker:ident),*) => {$(
+    impl<M, E> Encode<Groto, $marker<M>> for Numbers<'_, E>
+    where
+      M: Wire<Groto>,
+      E: Encode<Groto, M> + NumberItem,
+    {
+      fn encoded_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
+        size::<M, E>(self, cx)
       }
-      out.put(values)
-    })
-  }
+
+      fn encode(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+        write::<M, E>(self, out, cx)
+      }
+    }
+
+    impl<M, E> PartialEncode<Groto, $marker<M>> for Numbers<'_, E>
+    where
+      M: Wire<Groto>,
+      E: Encode<Groto, M> + NumberItem,
+    {
+      fn partial_encoded_len(
+        &self,
+        _: &<$marker<M> as Marker>::Selector,
+        cx: &mut SizeCx<'_, Groto>,
+      ) -> usize {
+        size::<M, E>(self, cx)
+      }
+
+      fn partial_encode(
+        &self,
+        _: &<$marker<M> as Marker>::Selector,
+        out: &mut Out<'_>,
+        cx: &mut WriteCx<'_, Groto>,
+      ) -> Result<(), EncodeError> {
+        write::<M, E>(self, out, cx)
+      }
+    }
+
+    impl<'de: 'a, 'a, M, E> Decode<'de, Groto, $marker<M>> for Numbers<'a, E>
+    where
+      M: Wire<Groto>,
+      E: Decode<'de, Groto, M> + NumberItem,
+    {
+      fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+        check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
+      }
+    }
+
+    impl<'de: 'a, 'a, M, E> PartialDecode<'de, Groto, $marker<M>> for Numbers<'a, E>
+    where
+      M: Wire<Groto>,
+      E: Decode<'de, Groto, M> + NumberItem,
+    {
+      fn partial_decode(
+        r: &mut Reader<'de>,
+        _: &<$marker<M> as Marker>::Selector,
+        cx: &mut DecodeCx<'_, Groto>,
+      ) -> Result<Self, DecodeError> {
+        check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
+      }
+    }
+  )*};
 }
+packed_view!(ListMarker, SetMarker);
 
-/// A number has no parts, so this is the whole codec.
-impl<M, E> PartialEncode<Groto, ListMarker<M>> for Numbers<'_, E>
-where
-  M: Wire<Groto>,
-  E: Encode<Groto, M> + NumberItem,
-{
-  fn partial_encoded_len(&self, _: &M::Selector, cx: &mut SizeCx<'_, Groto>) -> usize {
-    <Self as Encode<Groto, ListMarker<M>>>::encoded_len(self, cx)
-  }
-
-  fn partial_encode(
-    &self,
-    _: &M::Selector,
-    out: &mut Out<'_>,
-    cx: &mut WriteCx<'_, Groto>,
-  ) -> Result<(), EncodeError> {
-    <Self as Encode<Groto, ListMarker<M>>>::encode(self, out, cx)
-  }
-}
-
-impl<'de: 'a, 'a, M, E> Decode<'de, Groto, ListMarker<M>> for Numbers<'a, E>
-where
-  M: Wire<Groto>,
-  E: Decode<'de, Groto, M> + NumberItem,
-{
-  fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
-  }
-}
-
-/// A number has no parts, so this is the whole codec.
-impl<'de: 'a, 'a, M, E> PartialDecode<'de, Groto, ListMarker<M>> for Numbers<'a, E>
-where
-  M: Wire<Groto>,
-  E: Decode<'de, Groto, M> + NumberItem,
-{
-  fn partial_decode(
-    r: &mut Reader<'de>,
-    _: &M::Selector,
-    cx: &mut DecodeCx<'_, Groto>,
-  ) -> Result<Self, DecodeError> {
-    check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
+impl<E: NumberItem> EachRef<E> for Numbers<'_, E> {
+  #[inline]
+  fn each<X>(&self, mut f: impl FnMut(&E) -> Result<(), X>) -> Result<(), X> {
+    self.iter().try_for_each(|item| f(&item))
   }
 }
 
@@ -174,7 +214,9 @@ impl<E> Put<E> for Nowhere {
   fn reserve(&mut self, _: usize) {}
 
   #[inline]
-  fn put(&mut self, _: E) {}
+  fn put(&mut self, _: E, _: usize) -> Result<(), DecodeError> {
+    Ok(())
+  }
 }
 
 impl<E: NumberItem> IntoOwnedList<Groto, E> for Numbers<'_, E> {

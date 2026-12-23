@@ -55,6 +55,7 @@ impl<F: Flavor, T: Encodable<F> + Selectable<Null = Never>> Encodable<F> for Opt
   type Value = <T as Encodable<F>>::Value;
   type Single = NullMarker<<T as Encodable<F>>::Single>;
   type Element = NullMarker<<T as Encodable<F>>::Element>;
+  const STREAM_ELEMENT: Option<F::WireType> = <T as Encodable<F>>::STREAM_ELEMENT;
 }
 
 impl<F: Flavor, M: Wire<F>, T: Encode<F, M>> Encode<F, NullMarker<M>> for Option<T> {

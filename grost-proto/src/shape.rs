@@ -10,12 +10,12 @@
 //! | any other `&T`; `&mut T`; `str`, `[T]` | yes | no: an input holds bytes, and no `T` to point to | no |
 
 use crate::{
-  codec::{Decode, PartialDecode, PartialEncode, ReadList},
+  codec::{Decode, EachRef, PartialDecode, PartialEncode, ReadList},
   context::DecodeCx,
   error::{CompleteError, DecodeError, Edited},
   flavor::Flavor,
   limits::Budget,
-  marker::{ListMarker, NullMarker, Wire},
+  marker::{ListMarker, NullMarker, SetMarker, Wire},
   selector::Selector,
 };
 
@@ -23,6 +23,8 @@ pub(crate) mod leaf;
 pub(crate) mod list;
 mod option;
 mod pointer;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod set;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;
 
@@ -142,6 +144,13 @@ pub trait Encodable<F: Flavor>:
   type Single: Wire<F, Selector = <Self as Selectable>::Selector>;
   /// Inside a packed container.
   type Element: Wire<F, Selector = <Self as Selectable>::Selector>;
+
+  /// `Some` for a container alone, and for what points to one: the wire type of its elements behind an
+  /// identifier of their own.
+  ///
+  /// Where a container fills a type parameter, a reader refuses such an element by it. So it has no
+  /// default: a container that forgot it would lose a list without an error.
+  const STREAM_ELEMENT: Option<F::WireType>;
 }
 
 /// The shapes that borrow from an input, of a type that owns what it holds.
@@ -367,9 +376,15 @@ impl<F: Flavor, M: Wire<F>, T, R: PartialEncode<F, M> + IntoOwnedShape<F, T>> Bo
 
 /// What a borrowed list can do. Its elements are `R`, and become `T` when they are copied.
 ///
+/// A set borrows as a list does, so it is written as either.
+///
 /// It only names a set of bounds, and every type that meets them has it.
 pub trait BorrowedList<'a, F: Flavor, M: Wire<F>, T, R>:
-  PartialEncode<F, ListMarker<M>> + IntoOwnedList<F, T> + ReadList<'a, F, M, R>
+  PartialEncode<F, ListMarker<M>>
+  + PartialEncode<F, SetMarker<M>>
+  + IntoOwnedList<F, T>
+  + ReadList<'a, F, M, R>
+  + EachRef<R>
 {
 }
 
@@ -377,6 +392,10 @@ impl<'a, F, M, T, R, L> BorrowedList<'a, F, M, T, R> for L
 where
   F: Flavor,
   M: Wire<F>,
-  L: PartialEncode<F, ListMarker<M>> + IntoOwnedList<F, T> + ReadList<'a, F, M, R>,
+  L: PartialEncode<F, ListMarker<M>>
+    + PartialEncode<F, SetMarker<M>>
+    + IntoOwnedList<F, T>
+    + ReadList<'a, F, M, R>
+    + EachRef<R>,
 {
 }

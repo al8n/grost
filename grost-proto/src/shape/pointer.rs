@@ -19,6 +19,7 @@ macro_rules! points_to {
       type Value = <T as Encodable<F>>::Value;
       type Single = <T as Encodable<F>>::Single;
       type Element = <T as Encodable<F>>::Element;
+      const STREAM_ELEMENT: Option<F::WireType> = <T as Encodable<F>>::STREAM_ELEMENT;
     }
 
     impl<F: Flavor, M: Wire<F>, T: Encode<F, M> + ?Sized> Encode<F, M> for $ty {

@@ -1,5 +1,5 @@
 use crate::{
-  codec::{Encode, PartialEncode, Select, Whole},
+  codec::{EachRef, Encode, PartialEncode, Select, Whole},
   context::{SizeCx, WriteCx},
   error::EncodeError,
   flavor::Flavor,
@@ -19,6 +19,8 @@ macro_rules! list {
       type Value = ListMarker<<T as Encodable<F>>::Element>;
       type Single = ListMarker<<T as Encodable<F>>::Element>;
       type Element = ListMarker<<T as Encodable<F>>::Element>;
+      const STREAM_ELEMENT: Option<F::WireType> =
+        <<T as Encodable<F>>::Single as Wire<F>>::WIRE_TYPE;
     }
 
     impl<F: Flavor, M: Wire<F>, T: Encode<F, M>> Encode<F, ListMarker<M>> for $ty {
@@ -49,6 +51,13 @@ macro_rules! list {
         F::write_list::<M, T, _, _>(self.iter(), &Select(sel), out, cx)
       }
     }
+
+    impl<T> EachRef<T> for $ty {
+      #[inline]
+      fn each<X>(&self, f: impl FnMut(&T) -> Result<(), X>) -> Result<(), X> {
+        self.iter().try_for_each(f)
+      }
+    }
   )*};
 }
 list!([T]);
@@ -62,7 +71,7 @@ mod owned {
 
   use super::*;
   use crate::{
-    codec::{Decode, Each, PartialDecode, Put, ReadList},
+    codec::{Decode, Each, Grow, PartialDecode, Put, ReadList},
     context::DecodeCx,
     error::{CompleteError, DecodeError, Edited},
     limits::Budget,
@@ -142,8 +151,36 @@ mod owned {
     }
 
     #[inline]
-    fn put(&mut self, item: T) {
+    fn put(&mut self, item: T, _: usize) -> Result<(), DecodeError> {
       self.push(item);
+      Ok(())
+    }
+  }
+
+  /// A borrowed set and a borrowed map are lists too, and keep what comes twice.
+  impl<'a, F: Flavor, R> Grow<'a, F, R> for Vec<R> {
+    #[inline]
+    fn grow(
+      container: &mut Option<Self>,
+      item: R,
+      at: usize,
+      _: F::Record<'a>,
+      cx: &mut DecodeCx<'_, F>,
+    ) -> Result<(), DecodeError> {
+      cx.budget().charge_elements(1, size_of::<R>(), at)?;
+      container.get_or_insert_default().push(item);
+      Ok(())
+    }
+
+    fn join(
+      mut self,
+      mut more: Self,
+      _: usize,
+      _: F::Record<'a>,
+      _: &mut DecodeCx<'_, F>,
+    ) -> Result<Self, DecodeError> {
+      self.append(&mut more);
+      Ok(self)
     }
   }
 

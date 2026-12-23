@@ -43,6 +43,38 @@ impl AsRef<Common> for Context {
   }
 }
 
+/// Where the records of a container field stand that came as one record for each element: the stretch
+/// of the message from the first of them to the last.
+///
+/// Whoever collects the elements needs none of it.
+#[derive(Debug, Clone, Copy)]
+pub struct Record<'de> {
+  stretch: &'de [u8],
+  element: u32,
+}
+
+impl<'de> Record<'de> {
+  /// `stretch` begins in front of the identifier of the field's first record, and ends behind its last
+  /// one.
+  #[inline]
+  pub(super) const fn new(stretch: &'de [u8], element: u32) -> Self {
+    Self { stretch, element }
+  }
+
+  /// Whole records, one behind the other. The first and the last one are the field's own, and records
+  /// of other fields can stand between them.
+  #[inline]
+  pub const fn stretch(&self) -> &'de [u8] {
+    self.stretch
+  }
+
+  /// The identifier of one element: `tag × 8 + wire type`.
+  #[inline]
+  pub const fn element(&self) -> u32 {
+    self.element
+  }
+}
+
 /// How many bytes the varint of `n` takes.
 #[inline]
 pub(super) fn varint_len(n: impl Into<u64>) -> usize {
@@ -100,9 +132,11 @@ impl Flavor for Groto {
   type Reader<'de> = Reader<'de>;
   type Writer<'b> = Out<'b>;
   type NumberList<'a, E: NumberItem + 'a> = Numbers<'a, E>;
+  type Record<'de> = Record<'de>;
 
   const NAME: &'static str = "groto";
   const LIST: WireType = WireType::Packed;
+  const MAP: WireType = WireType::Packed;
 
   #[inline]
   fn reader(input: &[u8]) -> Reader<'_> {

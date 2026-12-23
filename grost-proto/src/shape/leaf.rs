@@ -139,6 +139,8 @@ macro_rules! __number_shape {
       type Value = $value;
       type Single = $single;
       type Element = $element;
+      const STREAM_ELEMENT: ::core::option::Option<<$f as $crate::flavor::Flavor>::WireType> =
+        ::core::option::Option::None;
     }
 
     impl $crate::shape::Shape<$f> for $ty {

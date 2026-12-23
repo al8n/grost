@@ -50,6 +50,7 @@ impl Encodable<Groto> for str {
   type Value = StringMarker;
   type Single = StringMarker;
   type Element = StringMarker;
+  const STREAM_ELEMENT: Option<WireType> = None;
 }
 
 impl<'de: 'a, 'a> Decode<'de, Groto, StringMarker> for &'a str {
@@ -99,6 +100,7 @@ mod owned {
         type Value = StringMarker;
         type Single = StringMarker;
         type Element = StringMarker;
+        const STREAM_ELEMENT: Option<WireType> = None;
       }
     )*};
   }

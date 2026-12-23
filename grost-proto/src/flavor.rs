@@ -3,7 +3,7 @@
 use core::fmt::Debug;
 
 use crate::{
-  codec::{Elements, ItemWriter},
+  codec::{Elements, Encode, Entries, ItemWriter},
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, EncodeError},
   marker::Wire,
@@ -25,11 +25,16 @@ pub trait Flavor: 'static + Copy + Default + Debug {
   type Writer<'b>;
   /// How a list of numbers borrows: a view of the input, or `Vec<E>` in a flavor that has none.
   type NumberList<'a, E: NumberItem + 'a>;
+  /// Where the records of a field stand, when its container comes as one record for each element. A
+  /// flavor that has no such thing writes [`Infallible`](core::convert::Infallible).
+  type Record<'de>;
 
   /// The name of the format.
   const NAME: &'static str;
   /// The wire type of a list that is one value.
   const LIST: Self::WireType;
+  /// The wire type of a map that is one value.
+  const MAP: Self::WireType;
 
   /// A reader of the whole `input`.
   fn reader(input: &[u8]) -> Self::Reader<'_>;
@@ -87,4 +92,51 @@ pub trait Flavor: 'static + Copy + Default + Debug {
   where
     M: Wire<Self>,
     S: Elements<'de, Self>;
+
+  /// How many bytes [`write_map`](Self::write_map) writes.
+  fn map_len<'e, KM, VM, K, V, W, I>(entries: I, how: &W, cx: &mut SizeCx<'_, Self>) -> usize
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    K: Encode<Self, KM> + 'e,
+    V: 'e,
+    W: ItemWriter<Self, VM, V>,
+    I: Iterator<Item = (&'e K, &'e V)> + Clone;
+
+  /// Writes a map as one value. `KM` and `VM` are the markers of a key and of a value. A key is
+  /// written whole, and `how` writes each value.
+  ///
+  /// # Errors
+  ///
+  /// Those of the writer, of the keys and of `how`, and
+  /// [`SizeMismatch`](EncodeError::SizeMismatch) when the entries are others than they were a moment
+  /// ago.
+  fn write_map<'e, KM, VM, K, V, W, I>(
+    entries: I,
+    how: &W,
+    out: &mut Self::Writer<'_>,
+    cx: &mut WriteCx<'_, Self>,
+  ) -> Result<(), EncodeError>
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    K: Encode<Self, KM> + 'e,
+    V: 'e,
+    W: ItemWriter<Self, VM, V>,
+    I: Iterator<Item = (&'e K, &'e V)> + Clone;
+
+  /// Reads a map that is one value, and gives each entry to `sink`.
+  ///
+  /// # Errors
+  ///
+  /// Those of `sink`, and one for each rule of the layout that the input breaks.
+  fn read_map<'de, KM, VM, S>(
+    r: &mut Self::Reader<'de>,
+    sink: &mut S,
+    cx: &mut DecodeCx<'_, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    S: Entries<'de, Self>;
 }

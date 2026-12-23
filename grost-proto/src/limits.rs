@@ -51,6 +51,11 @@ impl Limits {
   /// Sets how many bytes the elements of all containers together may take in memory. An element of
   /// one byte in the input can take many more than that here. A partial value that is completed is
   /// counted too, by how much it grows.
+  ///
+  /// It counts the elements, and not the room that a container keeps beside them. A container whose
+  /// elements come in records of their own doubles its room as it grows, and a `BTreeMap` or a
+  /// `BTreeSet` keeps free places in each of its nodes, so one of few elements takes several times
+  /// what is counted.
   #[inline]
   #[must_use]
   pub const fn with_element_memory(self, bytes: usize) -> Self {
