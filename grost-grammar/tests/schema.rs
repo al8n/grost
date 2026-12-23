@@ -29,10 +29,11 @@ fn read(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Vec<Entry<usize
       Some('[') => {
         chars.next();
         let mut numbers: Vec<Spanned<i128, usize>> = Vec::new();
-        while let Some(number) = {
+        loop {
           skip(chars, " ,");
-          self::name(chars).parse().ok()
-        } {
+          let Ok(number) = self::name(chars).parse::<i128>() else {
+            break;
+          };
           numbers.push(Spanned::new(number, at));
         }
         chars.next();

@@ -755,7 +755,7 @@ impl<'n> Lending<'n> {
       return;
     }
 
-    let unknown = Walk {
+    let unknown: Walk<'_, S> = Walk {
       layer: None,
       lends: false,
       borrow: false,
