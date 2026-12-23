@@ -9,7 +9,12 @@
 use core::marker::PhantomData;
 
 use crate::{
-  codec::PartialEncode, context::DecodeCx, error::DecodeError, flavor::Flavor, selector::Selector,
+  codec::PartialEncode,
+  context::DecodeCx,
+  error::DecodeError,
+  flavor::Flavor,
+  selector::Selector,
+  shape::{Message, Selectable},
 };
 
 mod sealed {
@@ -92,6 +97,9 @@ pub struct BytesMarker;
 /// The enum `E`.
 pub struct EnumMarker<E>(PhantomData<E>);
 
+/// The message `T`. Each of its shapes has this marker, whole and in part, owned and borrowed.
+pub struct ObjectMarker<T>(PhantomData<fn() -> T>);
+
 /// A list whose elements are `M`.
 pub struct ListMarker<M>(PhantomData<M>);
 
@@ -108,6 +116,7 @@ impl<S, W> Sealed for ScalarMarker<S, W> {}
 impl Sealed for StringMarker {}
 impl Sealed for BytesMarker {}
 impl<E> Sealed for EnumMarker<E> {}
+impl<T> Sealed for ObjectMarker<T> {}
 impl<M> Sealed for ListMarker<M> {}
 impl<M> Sealed for SetMarker<M> {}
 impl<K, V> Sealed for MapMarker<K, V> {}
@@ -127,6 +136,10 @@ impl Marker for BytesMarker {
 
 impl<E> Marker for EnumMarker<E> {
   type Selector = ();
+}
+
+impl<T: Message> Marker for ObjectMarker<T> {
+  type Selector = <T as Selectable>::Selector;
 }
 
 impl<M: Marker> Marker for ListMarker<M> {

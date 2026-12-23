@@ -9,6 +9,8 @@
 //! | `&str`; `&[u8]` under the label `bytes` | yes | the same | no |
 //! | any other `&T`; `&mut T`; `str`, `[T]` | yes | no: an input holds bytes, and no `T` to point to | no |
 
+use core::{fmt::Debug, hash::Hash};
+
 use crate::{
   codec::{Decode, EachRef, Grow, PartialDecode, PartialEncode, ReadList},
   context::DecodeCx,
@@ -19,6 +21,7 @@ use crate::{
   selector::Selector,
 };
 
+mod argument;
 pub(crate) mod leaf;
 pub(crate) mod list;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -31,6 +34,8 @@ mod set;
 mod tests;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub(crate) mod tree;
+
+pub use argument::{Arg, EncodeParam, OwnedArg, Param};
 
 /// A type that has a null. It has no values.
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +52,22 @@ pub trait Selectable {
   /// [`Maybe`] for `Option<T>`, and for a pointer or a reference to one. [`Never`] for every other
   /// type.
   type Null;
+}
+
+/// A message: what is known of its fields, whatever the flavor.
+pub trait Message: Selectable {
+  /// One of its fields, by its place: the rank of its tag among all the tags of the message, from 0.
+  /// The tag of a field that is gone counts too.
+  type Index: Copy + Ord + Hash + Debug + Into<u32>;
+
+  /// Its name in the schema.
+  const NAME: &'static str;
+
+  /// The tag at each place, the reserved ones too. Empty where the type declares none.
+  const TAGS: &'static [u32];
+
+  /// Whether anything of this field is wanted.
+  fn selects(sel: &Self::Selector, field: Self::Index) -> bool;
 }
 
 /// A type that owns what it holds: its partial form, and the way there and back. The same under every

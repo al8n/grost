@@ -22,6 +22,7 @@ buffo = { version = "0.9.1", default-features = false }
 packvec = { version = "0.1.2", default-features = false }
 thiserror = { version = "2", default-features = false }
 varing = { version = "0.14", default-features = false }
+# `Nullness` stands in the public API, as a bound on a type parameter.
 vitrina = { version = "0.1.3", default-features = false }
 
 [workspace.lints.rust]
