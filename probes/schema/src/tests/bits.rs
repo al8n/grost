@@ -2,9 +2,9 @@
 //! them before a message is sent on. Two bits say when there is nothing to look at, and every edit
 //! keeps them true.
 use super::*;
-use comment::{Comment, CommentSelector, PartialCommentRef};
+use comment::{Comment, CommentIndex, CommentSelector, PartialCommentRef};
 use page_groto::PartialPageRef;
-use tree::{PartialTreeRef, Tree, TreeSelector};
+use tree::{PartialTreeRef, Tree, TreeIndex, TreeSelector};
 
 type Inner = Page<u32>;
 type Outer = ObjectMarker<Page<Inner>>;
@@ -26,8 +26,8 @@ fn pages(maybe: &[u8]) -> Vec<u8> {
   ]
   .concat()
 }
-fn only_first() -> PageSelector<bool> {
-  sel(false, false, true, false)
+fn only_first() -> PageSelector<()> {
+  PageSelector::of(&[PageIndex::First])
 }
 /// A page of pages, read with `maybe.first` alone.
 fn read(body: &[u8]) -> PartialPageRef<'_, Inner> {
@@ -84,10 +84,7 @@ fn comment<'a>(body: &'a [u8], sel: &CommentSelector) -> PartialCommentRef<'a> {
 }
 /// 1, and a text that is no UTF-8. Only `id` was selected, so nobody has seen the text.
 fn unseen_comment<'a>() -> Box<PartialCommentRef<'a>> {
-  let id = CommentSelector {
-    id: true,
-    ..CommentSelector::NONE
-  };
+  let id = CommentSelector::of(&[CommentIndex::Id]);
   Box::new(comment(&[0x08, 1, 0x12, 1, 0xff], &id))
 }
 
@@ -126,7 +123,7 @@ fn a_setter_takes_over() {
   type Obj = ObjectMarker<Tree<u32>>;
   const BODY: &[u8] = &[0x08, 1, 0x13, 1, 0, 0x1a, 5, 0x08, 2, 0x13, 1, 0];
   let ctx = groto::Context::default();
-  let read = |body: &'static [u8], sel: &TreeSelector<bool>| -> PartialTreeRef<'static, u32> {
+  let read = |body: &'static [u8], sel: &TreeSelector<()>| -> PartialTreeRef<'static, u32> {
     tree::partial_decode::<u32>(body, sel, &ctx).unwrap()
   };
   let before = checks();
@@ -137,10 +134,7 @@ fn a_setter_takes_over() {
   assert_eq!(sent::<Obj>(&tree).unwrap(), want);
   assert_eq!(checks(), before);
 
-  let kids = TreeSelector {
-    kids: Nested::ALL,
-    ..TreeSelector::NONE
-  };
+  let kids = TreeSelector::of(&[TreeIndex::Kids]);
   let unseen = read(&[0x08, 0x80, 0x80, 0x80, 0x80, 0x10, 0x13, 1, 0], &kids);
   tree.set_next(Some(Box::new(unseen)));
   assert_eq!(sent::<Obj>(&tree), Err("varint overflow"));
@@ -149,10 +143,7 @@ fn a_setter_takes_over() {
 /// So a service can validate once and stamp one field for each receiver.
 #[test]
 fn a_leaf_edit_does_not() {
-  let text = CommentSelector {
-    text: true,
-    ..CommentSelector::NONE
-  };
+  let text = CommentSelector::of(&[CommentIndex::Text]);
   let mut c = comment(QUOTING, &text);
   c.validate(&groto::Context::default()).unwrap();
   let before = checks();
@@ -181,7 +172,7 @@ fn narrowed_below() {
 #[test]
 fn a_child_that_is_not_complete_goes_on() {
   let ctx = groto::Context::default();
-  let none = PageSelector::<bool>::NONE;
+  let none = PageSelector::<()>::NONE;
   let first = sel(none.clone(), none.clone(), PageSelector::ALL, none);
   let read = |body: &[u8]| -> Result<Vec<u8>, EncodeError> {
     let mut page = page_groto::partial_decode::<Inner>(body, &first, &ctx).unwrap();
@@ -212,10 +203,7 @@ const LACKING: &[u8] = &[0x0b, 1, 0, 0x10, 5, 0x23, 1, 0];
 /// The same for a comment, whose derive knows less, and at every depth.
 #[test]
 fn an_incomplete_comment_goes_on() {
-  let id = CommentSelector {
-    id: true,
-    ..CommentSelector::NONE
-  };
+  let id = CommentSelector::of(&[CommentIndex::Id]);
   // 9, which quotes a comment that has a text alone, which quotes one that has nothing.
   let deep: [u8; 9] = [0x08, 9, 0x2a, 5, 0x12, 1, b'q', 0x2a, 0];
   assert_eq!(sent(&comment(&deep, &id)).unwrap(), deep);

@@ -14,6 +14,7 @@ mod labelled;
 mod options;
 mod pages;
 mod recursive;
+mod selecting;
 
 thread_local! {
   static CHECKS: Cell<u32> = const { Cell::new(0) };
@@ -253,13 +254,29 @@ where
   );
   wire.clone()
 }
+/// What is wanted of each field of a page whose argument has parts.
 fn sel<S: Selector>(items: S, maybe: S, first: S, feed: S) -> PageSelector<S> {
-  PageSelector {
-    items,
-    maybe,
-    first,
-    feed,
+  let mut page = PageSelector::NONE;
+  page.set_items(items);
+  page.set_maybe(maybe);
+  page.set_first(first);
+  page.set_feed(feed);
+  page
+}
+/// The same, where each field is wanted whole or not at all. An argument without parts knows
+/// nothing else.
+fn which<S: Selector>(items: bool, maybe: bool, first: bool, feed: bool) -> PageSelector<S> {
+  let mut page = PageSelector::NONE;
+  let fields = [
+    (items, PageIndex::Items),
+    (maybe, PageIndex::Maybe),
+    (first, PageIndex::First),
+    (feed, PageIndex::Feed),
+  ];
+  for (_, field) in fields.into_iter().filter(|(wanted, _)| *wanted) {
+    page.insert(field)
   }
+  page
 }
 fn owned(r: &page_groto::PageRef<'_, Option<u32>>, ctx: &groto::Context) -> Page<Option<u32>> {
   <page_groto::PageRef<'_, Option<u32>> as IntoOwnedShape<Groto, Page<Option<u32>>>>::to_owned_shape(r, &mut DecodeCx::new(ctx, 1 << 20)).unwrap()

@@ -32,7 +32,7 @@ fn nullable_strings() {
     first: "q".into(),
     feed: vec![some("b"), None],
   };
-  let wire = every_shape(p.clone(), sel(true, true, false, true));
+  let wire = every_shape(p.clone(), which(true, true, false, true));
   assert_eq!(
     wire,
     [
@@ -55,7 +55,7 @@ fn nullable_strings() {
 fn nullable_numbers() {
   let ctx = groto::Context::default();
   let p = numbers();
-  let wire = every_shape(p.clone(), sel(true, false, true, false));
+  let wire = every_shape(p.clone(), which(true, false, true, false));
   assert_eq!(wire, NUMBERS);
   let r = page_groto::decode::<Option<u32>>(&wire, &ctx).unwrap();
   assert_eq!(
@@ -101,7 +101,7 @@ fn every_argument() {
       first: Box::new(3),
       feed: vec![Box::new(4)],
     },
-    sel(false, true, true, true),
+    which(false, true, true, true),
   );
   let p = Page::<Vec<Option<u32>>> {
     items: vec![vec![Some(1), None], vec![]],
@@ -109,7 +109,7 @@ fn every_argument() {
     first: vec![Some(2)],
     feed: vec![vec![Some(1)], vec![]],
   };
-  let s = || sel(true, true, false, true);
+  let s = || which(true, true, false, true);
   // A row of a stream stands under `Len`, and an empty list is one packed record: `[[]]` is not
   // `[]`.
   assert!(every_shape(p.clone(), s()).ends_with(&[0x22, 5, 2, 1, 0, 0, 0, 0x22, 1, 0]));
@@ -132,7 +132,7 @@ fn every_argument() {
       first: BTreeMap::new(),
       feed: vec![Some(m("l", Some(5))), None],
     },
-    sel(true, true, true, true),
+    which(true, true, true, true),
   );
   every_shape(
     Page::<Option<BTreeSet<u32>>> {
@@ -141,7 +141,7 @@ fn every_argument() {
       first: BTreeSet::from([9]),
       feed: vec![None],
     },
-    sel(true, false, true, true),
+    which(true, false, true, true),
   );
   let inner = || Page::<u32> {
     items: vec![1, 2],
@@ -157,10 +157,10 @@ fn every_argument() {
       feed: vec![None, Some(inner())],
     },
     sel(
-      sel(true, false, false, true),
-      sel(false, true, true, false),
-      sel(false, false, false, false),
-      sel(false, false, true, true),
+      which(true, false, false, true),
+      which(false, true, true, false),
+      which(false, false, false, false),
+      which(false, false, true, true),
     ),
   );
 }
@@ -175,7 +175,7 @@ fn shared_pointers() {
       first: Rc::new(3),
       feed: vec![Rc::new(4)],
     },
-    sel(false, true, true, true),
+    which(false, true, true, true),
   );
   assert_eq!(wire, [0x0b, 5, 1, 1, 0, 0, 0, 0x10, 2, 0x18, 3, 0x20, 4]);
   let text = |s: &str| Arc::new(String::from(s));
@@ -186,7 +186,7 @@ fn shared_pointers() {
       first: text("c"),
       feed: vec![],
     },
-    sel(true, false, true, true),
+    which(true, false, true, true),
   );
   every_shape(
     Page::<Option<Arc<String>>> {
@@ -195,7 +195,7 @@ fn shared_pointers() {
       first: text("c"),
       feed: vec![Some(text("d")), None],
     },
-    sel(true, true, true, false),
+    which(true, true, true, false),
   );
 }
 
@@ -203,7 +203,7 @@ fn shared_pointers() {
 #[test]
 fn a_users_container() {
   let rows = || [vec![1, 2], vec![], vec![3], vec![4, 5]];
-  let s = || sel(true, true, false, true);
+  let s = || which(true, true, false, true);
   let [a, b, c, d] = rows();
   let of_vecs = every_shape(
     Page::<Vec<u32>> {
@@ -238,7 +238,7 @@ fn a_leaf_of_another_crate() {
       first: UserId(3),
       feed: vec![UserId(4)],
     },
-    sel(true, true, false, true),
+    which(true, true, false, true),
   );
   let wire = every_shape(
     Page::<Option<UserId>> {
@@ -247,7 +247,7 @@ fn a_leaf_of_another_crate() {
       first: UserId(3),
       feed: vec![None, Some(UserId(300))],
     },
-    sel(true, true, true, false),
+    which(true, true, true, false),
   );
   let packed: Vec<u8> = [&[0x0b, 18, 5, 0b01, 0x2c, 1][..], &[0; 14]].concat();
   assert_eq!(
@@ -262,7 +262,7 @@ fn a_leaf_of_another_crate() {
       first: boxed(3),
       feed: vec![boxed(4)],
     },
-    sel(false, true, true, true),
+    which(false, true, true, true),
   );
   let ctx = groto::Context::default();
   let zero_in_a_field: [u8; 10] = [0x0b, 1, 0, 0x10, 0, 0x18, 7, 0x23, 1, 0];
@@ -304,7 +304,8 @@ fn forwarding() {
     [&NUMBERS[..16], &[8][..], &src[17..]].concat()
   );
   let mut pr =
-    page_groto::partial_decode::<Option<u32>>(&src, &sel(false, true, false, false), &ctx).unwrap();
+    page_groto::partial_decode::<Option<u32>>(&src, &which(false, true, false, false), &ctx)
+      .unwrap();
   assert_eq!(forwarded(&pr), src);
   pr.set_maybe(Some(9));
   assert_eq!(
@@ -400,7 +401,7 @@ fn the_same_packed() {
     feed: vec![],
   };
   assert_eq!(
-    every_shape(p, sel(true, true, true, true)),
+    every_shape(p, which(true, true, true, true)),
     [0x0b, 1, 0, 0x13, 1, 0, 0x1b, 1, 0, 0x23, 1, 0]
   );
 }
@@ -411,7 +412,7 @@ fn the_same_packed() {
 fn an_edited_message_is_not_narrowed() {
   let ctx = groto::Context::default();
   let read = || page_groto::partial_decode::<Option<u32>>(&NUMBERS, &PageSelector::ALL, &ctx);
-  let fewer = sel(true, false, false, false);
+  let fewer = which(true, false, false, false);
   let mut pr = read().unwrap();
   pr.set_maybe(Some(9));
   let before = pr.body(None, &ctx).unwrap();
@@ -467,7 +468,7 @@ fn block() {
   ];
   for (broken, why) in skipped {
     let pr =
-      page_groto::partial_decode::<Option<u32>>(broken, &sel(false, true, false, false), &ctx)
+      page_groto::partial_decode::<Option<u32>>(broken, &which(false, true, false, false), &ctx)
         .unwrap();
     assert_eq!(groto::forward::<_, P>(&pr, &ctx), Err(why));
     assert_eq!(

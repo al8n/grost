@@ -133,7 +133,7 @@ pub enum AMapThatIsRepacked {}
 /// use traits::grost::Marker;
 /// struct Mine;
 /// impl Marker for Mine {
-///   type Selector = bool;
+///   type Selector = ();
 /// }
 /// ```
 pub enum AMarkerOfAUsersOwn {}
@@ -242,3 +242,30 @@ pub enum AnInputThatIsGone {}
 /// selected::<Option<&Option<u32>>>();
 /// ```
 pub enum ANullBehindAReference {}
+
+/// A field of a selector. A bit and what stands beside it have to agree, so both are private, and
+/// the methods keep them so.
+///
+/// ```
+/// let mut user = schema::user::UserSelector::NONE;
+/// user.insert(schema::user::UserIndex::Name);
+/// ```
+///
+/// ```compile_fail,E0616
+/// let mut user = schema::user::UserSelector::NONE;
+/// user.name = ();
+/// ```
+pub enum AFieldOfASelector {}
+
+/// The selector of another message, for a field that holds an address.
+///
+/// ```
+/// let mut user = schema::user::UserSelector::NONE;
+/// user.set_address(schema::user::AddressSelector::NONE);
+/// ```
+///
+/// ```compile_fail,E0308
+/// let mut user = schema::user::UserSelector::NONE;
+/// user.set_address(schema::comment::CommentSelector::NONE);
+/// ```
+pub enum TheSelectorOfAnother {}

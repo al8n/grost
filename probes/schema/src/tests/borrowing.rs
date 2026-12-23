@@ -1,8 +1,8 @@
 //! What borrows is written as its owned twin is. A type with lifetimes is read from an input that
 //! outlives them.
 use super::*;
-use comment::{Comment, CommentSelector};
-use event::{Event, EventSelector, Notice, NoticeSelector};
+use comment::{Comment, CommentIndex, CommentSelector};
+use event::{Event, EventIndex, EventSelector, Notice, NoticeSelector};
 use std::{
   collections::{BTreeMap, BTreeSet},
   rc::Rc,
@@ -93,7 +93,7 @@ fn a_page_of_references() {
       0x0b, 5, 5, 0b01, 1, b'a', 0, 0x1a, 1, b'q', 0x22, 1, b'b', 0x27, 2, 0
     ]
   );
-  let part = sel(true, false, false, true);
+  let part = which(true, false, false, true);
   assert_eq!(texts.body(Some(&part), &ctx), owned.body(Some(&part), &ctx));
 
   let inner = Page::<u32> {
@@ -145,10 +145,7 @@ fn a_page_of_one_message() {
     feed: vec![Some(b.clone()), None],
   };
   assert_eq!(refs.body(None, &ctx), owned.body(None, &ctx));
-  let id = CommentSelector {
-    id: true,
-    ..CommentSelector::NONE
-  };
+  let id = CommentSelector::of(&[CommentIndex::Id]);
   let part = sel(id.clone(), CommentSelector::ALL, id, CommentSelector::NONE);
   assert_eq!(refs.body(Some(&part), &ctx), owned.body(Some(&part), &ctx));
 }
@@ -174,11 +171,7 @@ fn value(body: &[u8]) -> Vec<u8> {
 fn an_event_is_written() {
   let ctx = groto::Context::default();
   assert_eq!(event().body(None, &ctx).unwrap(), BODY);
-  let part = EventSelector {
-    topic: true,
-    note: true,
-    ..EventSelector::NONE
-  };
+  let part = EventSelector::of(&[EventIndex::Topic, EventIndex::Note]);
   assert_eq!(
     event().body(Some(&part), &ctx).unwrap(),
     [0x12, 1, b'a', 0x2a, 1, b'n']
@@ -300,17 +293,9 @@ fn a_notice_is_written() {
   ]
   .concat();
   assert_eq!(notice.body(None, &ctx).unwrap(), want);
-  let part = NoticeSelector {
-    event: Nested::new(EventSelector {
-      id: true,
-      ..EventSelector::NONE
-    }),
-    to: Nested::NONE,
-    copies: Nested::new(CommentSelector {
-      id: true,
-      ..CommentSelector::NONE
-    }),
-  };
+  let mut part = NoticeSelector::NONE;
+  part.set_event(EventSelector::of(&[EventIndex::Id]));
+  part.set_copies(CommentSelector::of(&[CommentIndex::Id]));
   assert_eq!(
     notice.body(Some(&part), &ctx).unwrap(),
     [0x0a, 3, 0x08, 0xac, 2, 0x1b, 7, 2, 2, 0x08, 7, 2, 0x08, 7]

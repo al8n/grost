@@ -1,7 +1,7 @@
 //! A message that contains itself, generic and derived, in every shape.
 use super::*;
-use comment::{Comment, CommentSelector};
-use tree::{Tree, TreeSelector};
+use comment::{Comment, CommentIndex, CommentSelector};
+use tree::{Tree, TreeIndex, TreeSelector};
 
 fn leaf(value: u32) -> Tree<u32> {
   Tree {
@@ -11,16 +11,10 @@ fn leaf(value: u32) -> Tree<u32> {
   }
 }
 /// `value` here and in each of the `kids`. `next` nowhere.
-fn values_and_kids() -> TreeSelector<bool> {
-  let value = TreeSelector {
-    value: true,
-    kids: Nested::NONE,
-    next: Nested::NONE,
-  };
-  TreeSelector {
-    kids: Nested::new(value.clone()),
-    ..value
-  }
+fn values_and_kids() -> TreeSelector<()> {
+  let mut both = TreeSelector::of(&[TreeIndex::Value]);
+  both.set_kids(TreeSelector::of(&[TreeIndex::Value]));
+  both
 }
 
 #[test]
@@ -74,15 +68,9 @@ fn a_derived_tree() {
     ],
   ]
   .concat();
-  let text = CommentSelector {
-    text: true,
-    ..CommentSelector::NONE
-  };
-  let below = CommentSelector {
-    replies: Nested::new(text.clone()),
-    quoted: Nested::ALL,
-    ..text.clone()
-  };
+  let text = CommentSelector::of(&[CommentIndex::Text]);
+  let mut below = CommentSelector::of(&[CommentIndex::Text, CommentIndex::Quoted]);
+  below.set_replies(text.clone());
   six_shapes(&top, &body, &below);
   six_shapes(&top, &body, &text);
   let quoting = Comment {
@@ -92,19 +80,6 @@ fn a_derived_tree() {
   let body = quoting.body(None, &groto::Context::default()).unwrap();
   six_shapes(&quoting, &body, &below);
   six_shapes(&quoting, &body, &CommentSelector::ALL);
-}
-
-/// One selection is one value, and a recursive selector ends.
-#[test]
-fn nested_selectors() {
-  let all = Nested::<TreeSelector<bool>>::ALL;
-  let none = Nested::<TreeSelector<bool>>::NONE;
-  assert_eq!(Nested::new(TreeSelector::ALL), all);
-  assert_eq!(Nested::new(TreeSelector::NONE), none);
-  let some = Nested::new(values_and_kids());
-  assert!(!some.is_all() && !some.is_none());
-  assert!(some.is_subset_of(&some) && some.is_subset_of(&all) && none.is_subset_of(&some));
-  assert!(!all.is_subset_of(&some) && !some.is_subset_of(&none));
 }
 
 /// A program in the middle changes a tree two levels down. What it does not know stays, at every
