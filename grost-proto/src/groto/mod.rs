@@ -9,6 +9,12 @@ mod out;
 mod reader;
 
 pub use flavor::{Context, Groto};
+
+/// What the code of [`enum_leaf!`](crate::enum_leaf) calls. It is no interface of its own.
+#[doc(hidden)]
+pub mod __private {
+  pub use super::leaf::{enum_decode, enum_encode, enum_encoded_len};
+}
 pub use key::{Key, MAX_TAG, NULL, NULL_ELEMENT, WireType, identifier};
 pub use out::Out;
 pub use reader::Reader;

@@ -330,3 +330,38 @@ pub enum ThePartsOfAViewWithoutAZero {}
 /// encodable::<[u8; 16]>();
 /// ```
 pub enum AnArrayWithoutItsLabel {}
+
+/// An enum whose numbers have 64 bits. A number of an enum has 32 at most.
+///
+/// ```
+/// use grost_proto::enumeration::Enum;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Enum for Mine {
+///   type Repr = u32;
+///   const NAME: &'static str = "Mine";
+///   fn number(self) -> u32 {
+///     self.0
+///   }
+///   fn from_number(number: u32) -> Option<Self> {
+///     Some(Self(number))
+///   }
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::enumeration::Enum;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u64);
+/// impl Enum for Mine {
+///   type Repr = u64;
+///   const NAME: &'static str = "Mine";
+///   fn number(self) -> u64 {
+///     self.0
+///   }
+///   fn from_number(number: u64) -> Option<Self> {
+///     Some(Self(number))
+///   }
+/// }
+/// ```
+pub enum AnEnumOfSixtyFourBits {}

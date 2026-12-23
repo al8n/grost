@@ -1,4 +1,7 @@
 //! What a leaf is under every flavor, and what the impls for one flavor are made of.
+//!
+//! The macros are exported, and hidden, because [`enum_leaf!`](crate::enum_leaf) is expanded in
+//! crates of users and calls them.
 
 use crate::{
   error::Edited,
@@ -6,20 +9,24 @@ use crate::{
 };
 
 /// A leaf is there or it is not, so its partial shapes are itself.
-macro_rules! whole_leaf {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __whole_leaf {
   ($ty:ty) => {
     impl $crate::shape::Selectable for $ty {
       type Selector = ();
       type Null = $crate::shape::Never;
     }
 
-    owned_leaf!($ty);
+    $crate::__owned_leaf!($ty);
   };
 }
 
 /// The same without `Selectable`, for a pointer to a `str`: every pointer says already what its
 /// pointee says.
-macro_rules! owned_leaf {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __owned_leaf {
   ($ty:ty) => {
     impl $crate::shape::OwnedShape for $ty {
       type Partial = Self;
@@ -31,53 +38,57 @@ macro_rules! owned_leaf {
       }
 
       #[inline]
-      fn into_partial_value(self) -> Option<Self> {
-        Some(self)
+      fn into_partial_value(self) -> ::core::option::Option<Self> {
+        ::core::option::Option::Some(self)
       }
 
       #[inline]
       fn complete(
         partial: Self,
         _: &mut $crate::limits::Budget,
-      ) -> Result<Self, $crate::error::CompleteError> {
-        Ok(partial)
+      ) -> ::core::result::Result<Self, $crate::error::CompleteError> {
+        ::core::result::Result::Ok(partial)
       }
 
       #[inline]
       fn complete_value(
         partial: Self,
         _: &mut $crate::limits::Budget,
-      ) -> Result<Self, $crate::error::CompleteError> {
-        Ok(partial)
+      ) -> ::core::result::Result<Self, $crate::error::CompleteError> {
+        ::core::result::Result::Ok(partial)
       }
     }
 
     impl $crate::shape::Keep<()> for $ty {
       #[inline]
-      fn keep(&mut self, _: &()) -> Result<(), $crate::error::Edited> {
-        Ok(())
+      fn keep(&mut self, _: &()) -> ::core::result::Result<(), $crate::error::Edited> {
+        ::core::result::Result::Ok(())
       }
     }
   };
 }
 
 /// A leaf that borrows as itself.
-macro_rules! copied_leaf {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __copied_leaf {
   ($ty:ty) => {
     impl<F: $crate::flavor::Flavor> $crate::shape::IntoOwnedShape<F, $ty> for $ty {
       #[inline]
       fn to_owned_shape(
         &self,
         _: &mut $crate::context::DecodeCx<'_, F>,
-      ) -> Result<$ty, $crate::error::DecodeError> {
-        Ok(*self)
+      ) -> ::core::result::Result<$ty, $crate::error::DecodeError> {
+        ::core::result::Result::Ok(*self)
       }
     }
   };
 }
 
 /// A leaf is selected whole or not at all, so its partial codec is its codec.
-macro_rules! leaf_partial_encode {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __leaf_partial_encode {
   ($f:ty, $m:ty, $ty:ty) => {
     impl $crate::codec::PartialEncode<$f, $m> for $ty {
       #[inline]
@@ -91,16 +102,18 @@ macro_rules! leaf_partial_encode {
         _: &(),
         out: &mut <$f as $crate::flavor::Flavor>::Writer<'_>,
         cx: &mut $crate::context::WriteCx<'_, $f>,
-      ) -> Result<(), $crate::error::EncodeError> {
+      ) -> ::core::result::Result<(), $crate::error::EncodeError> {
         <Self as $crate::codec::Encode<$f, $m>>::encode(self, out, cx)
       }
     }
   };
 }
-pub(crate) use leaf_partial_encode;
+pub(crate) use __leaf_partial_encode as leaf_partial_encode;
 
 /// The same for reading.
-macro_rules! leaf_partial_decode {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __leaf_partial_decode {
   ($f:ty, $m:ty, $ty:ty) => {
     impl<'de> $crate::codec::PartialDecode<'de, $f, $m> for $ty {
       #[inline]
@@ -108,17 +121,19 @@ macro_rules! leaf_partial_decode {
         r: &mut <$f as $crate::flavor::Flavor>::Reader<'de>,
         _: &(),
         cx: &mut $crate::context::DecodeCx<'_, $f>,
-      ) -> Result<Self, $crate::error::DecodeError> {
+      ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
         <Self as $crate::codec::Decode<'de, $f, $m>>::decode(r, cx)
       }
     }
   };
 }
-pub(crate) use leaf_partial_decode;
+pub(crate) use __leaf_partial_decode as leaf_partial_decode;
 
 /// What a number is under `$f`: it is itself wherever it stands, and its lists are the flavor's own.
 /// The three markers are those of a value, of one behind an identifier, and of one in a packed list.
-macro_rules! number_shape {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __number_shape {
   ($f:ty, $ty:ty, $value:ty, $single:ty, $element:ty) => {
     impl $crate::shape::Encodable<$f> for $ty {
       type Value = $value;
@@ -131,15 +146,17 @@ macro_rules! number_shape {
       type PartialRef<'a> = $ty;
       type PartialRefValue<'a> = $ty;
       type ListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<'a, $ty>;
-      type NullListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<'a, Option<$ty>>;
+      type NullListRef<'a> =
+        <$f as $crate::flavor::Flavor>::NumberList<'a, ::core::option::Option<$ty>>;
       type PartialListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<'a, $ty>;
-      type NullPartialListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<'a, Option<$ty>>;
+      type NullPartialListRef<'a> =
+        <$f as $crate::flavor::Flavor>::NumberList<'a, ::core::option::Option<$ty>>;
 
       #[inline]
       fn decode_ref<'a>(
         r: &mut <$f as $crate::flavor::Flavor>::Reader<'a>,
         cx: &mut $crate::context::DecodeCx<'_, $f>,
-      ) -> Result<$ty, $crate::error::DecodeError>
+      ) -> ::core::result::Result<$ty, $crate::error::DecodeError>
       where
         Self: 'a,
       {
@@ -150,7 +167,7 @@ macro_rules! number_shape {
       fn decode_ref_element<'a>(
         r: &mut <$f as $crate::flavor::Flavor>::Reader<'a>,
         cx: &mut $crate::context::DecodeCx<'_, $f>,
-      ) -> Result<$ty, $crate::error::DecodeError>
+      ) -> ::core::result::Result<$ty, $crate::error::DecodeError>
       where
         Self: 'a,
       {
@@ -162,7 +179,7 @@ macro_rules! number_shape {
         r: &mut <$f as $crate::flavor::Flavor>::Reader<'a>,
         _: &(),
         cx: &mut $crate::context::DecodeCx<'_, $f>,
-      ) -> Result<$ty, $crate::error::DecodeError>
+      ) -> ::core::result::Result<$ty, $crate::error::DecodeError>
       where
         Self: 'a,
       {
@@ -174,7 +191,7 @@ macro_rules! number_shape {
         r: &mut <$f as $crate::flavor::Flavor>::Reader<'a>,
         _: &(),
         cx: &mut $crate::context::DecodeCx<'_, $f>,
-      ) -> Result<$ty, $crate::error::DecodeError>
+      ) -> ::core::result::Result<$ty, $crate::error::DecodeError>
       where
         Self: 'a,
       {
@@ -186,7 +203,7 @@ macro_rules! number_shape {
         r: &mut <$f as $crate::flavor::Flavor>::Reader<'a>,
         _: &(),
         cx: &mut $crate::context::DecodeCx<'_, $f>,
-      ) -> Result<$ty, $crate::error::DecodeError>
+      ) -> ::core::result::Result<$ty, $crate::error::DecodeError>
       where
         Self: 'a,
       {
@@ -195,12 +212,12 @@ macro_rules! number_shape {
     }
   };
 }
-pub(crate) use number_shape;
+pub(crate) use __number_shape as number_shape;
 
 macro_rules! numbers {
   ($($ty:ty),*) => {$(
-    whole_leaf!($ty);
-    copied_leaf!($ty);
+    __whole_leaf!($ty);
+    __copied_leaf!($ty);
   )*};
 }
 numbers!(
@@ -248,10 +265,10 @@ mod owned {
   use std::sync::Arc;
   use std::{borrow::Cow, boxed::Box, rc::Rc, string::String};
 
-  whole_leaf!(String);
-  whole_leaf!(Cow<'_, str>);
-  owned_leaf!(Box<str>);
-  owned_leaf!(Rc<str>);
+  __whole_leaf!(String);
+  __whole_leaf!(Cow<'_, str>);
+  __owned_leaf!(Box<str>);
+  __owned_leaf!(Rc<str>);
   #[cfg(target_has_atomic = "ptr")]
-  owned_leaf!(Arc<str>);
+  __owned_leaf!(Arc<str>);
 }

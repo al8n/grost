@@ -1,5 +1,6 @@
 use DecodeErrorKind::{
   IntegerOverflow, InvalidBool, InvalidChar, InvalidUtf8, OverlongVarint, UnexpectedEnd,
+  UnknownEnumValue,
 };
 use core::{
   fmt::Debug,
@@ -15,6 +16,7 @@ use std::{borrow::Cow, boxed::Box, rc::Rc, string::String, vec, vec::Vec};
 use crate::{
   codec::{Decode, Encode},
   context::DecodeCx,
+  enumeration::Enum,
   error::{DecodeErrorKind, Rejected},
   groto::{
     Context, Groto, Reader,
@@ -384,6 +386,162 @@ fn lists_of_texts_bytes_and_opaque_values() {
   for end in 0..bytes.len() {
     assert!(read::<Sixteen, Vec<Option<[u8; 16]>>>(&bytes[..end]).is_err());
   }
+}
+
+/// A closed enum with numbers of 32 bits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Color {
+  Red,
+  Green,
+  Blue,
+  Black,
+  Far,
+}
+
+impl Enum for Color {
+  type Repr = u32;
+  const NAME: &'static str = "Color";
+
+  fn number(self) -> u32 {
+    match self {
+      Self::Red => 0,
+      Self::Green => 1,
+      Self::Blue => 2,
+      Self::Black => 3,
+      Self::Far => 300,
+    }
+  }
+
+  fn from_number(number: u32) -> Option<Self> {
+    [Self::Red, Self::Green, Self::Blue, Self::Black, Self::Far]
+      .into_iter()
+      .find(|value| value.number() == number)
+  }
+}
+crate::enum_leaf!(Color: Groto);
+
+/// A closed enum with numbers that have a sign.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Level {
+  Least,
+  Low,
+  Middle,
+  High,
+  Most,
+}
+
+impl Enum for Level {
+  type Repr = i8;
+  const NAME: &'static str = "Level";
+
+  fn number(self) -> i8 {
+    match self {
+      Self::Least => -128,
+      Self::Low => -1,
+      Self::Middle => 0,
+      Self::High => 1,
+      Self::Most => 127,
+    }
+  }
+
+  fn from_number(number: i8) -> Option<Self> {
+    [Self::Least, Self::Low, Self::Middle, Self::High, Self::Most]
+      .into_iter()
+      .find(|value| value.number() == number)
+  }
+}
+crate::enum_leaf!(Level: Groto);
+
+/// Three open enums, which differ in the type of their numbers.
+macro_rules! open_enum {
+  ($name:ident: $repr:ty) => {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[non_exhaustive]
+    enum $name {
+      A,
+      B,
+      Unknown($repr),
+    }
+
+    impl Enum for $name {
+      type Repr = $repr;
+      const NAME: &'static str = stringify!($name);
+
+      fn number(self) -> $repr {
+        match self {
+          Self::A => 0,
+          Self::B => 1,
+          Self::Unknown(number) => number,
+        }
+      }
+
+      fn from_number(number: $repr) -> Option<Self> {
+        Some(match number {
+          0 => Self::A,
+          1 => Self::B,
+          other => Self::Unknown(other),
+        })
+      }
+    }
+    crate::enum_leaf!($name: Groto);
+  };
+}
+open_enum!(Code: u32);
+open_enum!(Shade: i8);
+open_enum!(Tone: u8);
+
+#[test]
+fn each_enum_at_its_limits() {
+  limits(Color::Red, &[0x00], &[0x00]);
+  limits(Color::Far, &[0xac, 0x02], &[0xac, 0x02]);
+  let largest = [0xff, 0xff, 0xff, 0xff, 0x0f];
+  limits(Code::Unknown(u32::MAX), &largest, &largest);
+  limits(Level::Low, &[0x01], &[0x01]);
+  limits(Level::Least, &[0xff, 0x01], &[0xff, 0x01]);
+  limits(Level::Most, &[0xfe, 0x01], &[0xfe, 0x01]);
+  limits(Tone::Unknown(u8::MAX), &[0xff, 0x01], &[0xff, 0x01]);
+  limits(Shade::Unknown(-2), &[0x03], &[0x03]);
+}
+
+/// The type of the numbers is asked first, and then the enum.
+#[test]
+fn enums_that_are_refused() {
+  assert_eq!(refused::<Color>(&[0x04]), (UnknownEnumValue, 0));
+  assert_eq!(
+    refused::<Code>(&[0x80, 0x80, 0x80, 0x80, 0x10]),
+    (IntegerOverflow, 0)
+  );
+  assert_eq!(refused::<Level>(&[0x04]), (UnknownEnumValue, 0));
+  assert_eq!(refused::<Level>(&[0x80, 0x02]), (IntegerOverflow, 0));
+  assert_eq!(refused::<Tone>(&[0x80, 0x02]), (IntegerOverflow, 0));
+  assert_eq!(
+    refused::<Vec<Color>>(&[0x02, 0x01, 0x04]),
+    (UnknownEnumValue, 2)
+  );
+}
+
+/// `02` is one value where the numbers have a sign, and another where they have none.
+#[test]
+fn the_same_byte() {
+  assert_eq!(read::<Single<Level>, Level>(&[0x02]), Ok(Level::High));
+  assert_eq!(read::<Single<Color>, Color>(&[0x02]), Ok(Color::Blue));
+}
+
+/// Each element is a varint, whatever the width of the numbers.
+#[test]
+fn lists_of_enums() {
+  list(
+    vec![Color::Red, Color::Far],
+    &[0x04, 0x02, 0x00, 0xac, 0x02],
+  );
+  list(
+    vec![Level::Low, Level::Most],
+    &[0x04, 0x02, 0x01, 0xfe, 0x01],
+  );
+  list(
+    vec![Some(Level::Low), None],
+    &[0x04, 0x05, 0x01, 0x01, 0x00],
+  );
 }
 
 #[test]
