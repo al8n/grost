@@ -20,7 +20,7 @@ use grost_proto::{
   },
   limits::Budget,
   narrow::{complete_field, keep_field},
-  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable},
+  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
 
 use crate::{
@@ -149,7 +149,7 @@ impl Selectable for Thread {
 impl Message for Thread {
   type Index = ThreadIndex;
   const NAME: &'static str = "Thread";
-  const TAGS: &'static [u32] = &[1, 2, 3, 4, 5, 6, 7];
+  const TAGS: &'static [u32] = ascending(&[1, 2, 3, 4, 5, 6, 7]);
 
   fn selects(sel: &Self::Selector, field: ThreadIndex) -> bool {
     sel.contains(field)

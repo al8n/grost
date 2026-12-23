@@ -11,7 +11,7 @@ use crate::{
   context::{DecodeCx, DuplicateFieldPolicy, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
   marker::{Marker, Wire},
-  selector::Want,
+  selector::{Place, Want},
   shape::{Encodable, Selectable, Shape},
 };
 
@@ -298,22 +298,25 @@ pub fn null_element<I>(
 /// skipped, so a shape that does not want a field lets it say so. `read` gets each record of a field, and
 /// hands it to one of the functions of [`Incoming`], each of which reads it to its end.
 ///
-/// `WORDS` is the number of places in the message, divided by 64 and rounded up.
+/// `WORDS` is the number of places in the message, divided by 64 and rounded up. With fewer it does not
+/// compile.
 ///
 /// # Errors
 ///
 /// Those of the reader, and of `read`.
-///
-/// # Panics
-///
-/// When a container has a place for which there is no bit in so many words.
 #[inline]
-pub fn read_fields<'de, const WORDS: usize, I: Into<u32> + Copy>(
+pub fn read_fields<'de, const WORDS: usize, I: Place>(
   r: &mut Reader<'de>,
   cx: &mut DecodeCx<'_, Groto>,
   field_of: impl Fn(Key) -> Option<(I, Form)>,
   mut read: impl FnMut(I, Incoming<'_, 'de, '_>) -> Result<Taken, DecodeError>,
 ) -> Result<(), DecodeError> {
+  const {
+    assert!(
+      I::PLACES.div_ceil(64) as usize <= WORDS,
+      "a place of the message has no bit in so many words"
+    )
+  }
   let start = r.clone();
   let mut elements = [0; WORDS];
   loop {
@@ -852,6 +855,23 @@ const fn missing(name: &'static str, at: usize) -> DecodeError {
 #[inline]
 fn policy(cx: &DecodeCx<'_, Groto>) -> DuplicateFieldPolicy {
   cx.context().common().duplicates()
+}
+
+/// For a test that needs no message: a field at the place `N`.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct At<const N: u32>;
+
+#[cfg(test)]
+impl<const N: u32> From<At<N>> for u32 {
+  fn from(_: At<N>) -> Self {
+    N
+  }
+}
+
+#[cfg(test)]
+impl<const N: u32> Place for At<N> {
+  const PLACES: u32 = N + 1;
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use crate::{
   error::{DecodeError, DecodeErrorKind},
   groto::{
     Context, Key, Reader, Record,
-    field::{Form, list_form, map_form, read_fields},
+    field::{At, Form, list_form, map_form, read_fields},
     read_entry,
   },
   limits::Limits,
@@ -55,7 +55,7 @@ where
     &mut cx,
     |key| {
       let form = (field.form)(key).filter(|_| key.tag() == field.tag);
-      form.map(|form| (field.tag, form))
+      form.map(|form| (At::<0>, form))
     },
     |_, mut record| record.container(&field.ids, &mut slot, &whole, &one, &null),
   )

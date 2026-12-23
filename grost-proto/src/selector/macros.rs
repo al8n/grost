@@ -186,6 +186,10 @@ macro_rules! message_selector {
       }
     }
 
+    impl $crate::selector::Place for $index {
+      const PLACES: ::core::primitive::u32 = $crate::selector::behind_the_last(&[$($place),*]);
+    }
+
     const _: () = $crate::selector::check_places(&[$($place),*], $bytes);
 
     $(#[$meta])*

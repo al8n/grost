@@ -24,7 +24,7 @@ use crate::{
   },
   limits::Limits,
   marker::{ListMarker, MapMarker, NullMarker, ScalarMarker, StringMarker},
-  shape::{Never, Selectable},
+  shape::{Never, Selectable, ascending},
 };
 
 crate::message_selector! {
@@ -61,7 +61,7 @@ impl Selectable for Node {
 impl Message for Node {
   type Index = NodeIndex;
   const NAME: &'static str = "Node";
-  const TAGS: &'static [u32] = &[1, 2, 3, 4];
+  const TAGS: &'static [u32] = ascending(&[1, 2, 3, 4]);
 
   fn selects(sel: &NodeSelector, field: NodeIndex) -> bool {
     sel.contains(field)

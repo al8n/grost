@@ -14,7 +14,7 @@ use grost_proto::{
     stream::StreamIds,
   },
   marker::{BytesMarker, Marker},
-  shape::{Message, Never, Selectable},
+  shape::{Message, Never, Selectable, ascending},
 };
 
 /// Something that happened, as it borrows from whoever tells of it.
@@ -51,7 +51,7 @@ impl Selectable for Event<'_, '_> {
 impl Message for Event<'_, '_> {
   type Index = EventIndex;
   const NAME: &'static str = "Event";
-  const TAGS: &'static [u32] = &[1, 2, 3, 4, 5];
+  const TAGS: &'static [u32] = ascending(&[1, 2, 3, 4, 5]);
 
   fn selects(sel: &Self::Selector, field: EventIndex) -> bool {
     sel.contains(field)

@@ -21,7 +21,7 @@ use grost_proto::{
   limits::Budget,
   narrow::{complete_field, keep_field},
   numbers::Numbers,
-  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable},
+  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
 
 /// Each container of leaves, in both deliveries.
@@ -156,7 +156,7 @@ impl Selectable for Sample {
 impl Message for Sample {
   type Index = SampleIndex;
   const NAME: &'static str = "Sample";
-  const TAGS: &'static [u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
+  const TAGS: &'static [u32] = ascending(&[1, 2, 3, 4, 5, 6, 7, 8]);
 
   fn selects(sel: &Self::Selector, field: SampleIndex) -> bool {
     sel.contains(field)

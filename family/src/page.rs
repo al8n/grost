@@ -17,7 +17,7 @@ use grost_proto::{
   narrow::{complete_field, keep_field},
   shape::{
     Arg, EncodeParam, IntoOwnedShape, Keep, Message, Never, OwnedArg, OwnedShape, Param,
-    Selectable, Shape,
+    Selectable, Shape, ascending,
   },
 };
 use vitrina::Nullness;
@@ -114,7 +114,7 @@ impl<T: Arg<Scope>> Selectable for Page<T> {
 impl<T: Arg<Scope>> Message for Page<T> {
   type Index = PageIndex;
   const NAME: &'static str = "Page";
-  const TAGS: &'static [u32] = &[1, 2, 3, 4];
+  const TAGS: &'static [u32] = ascending(&[1, 2, 3, 4]);
 
   fn selects(sel: &Self::Selector, field: PageIndex) -> bool {
     sel.contains(field)

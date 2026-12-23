@@ -148,7 +148,7 @@ fn number(
     |key| {
       leaf_form::<Number>(key)
         .filter(|_| key.tag() == 1)
-        .map(|form| (70_u32, form))
+        .map(|form| (At::<70>, form))
     },
     |_, record| record.value::<Number, _>(&mut slot),
   )
@@ -184,7 +184,7 @@ fn a_field_that_is_not_wanted() {
     read_fields::<1, _>(
       &mut Reader::new(body),
       &mut DecodeCx::new(&Context::default()),
-      |key| leaf_form::<Number>(key).map(|form| (0_u32, form)),
+      |key| leaf_form::<Number>(key).map(|form| (At::<0>, form)),
       |_, record| record.value_through::<Number, _>(&mut slot, Want::None),
     )
     .map(|()| slot)
@@ -193,7 +193,7 @@ fn a_field_that_is_not_wanted() {
     read_fields::<1, _>(
       &mut Reader::new(body),
       &mut DecodeCx::new(&Context::default()),
-      |key| leaf_form::<Number>(key).map(|form| (0_u32, form)),
+      |key| leaf_form::<Number>(key).map(|form| (At::<0>, form)),
       |_, record| record.skip(),
     )
   };

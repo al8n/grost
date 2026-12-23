@@ -16,7 +16,7 @@ use grost_proto::{
   limits::Budget,
   narrow::{complete_field, keep_field},
   numbers::Numbers,
-  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable},
+  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
 
 /// A comment, which can quote another one.
@@ -118,7 +118,7 @@ impl Selectable for Comment {
 impl Message for Comment {
   type Index = CommentIndex;
   const NAME: &'static str = "Comment";
-  const TAGS: &'static [u32] = &[1, 2, 3, 4, 5];
+  const TAGS: &'static [u32] = ascending(&[1, 2, 3, 4, 5]);
 
   fn selects(sel: &Self::Selector, field: CommentIndex) -> bool {
     sel.contains(field)

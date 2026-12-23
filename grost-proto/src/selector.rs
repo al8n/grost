@@ -303,6 +303,23 @@ pub const fn check_places(places: &[u32], bytes: usize) {
   }
 }
 
+/// A field by its place. [`message_selector!`](crate::message_selector) writes it for the index of a
+/// message.
+#[doc(hidden)]
+pub trait Place: Copy + Into<u32> {
+  /// How many places there are, up to that of the last field.
+  const PLACES: u32;
+}
+
+/// Where the last one of these places ends.
+#[doc(hidden)]
+pub const fn behind_the_last(places: &[u32]) -> u32 {
+  match places {
+    [.., last] => *last + 1,
+    [] => 0,
+  }
+}
+
 /// Prints one field of a selector, if anything of it is wanted.
 #[doc(hidden)]
 pub fn show_field<S: Selector>(

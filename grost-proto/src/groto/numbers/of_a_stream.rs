@@ -10,7 +10,7 @@ use crate::{
   groto::{
     Context, Groto, Out, Reader,
     encoding::{Fixed32, Varint},
-    field::{list_form, read_fields},
+    field::{At, list_form, read_fields},
     stream::{StreamIds, write_list},
   },
   limits::Limits,
@@ -55,7 +55,7 @@ where
     cx,
     |key| {
       let form = list_form::<S>(key).filter(|_| key.tag() == 3);
-      form.map(|form| (0_u32, form))
+      form.map(|form| (At::<0>, form))
     },
     |_, record| record.list::<ListMarker<P>, S, _, E>(&ids, list),
   )

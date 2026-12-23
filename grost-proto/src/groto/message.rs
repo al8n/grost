@@ -407,7 +407,7 @@ fn two_bodies(r: &Reader<'_>) -> DecodeError {
 /// | Line | From | It writes |
 /// |---|---|---|
 /// | `message` | the message | `Encodable`, and what `write` does |
-/// | `shapes` | the lifetime of the input, the message, and its three other shapes | `Shape`, which says that it merges, and what the lines below do for all of them |
+/// | `shapes` | the lifetime of the input, the message, and its three other shapes | `Shape`, and what the lines below do for all of them |
 /// | `write` | `Body` and `PartialBody` | `Encode` and `PartialEncode` |
 /// | `read` | the lifetime of the input, and `DecodeBody` | `Decode` |
 /// | `read_part` | the same, and `PartialDecodeBody` | `PartialDecode` |

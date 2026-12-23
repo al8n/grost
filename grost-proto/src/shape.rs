@@ -63,11 +63,27 @@ pub trait Message: Selectable {
   /// Its name in the schema.
   const NAME: &'static str;
 
-  /// The tag at each place, the reserved ones too. Empty where the type declares none.
+  /// The tag at each place, the reserved ones too. Empty where the type declares none. A null element is
+  /// looked up here, so they ascend.
   const TAGS: &'static [u32];
 
   /// Whether anything of this field is wanted.
   fn selects(sel: &Self::Selector, field: Self::Index) -> bool;
+}
+
+/// The tags of a message, which have to ascend.
+///
+/// # Panics
+///
+/// When they do not. In [`Message::TAGS`] that is a compile error.
+#[doc(hidden)]
+pub const fn ascending(tags: &'static [u32]) -> &'static [u32] {
+  let mut i = 1;
+  while i < tags.len() {
+    assert!(tags[i - 1] < tags[i], "the tags of a message do not ascend");
+    i += 1;
+  }
+  tags
 }
 
 /// A type that owns what it holds: its partial form, and the way there and back. The same under every

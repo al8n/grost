@@ -13,7 +13,8 @@ use grost_proto::{
   limits::Budget,
   narrow::{complete_field, keep_field},
   shape::{
-    Arg, EncodeParam, IntoOwnedShape, Keep, Message, Never, OwnedArg, OwnedShape, Param, Selectable,
+    Arg, EncodeParam, IntoOwnedShape, Keep, Message, Never, OwnedArg, OwnedShape, Param,
+    Selectable, ascending,
   },
 };
 
@@ -98,7 +99,7 @@ impl<T: Arg<Scope>> Selectable for Tree<T> {
 impl<T: Arg<Scope>> Message for Tree<T> {
   type Index = TreeIndex;
   const NAME: &'static str = "Tree";
-  const TAGS: &'static [u32] = &[1, 2, 3];
+  const TAGS: &'static [u32] = ascending(&[1, 2, 3]);
 
   fn selects(sel: &Self::Selector, field: TreeIndex) -> bool {
     sel.contains(field)

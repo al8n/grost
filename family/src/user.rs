@@ -11,7 +11,7 @@ use grost_proto::{
   },
   limits::Budget,
   narrow::{complete_field, keep_field},
-  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable},
+  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
 
 /// Somebody.
@@ -102,7 +102,7 @@ impl Selectable for User {
 impl Message for User {
   type Index = UserIndex;
   const NAME: &'static str = "User";
-  const TAGS: &'static [u32] = &[1, 2, 3, 4];
+  const TAGS: &'static [u32] = ascending(&[1, 2, 3, 4]);
 
   fn selects(sel: &Self::Selector, field: UserIndex) -> bool {
     sel.contains(field)

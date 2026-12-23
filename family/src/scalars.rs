@@ -25,7 +25,7 @@ use grost_proto::{
   marker::{BytesMarker, ListMarker, Marker, NullMarker, ScalarMarker},
   narrow::{complete_field, keep_field, keep_leaf},
   numbers::Numbers,
-  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable},
+  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
 
 /// A colour. It is closed: a number that it does not list is refused.
@@ -305,7 +305,7 @@ impl Selectable for Scalars {
 impl Message for Scalars {
   type Index = ScalarsIndex;
   const NAME: &'static str = "Scalars";
-  const TAGS: &'static [u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17];
+  const TAGS: &'static [u32] = ascending(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17]);
 
   fn selects(sel: &Self::Selector, field: ScalarsIndex) -> bool {
     sel.contains(field)

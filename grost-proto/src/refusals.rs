@@ -601,8 +601,12 @@ pub enum ASetOfNoPlaces {}
 ///   error::DecodeError,
 ///   groto::{Groto, Reader, field::{Form, read_fields}},
 /// };
+/// grost_proto::message_selector! {
+///   /// Of a message with one field.
+///   MineSelector [] MineIndex 1 { a want_a set_a: () = A 0 }
+/// }
 /// fn read(r: &mut Reader<'_>, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
-///   read_fields::<1, _>(r, cx, |_| Some((0_u32, Form::Value)), |_, record| record.skip())
+///   read_fields::<1, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
 /// }
 /// ```
 ///
@@ -612,8 +616,12 @@ pub enum ASetOfNoPlaces {}
 ///   error::DecodeError,
 ///   groto::{Groto, Reader, field::{Form, read_fields}},
 /// };
+/// grost_proto::message_selector! {
+///   /// Of a message with one field.
+///   MineSelector [] MineIndex 1 { a want_a set_a: () = A 0 }
+/// }
 /// fn read(r: &mut Reader<'_>, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
-///   read_fields::<1, _>(r, cx, |_| Some((0_u32, Form::Value)), |_, _| Ok(()))
+///   read_fields::<1, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, _| Ok(()))
 /// }
 /// ```
 pub enum ARecordThatNobodyReads {}
@@ -663,3 +671,51 @@ pub enum ARecordThatNobodyReads {}
 /// Mine(vec![1]).merge(r, cx).unwrap();
 /// ```
 pub enum AContainerThatForgetsItsFirstRecord {}
+
+/// Too few words for the places of a message. A container at the last of them would have no bit.
+///
+/// ```
+/// use grost_proto::{
+///   context::DecodeCx,
+///   error::DecodeError,
+///   groto::{Context, Groto, Reader, field::{Form, read_fields}},
+/// };
+/// grost_proto::message_selector! {
+///   /// Of a message whose one field has the place 64.
+///   MineSelector [] MineIndex 9 { a want_a set_a: () = A 64 }
+/// }
+/// let context = Context::default();
+/// let (r, cx) = (&mut Reader::new(&[]), &mut DecodeCx::<Groto>::new(&context));
+/// read_fields::<2, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
+///   .unwrap();
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{
+///   context::DecodeCx,
+///   error::DecodeError,
+///   groto::{Context, Groto, Reader, field::{Form, read_fields}},
+/// };
+/// grost_proto::message_selector! {
+///   /// Of a message whose one field has the place 64.
+///   MineSelector [] MineIndex 9 { a want_a set_a: () = A 64 }
+/// }
+/// let context = Context::default();
+/// let (r, cx) = (&mut Reader::new(&[]), &mut DecodeCx::<Groto>::new(&context));
+/// read_fields::<1, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
+///   .unwrap();
+/// ```
+pub enum APlaceWithoutABit {}
+
+/// Tags that do not ascend. A null element would not be found, and a list would be one shorter.
+///
+/// ```
+/// const TAGS: &[u32] = grost_proto::shape::ascending(&[1, 2, 16]);
+/// assert_eq!(TAGS.len(), 3);
+/// ```
+///
+/// ```compile_fail,E0080
+/// const TAGS: &[u32] = grost_proto::shape::ascending(&[1, 16, 2]);
+/// assert_eq!(TAGS.len(), 3);
+/// ```
+pub enum TagsThatDoNotAscend {}
