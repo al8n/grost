@@ -12,10 +12,11 @@ use super::{
   field::{Head, stream_wire},
 };
 use crate::{
-  codec::{EachRef, Encode, ItemWriter},
+  codec::{EachRef, Encode, ItemWriter, PartialEncode, Select, Whole},
   context::{SizeCx, WriteCx},
   error::EncodeError,
   marker::Wire,
+  selector::Want,
 };
 
 /// The identifiers of a container field: of the whole field, of one element, of a null one.
@@ -241,6 +242,106 @@ where
     })?;
   }
   if empty { write_empty(ids, out) } else { Ok(()) }
+}
+
+/// How many bytes [`write_list_through`] writes.
+pub fn list_len_through<M, E, L>(
+  ids: &StreamIds,
+  list: Option<&L>,
+  want: Want<'_, M::Selector>,
+  cx: &mut SizeCx<'_, Groto>,
+) -> usize
+where
+  M: Wire<Groto>,
+  E: PartialEncode<Groto, M> + ?Sized,
+  L: EachRef<E> + ?Sized,
+{
+  match (list, want) {
+    (None, _) | (_, Want::Nothing) => 0,
+    (Some(list), Want::Everything) => list_len::<M, E, L, _>(ids, list, &Whole, cx),
+    (Some(list), Want::Part(part)) => list_len::<M, E, L, _>(ids, list, &Select(part), cx),
+  }
+}
+
+/// Writes what is wanted of each element of a list, as [`write_list`] does and as
+/// [`put_through`](super::field::put_through) says. `None` is a list that is not there, and writes
+/// nothing.
+///
+/// # Errors
+///
+/// As for [`write_list`].
+pub fn write_list_through<M, E, L>(
+  ids: &StreamIds,
+  list: Option<&L>,
+  want: Want<'_, M::Selector>,
+  out: &mut Out<'_>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError>
+where
+  M: Wire<Groto>,
+  E: PartialEncode<Groto, M> + ?Sized,
+  L: EachRef<E> + ?Sized,
+{
+  match (list, want) {
+    (None, _) | (_, Want::Nothing) => Ok(()),
+    (Some(list), Want::Everything) => write_list::<M, E, L, _>(ids, list, &Whole, out, cx),
+    (Some(list), Want::Part(part)) => write_list::<M, E, L, _>(ids, list, &Select(part), out, cx),
+  }
+}
+
+/// How many bytes [`write_map_through`] writes.
+pub fn map_len_through<'e, KM, VM, K, V, I>(
+  ids: &StreamIds,
+  entries: Option<I>,
+  want: Want<'_, VM::Selector>,
+  cx: &mut SizeCx<'_, Groto>,
+) -> usize
+where
+  KM: Wire<Groto>,
+  VM: Wire<Groto>,
+  K: Encode<Groto, KM> + 'e,
+  V: PartialEncode<Groto, VM> + 'e,
+  I: Iterator<Item = (&'e K, &'e V)> + Clone,
+{
+  match (entries, want) {
+    (None, _) | (_, Want::Nothing) => 0,
+    (Some(entries), Want::Everything) => map_len::<KM, VM, K, V, _, I>(ids, entries, &Whole, cx),
+    (Some(entries), Want::Part(part)) => {
+      map_len::<KM, VM, K, V, _, I>(ids, entries, &Select(part), cx)
+    }
+  }
+}
+
+/// Writes what is wanted of each value of a map, as [`write_map`] does and as
+/// [`put_through`](super::field::put_through) says. A key is written whole. `None` is a map that is not
+/// there, and writes nothing.
+///
+/// # Errors
+///
+/// As for [`write_map`].
+pub fn write_map_through<'e, KM, VM, K, V, I>(
+  ids: &StreamIds,
+  entries: Option<I>,
+  want: Want<'_, VM::Selector>,
+  out: &mut Out<'_>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError>
+where
+  KM: Wire<Groto>,
+  VM: Wire<Groto>,
+  K: Encode<Groto, KM> + 'e,
+  V: PartialEncode<Groto, VM> + 'e,
+  I: Iterator<Item = (&'e K, &'e V)> + Clone,
+{
+  match (entries, want) {
+    (None, _) | (_, Want::Nothing) => Ok(()),
+    (Some(entries), Want::Everything) => {
+      write_map::<KM, VM, K, V, _, I>(ids, entries, &Whole, out, cx)
+    }
+    (Some(entries), Want::Part(part)) => {
+      write_map::<KM, VM, K, V, _, I>(ids, entries, &Select(part), out, cx)
+    }
+  }
 }
 
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]

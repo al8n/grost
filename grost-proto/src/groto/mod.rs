@@ -18,7 +18,10 @@ pub use entry::read_entry;
 pub use flavor::{Context, Groto, Record};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use message::to_vec;
-pub use message::{Body, DecodeBody, append, decode, encode, encode_to, encoded_len};
+pub use message::{
+  Body, DecodeBody, PartialBody, PartialDecodeBody, Projection, append, decode, encode, encode_to,
+  encoded_len, partial_decode,
+};
 
 /// What the code of [`enum_leaf!`](crate::enum_leaf) calls. It is no interface of its own.
 #[doc(hidden)]

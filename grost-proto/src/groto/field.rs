@@ -4,10 +4,11 @@ use super::{
   Groto, Key, NULL_ELEMENT, Out, Reader, Record, WireType, identifier, stream::StreamIds,
 };
 use crate::{
-  codec::{Grow, ItemWriter},
+  codec::{Grow, ItemWriter, PartialEncode, Select, Whole},
   context::{DecodeCx, DuplicateFieldPolicy, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
   marker::Wire,
+  selector::Want,
   shape::Encodable,
 };
 
@@ -126,6 +127,49 @@ where
       how.write(value, out, cx)
     }
     None => Ok(()),
+  }
+}
+
+/// How many bytes [`put_through`] writes.
+pub fn len_through<M, T>(
+  head: &Head,
+  value: Option<&T>,
+  want: Want<'_, M::Selector>,
+  cx: &mut SizeCx<'_, Groto>,
+) -> usize
+where
+  M: Wire<Groto>,
+  T: PartialEncode<Groto, M> + ?Sized,
+{
+  match want {
+    Want::Nothing => 0,
+    Want::Everything => len::<M, T, _>(head, value, &Whole, cx),
+    Want::Part(part) => len::<M, T, _>(head, value, &Select(part), cx),
+  }
+}
+
+/// Writes what is wanted of a field with one value. What is wanted whole goes through the whole
+/// encoder, and what is not wanted writes nothing. A part that is nothing writes the field with nothing
+/// inside: a program knows the field then, and nothing of what was wanted inside.
+///
+/// # Errors
+///
+/// Those of the writer and of the codec of `T`.
+pub fn put_through<M, T>(
+  head: &Head,
+  value: Option<&T>,
+  want: Want<'_, M::Selector>,
+  out: &mut Out<'_>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError>
+where
+  M: Wire<Groto>,
+  T: PartialEncode<Groto, M> + ?Sized,
+{
+  match want {
+    Want::Nothing => Ok(()),
+    Want::Everything => put::<M, T, _>(head, value, &Whole, out, cx),
+    Want::Part(part) => put::<M, T, _>(head, value, &Select(part), out, cx),
   }
 }
 
