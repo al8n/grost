@@ -127,3 +127,319 @@ impl<T: Number> NumberItem for Option<T> {
     Some(value)
   }
 }
+
+/// How the values of a packed list stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+  /// Each in the width of its type, little-endian.
+  Fixed,
+  /// Each as a varint, zigzag-coded first if the number is signed.
+  Varint { zigzag: bool },
+}
+
+/// A borrowed list of numbers. For a packed one it allocates nothing.
+///
+/// `E` is `T`, or `Option<T>` when an element may be null. How the numbers stand is known at run time
+/// alone, so a field has one borrowed type whatever arrives.
+#[derive(Debug, Clone)]
+pub struct Numbers<'a, E> {
+  count: usize,
+  form: Form<'a, E>,
+}
+
+#[derive(Debug, Clone)]
+enum Form<'a, E> {
+  /// The values, with a zero for each null, and the bitmap if something is null.
+  Packed {
+    layout: Layout,
+    validity: Option<&'a [u8]>,
+    values: &'a [u8],
+  },
+  Slice(&'a [E]),
+}
+
+type RawOf<E> = <<E as NumberItem>::Number as Number>::Raw;
+
+impl<'a, E: NumberItem> Numbers<'a, E> {
+  /// A caller's own numbers.
+  #[inline]
+  pub const fn from_slice(items: &'a [E]) -> Self {
+    Self {
+      count: items.len(),
+      form: Form::Slice(items),
+    }
+  }
+
+  /// A packed list. A decoder calls this when it has checked every rule of the layout.
+  #[inline]
+  pub(crate) const fn packed(
+    layout: Layout,
+    count: usize,
+    validity: Option<&'a [u8]>,
+    values: &'a [u8],
+  ) -> Self {
+    Self {
+      count,
+      form: Form::Packed {
+        layout,
+        validity,
+        values,
+      },
+    }
+  }
+
+  /// How many bytes a number takes in [`Layout::Fixed`].
+  pub(crate) const WIDTH: usize = <RawOf<E> as sealed::Raw>::WIDTH;
+
+  /// The layout, the bitmap and the values of a packed list, for a codec that copies them.
+  #[inline]
+  pub(crate) const fn as_packed(&self) -> Option<(Layout, Option<&'a [u8]>, &'a [u8])> {
+    match self.form {
+      Form::Packed {
+        layout,
+        validity,
+        values,
+      } => Some((layout, validity, values)),
+      Form::Slice(_) => None,
+    }
+  }
+
+  /// How many numbers there are, the nulls included.
+  #[inline]
+  pub const fn len(&self) -> usize {
+    self.count
+  }
+
+  /// Whether there are none.
+  #[inline]
+  pub const fn is_empty(&self) -> bool {
+    self.count == 0
+  }
+
+  /// Whether [`get`](Self::get) takes constant time. Where each number has a width of its own it
+  /// walks: then use [`iter`](Self::iter).
+  #[inline]
+  pub const fn is_indexed(&self) -> bool {
+    !matches!(
+      self.form,
+      Form::Packed {
+        layout: Layout::Varint { .. },
+        ..
+      }
+    )
+  }
+
+  /// The element at place `i`. `None` past the end.
+  pub fn get(&self, i: usize) -> Option<E> {
+    if i >= self.count {
+      return None;
+    }
+    match self.form {
+      Form::Packed {
+        layout: Layout::Fixed,
+        validity,
+        values,
+      } => {
+        let start = i.checked_mul(Self::WIDTH)?;
+        let bytes = values.get(start..start.checked_add(Self::WIDTH)?)?;
+        item::<E>(validity, i, sealed::Raw::read(bytes))
+      }
+      Form::Packed { .. } => self.slots().nth(i)?,
+      Form::Slice(items) => items.get(i).cloned(),
+    }
+  }
+
+  /// All elements, in one pass.
+  #[inline]
+  pub fn iter(&self) -> NumbersIter<'_, E> {
+    NumbersIter(self.slots())
+  }
+
+  fn slots(&self) -> Slots<'_, E> {
+    Slots {
+      at: 0,
+      count: self.count,
+      rest: self.form.clone(),
+    }
+  }
+
+  /// Copies all elements to `out`.
+  ///
+  /// # Errors
+  ///
+  /// [`WrongLength`] when `out` has another length than the list. Then nothing is copied.
+  pub fn copy_to_slice(&self, out: &mut [E]) -> Result<(), WrongLength> {
+    if out.len() != self.count {
+      return Err(WrongLength {
+        expected: self.count,
+        found: out.len(),
+      });
+    }
+    if let Form::Slice(items) = self.form {
+      out.clone_from_slice(items);
+      return Ok(());
+    }
+    for (slot, item) in out.iter_mut().zip(self.iter()) {
+      *slot = item;
+    }
+    Ok(())
+  }
+
+  /// All elements, in a vector of their own.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  pub fn to_vec(&self) -> std::vec::Vec<E> {
+    match self.form {
+      Form::Slice(items) => items.to_vec(),
+      Form::Packed { .. } => self.iter().collect(),
+    }
+  }
+}
+
+impl<'a, T: Plain> Numbers<'a, Option<T>> {
+  /// The bitmap, if something is null, and the values with a zero for each null. `None` for a
+  /// caller's own numbers.
+  ///
+  /// Bit `i % 8` of byte `i / 8` of the bitmap is 1 when element `i` is there. The function asks for
+  /// [`Plain`], because the zero of a null has to be a value: in a list of `NonZeroU32` it is none.
+  pub const fn parts(&self) -> Option<(Option<&'a [u8]>, Numbers<'a, T>)> {
+    match self.as_packed() {
+      Some((layout, validity, values)) => {
+        Some((validity, Numbers::packed(layout, self.count, None, values)))
+      }
+      None => None,
+    }
+  }
+}
+
+/// A slice has another length than the list that was to be copied to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("a slice of length {found} for a list of length {expected}")]
+pub struct WrongLength {
+  expected: usize,
+  found: usize,
+}
+
+impl WrongLength {
+  /// The length of the list.
+  #[inline]
+  pub const fn expected(&self) -> usize {
+    self.expected
+  }
+
+  /// The length of the slice.
+  #[inline]
+  pub const fn found(&self) -> usize {
+    self.found
+  }
+}
+
+/// The elements of [`Numbers`], one after another.
+#[derive(Debug, Clone)]
+pub struct NumbersIter<'n, E>(Slots<'n, E>);
+
+impl<E: NumberItem> Iterator for NumbersIter<'_, E> {
+  type Item = E;
+
+  /// A number that its type refuses now, though it took it when the list was read, is left out.
+  #[inline]
+  fn next(&mut self) -> Option<E> {
+    self.0.find_map(|item| item)
+  }
+
+  #[inline]
+  fn size_hint(&self) -> (usize, Option<usize>) {
+    let left = self.0.count - self.0.at;
+    (left, Some(left))
+  }
+}
+
+impl<E: NumberItem> ExactSizeIterator for NumbersIter<'_, E> {}
+
+impl<E: NumberItem> core::iter::FusedIterator for NumbersIter<'_, E> {}
+
+/// One item for each place in the list, so that a number that is refused moves no other one. The
+/// inner `None` is such a number.
+#[derive(Debug, Clone)]
+struct Slots<'n, E> {
+  at: usize,
+  count: usize,
+  /// Its `values` are what is left of them.
+  rest: Form<'n, E>,
+}
+
+impl<E: NumberItem> Iterator for Slots<'_, E> {
+  type Item = Option<E>;
+
+  #[inline]
+  fn next(&mut self) -> Option<Option<E>> {
+    let i = self.at;
+    if i >= self.count {
+      return None;
+    }
+    self.at += 1;
+    Some(match &mut self.rest {
+      Form::Packed {
+        layout,
+        validity,
+        values,
+      } => {
+        let raw = match layout {
+          Layout::Fixed => take_fixed::<RawOf<E>>(values),
+          Layout::Varint { zigzag } => take_varint::<RawOf<E>>(values, *zigzag),
+        };
+        item::<E>(*validity, i, raw)
+      }
+      Form::Slice(items) => items.get(i).cloned(),
+    })
+  }
+}
+
+/// The element at one place: a null where the bitmap says so, and what the number's type makes of
+/// `raw` everywhere else.
+#[inline]
+fn item<E: NumberItem>(validity: Option<&[u8]>, i: usize, raw: Option<RawOf<E>>) -> Option<E> {
+  let present = |bits: &[u8]| {
+    bits
+      .get(i / 8)
+      .is_some_and(|byte| (byte >> (i % 8)) & 1 == 1)
+  };
+  if validity.is_none_or(present) {
+    E::item(Some(E::Number::from_raw(raw?)?))
+  } else {
+    E::item(None)
+  }
+}
+
+#[inline]
+fn take_fixed<R: sealed::Raw>(values: &mut &[u8]) -> Option<R> {
+  let (one, rest) = values.split_at_checked(R::WIDTH)?;
+  *values = rest;
+  R::read(one)
+}
+
+#[inline]
+fn take_varint<R: sealed::Raw>(values: &mut &[u8], zigzag: bool) -> Option<R> {
+  let last = values.iter().position(|byte| byte & 0x80 == 0)?;
+  let (one, rest) = values.split_at_checked(last + 1)?;
+  *values = rest;
+  let n = one
+    .iter()
+    .rev()
+    .fold(0_u64, |n, byte| (n << 7) | u64::from(byte & 0x7f));
+  R::narrow(if zigzag { unzigzag(n, R::WIDTH) } else { n })
+}
+
+/// The two's complement bits, in `width` bytes, of a zigzag-coded number.
+#[inline]
+const fn unzigzag(n: u64, width: usize) -> u64 {
+  let n = (n >> 1) ^ (n & 1).wrapping_neg();
+  if width >= 8 {
+    n
+  } else {
+    n & ((1 << (8 * width)) - 1)
+  }
+}
+
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod tests;

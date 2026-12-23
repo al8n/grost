@@ -1,0 +1,188 @@
+//! The codecs of the view of numbers.
+//!
+//! They are generic over the marker of the element, because the view knows only at run time how its
+//! numbers stand. Where they stand as the marker asks, the bytes are copied: strict decoding has made
+//! sure that no others mean the same. Otherwise each number is written anew.
+
+use super::{
+  Groto, Out, Reader,
+  flavor::{Packed, header, size_items, varint_len, write_items},
+};
+use crate::{
+  codec::{Decode, Each, Encode, PartialDecode, PartialEncode, Put, ReadList, Whole},
+  context::{DecodeCx, SizeCx, WriteCx},
+  error::{DecodeError, EncodeError},
+  marker::{ListMarker, Wire},
+  numbers::{Layout, NumberItem, Numbers},
+  shape::{Edited, IntoOwnedList, Keep},
+};
+
+/// How the values of a packed list stand when the marker of its element is `M`.
+#[inline]
+const fn layout<M: Wire<Groto>>() -> Layout {
+  match M::FIXED {
+    Some(_) => Layout::Fixed,
+    None => Layout::Varint { zigzag: M::ZIGZAG },
+  }
+}
+
+/// The bitmap and the values, if the view holds them as `M` writes them.
+#[inline]
+fn held<'n, M: Wire<Groto>, E: NumberItem>(
+  list: &Numbers<'n, E>,
+) -> Option<(Option<&'n [u8]>, &'n [u8])> {
+  let (stands, validity, values) = list.as_packed()?;
+  (stands == layout::<M>()).then_some((validity, values))
+}
+
+impl<M, E> Encode<Groto, ListMarker<M>> for Numbers<'_, E>
+where
+  M: Wire<Groto>,
+  E: Encode<Groto, M> + NumberItem,
+{
+  fn encoded_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
+    let Some((validity, values)) = held::<M, E>(self) else {
+      return size_items::<M, E, _, _>(self.iter(), &Whole, cx);
+    };
+    cx.delimited(|_| {
+      let header = header(self.len() as u64, M::NULLABLE, validity.is_some());
+      varint_len(header) + validity.map_or(0, <[u8]>::len) + values.len()
+    })
+  }
+
+  fn encode(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+    let Some((validity, values)) = held::<M, E>(self) else {
+      return write_items::<M, E, _, _>(self.iter(), &Whole, out, cx);
+    };
+    cx.delimited(out, |out, _| {
+      out.varint64(header(self.len() as u64, M::NULLABLE, validity.is_some()))?;
+      if let Some(bits) = validity {
+        out.put(bits)?;
+      }
+      out.put(values)
+    })
+  }
+}
+
+/// A number has no parts, so this is the whole codec.
+impl<M, E> PartialEncode<Groto, ListMarker<M>> for Numbers<'_, E>
+where
+  M: Wire<Groto>,
+  E: Encode<Groto, M> + NumberItem,
+{
+  fn partial_encoded_len(&self, _: &M::Selector, cx: &mut SizeCx<'_, Groto>) -> usize {
+    <Self as Encode<Groto, ListMarker<M>>>::encoded_len(self, cx)
+  }
+
+  fn partial_encode(
+    &self,
+    _: &M::Selector,
+    out: &mut Out<'_>,
+    cx: &mut WriteCx<'_, Groto>,
+  ) -> Result<(), EncodeError> {
+    <Self as Encode<Groto, ListMarker<M>>>::encode(self, out, cx)
+  }
+}
+
+impl<'de: 'a, 'a, M, E> Decode<'de, Groto, ListMarker<M>> for Numbers<'a, E>
+where
+  M: Wire<Groto>,
+  E: Decode<'de, Groto, M> + NumberItem,
+{
+  fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
+  }
+}
+
+/// A number has no parts, so this is the whole codec.
+impl<'de: 'a, 'a, M, E> PartialDecode<'de, Groto, ListMarker<M>> for Numbers<'a, E>
+where
+  M: Wire<Groto>,
+  E: Decode<'de, Groto, M> + NumberItem,
+{
+  fn partial_decode(
+    r: &mut Reader<'de>,
+    _: &M::Selector,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
+  }
+}
+
+impl<'a, M: Wire<Groto>, E: NumberItem> ReadList<'a, Groto, M, E> for Numbers<'a, E> {
+  fn read(
+    r: &mut Reader<'a>,
+    null: impl Fn() -> Option<E>,
+    one: impl FnMut(&mut Reader<'a>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    check::<M, E>(r, null, one, cx).map(view::<M, E>)
+  }
+}
+
+/// Reads each number once, and gives back where they stand. Nothing is charged, because nothing is
+/// allocated.
+fn check<'de, M: Wire<Groto>, E: NumberItem>(
+  r: &mut Reader<'de>,
+  null: impl Fn() -> Option<E>,
+  one: impl FnMut(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
+  cx: &mut DecodeCx<'_, Groto>,
+) -> Result<Packed<'de>, DecodeError> {
+  const {
+    assert!(
+      match M::FIXED {
+        Some(width) => width == Numbers::<E>::WIDTH,
+        None => true,
+      },
+      "the raw value of this number has another width than its encoding"
+    );
+  }
+  let list = Packed::open::<M>(r)?;
+  list
+    .clone()
+    .read::<M, _>(&mut Each::new(null, one, Nowhere), cx)?;
+  Ok(list)
+}
+
+/// A view of numbers that [`check`] has read.
+#[inline]
+fn view<M: Wire<Groto>, E: NumberItem>(list: Packed<'_>) -> Numbers<'_, E> {
+  Numbers::packed(layout::<M>(), list.count, list.validity, list.values.rest())
+}
+
+/// Lets each element go.
+struct Nowhere;
+
+impl<E> Put<E> for Nowhere {
+  const SIZE: usize = 0;
+
+  #[inline]
+  fn reserve(&mut self, _: usize) {}
+
+  #[inline]
+  fn put(&mut self, _: E) {}
+}
+
+impl<E: NumberItem> IntoOwnedList<Groto, E> for Numbers<'_, E> {
+  fn len(&self) -> usize {
+    Numbers::len(self)
+  }
+
+  fn each_owned(
+    &self,
+    _: &mut DecodeCx<'_, Groto>,
+    push: impl FnMut(E) -> Result<(), DecodeError>,
+  ) -> Result<(), DecodeError> {
+    self.iter().try_for_each(push)
+  }
+}
+
+impl<E> Keep<()> for Numbers<'_, E> {
+  #[inline]
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
+    Ok(())
+  }
+}
+
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod tests;
