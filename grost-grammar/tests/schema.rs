@@ -4,8 +4,8 @@ mod common;
 
 use common::{first_field, kept, model};
 use grost_grammar::{
-  Carrier, Entry, FieldCx, Flavors, ItemKind, ItemModel, KeptField, Repr, Spanned, TypeCx,
-  TypeOptions, TypeShape, Value, field, places, type_words,
+  Entry, FieldCx, Flavors, ItemKind, ItemModel, KeptField, Numbered, Repr, Spanned, TypeCx,
+  TypeOptions, TypeShape, Value, field, numbers, type_words,
 };
 
 /// Reads `name: value, ..` up to the `}` or `)` that closes it. A position is the number of
@@ -160,21 +160,133 @@ fn a_tag_and_keep_source_are_read_as_in_rust() {
 
 #[test]
 fn the_arguments_of_two_fields_have_tags_of_their_own() {
-  let arguments = [
-    kept_field("@grost(tag: 1)", false),
-    kept_field("@grost(tag: 2)", false),
-  ];
+  let arguments = [entries("@grost(tag: 1)"), entries("@grost(tag: 2)")];
+  let items: Vec<Numbered<usize>> = arguments
+    .iter()
+    .zip(["first", "after"])
+    .map(|(words, name)| Numbered::new(name, 0).with_words(words))
+    .collect();
   let orders = kept_field("@grost(tag: 5, args: {reserved: [3]})", true);
-  let carts = kept_field("@grost(tag: 6, args: {})", true);
-  for (field, numbers) in [(&orders, &[1, 2, 3][..]), (&carts, &[1, 2][..])] {
-    let tags = arguments
-      .iter()
-      .zip(["first", "after"])
-      .map(|(argument, name)| (name, argument.tag().expect("a tag")));
+  let carts = kept_field("@grost(tag: 6)", true);
+  for (field, expected) in [(&orders, &[1, 2, 3][..]), (&carts, &[1, 2][..])] {
     let options = field.args().expect("arguments");
-    let found = places(Carrier::Fields, tags, options.reserved()).expect("places");
-    assert_eq!(found.numbers(), numbers);
+    let places = numbers(options, &items).expect("right").expect("places");
+    assert_eq!(places.numbers(), expected);
   }
+}
+
+/// The options of a type of an input, whose words are right.
+fn type_of(kind: ItemKind, flavors: Flavors, text: &str) -> TypeOptions<usize> {
+  let name = Spanned::new("T".to_owned(), 0);
+  type_words(&entries(text), &TypeCx::new(kind, name, flavors)).expect("right words")
+}
+
+/// What `numbers` says of `items`: the numbers that have places, or each refusal.
+fn asked(
+  options: &TypeOptions<usize>,
+  items: &[Numbered<usize>],
+) -> Result<Option<Vec<u32>>, Vec<(usize, String)>> {
+  match numbers(options, items) {
+    Ok(places) => Ok(places.map(|places| places.numbers().to_vec())),
+    Err(refusals) => Err(
+      refusals
+        .iter()
+        .map(|refusal| (*refusal.span(), refusal.to_string()))
+        .collect(),
+    ),
+  }
+}
+
+#[test]
+fn numbers_of_a_type_with_json_alone() {
+  let tagged =
+    |name: &str, at: usize, text: &str| Numbered::new(name, at).with_words(&entries(text));
+  let plain = type_of(ItemKind::Message, Flavors::JSON, "@grost()");
+  assert_eq!(
+    asked(
+      &plain,
+      &[Numbered::new("a", 1), tagged("b", 2, "@grost(tag: 1)")]
+    ),
+    Err(vec![(
+      1,
+      "the field `a` has no tag, and `b` has one. Write one at each field, or at none".to_owned()
+    )])
+  );
+  assert_eq!(asked(&plain, &[Numbered::new("a", 1)]), Ok(None));
+  let reserving = type_of(ItemKind::Message, Flavors::JSON, "@grost(reserved: [3])");
+  let at = *entries("@grost(reserved: [3])")[0].word().span();
+  assert_eq!(
+    asked(&reserving, &[Numbered::new("a", 1)]),
+    Err(vec![(
+      at,
+      "`reserved` keeps the tags of fields that are gone, and no field of this type has a tag"
+        .to_owned()
+    )])
+  );
+}
+
+#[test]
+fn numbers_that_are_missing_from_a_schema() {
+  for (kind, text) in [
+    (
+      ItemKind::Message,
+      "the field `a` has no tag, and the binary flavor needs one",
+    ),
+    (ItemKind::Union, "`a` has no number"),
+    (ItemKind::Enum, "`a` has no number"),
+  ] {
+    let options = type_of(kind, Flavors::GROTO, "@grost()");
+    assert_eq!(
+      asked(&options, &[Numbered::new("a", 1)]),
+      Err(vec![(1, text.to_owned())])
+    );
+  }
+}
+
+#[test]
+fn a_tag_that_field_refuses_is_refused_once() {
+  let options = type_of(ItemKind::Message, Flavors::GROTO, "@grost()");
+  for (text, expected) in [
+    ("@grost(tag: 0)", "a tag runs from 1 to 536870911"),
+    ("@grost(tag: true)", "`tag` takes a number: `tag = 3`"),
+  ] {
+    let entries = entries(text);
+    let cx = FieldCx::new(0, "a".to_owned(), Flavors::default(), TypeShape::number());
+    let refusals = field(&entries, &cx).expect_err("refused");
+    let found: Vec<String> = refusals.iter().map(ToString::to_string).collect();
+    assert_eq!(found, [expected]);
+    let items = [Numbered::new("a", 1).with_words(&entries)];
+    assert_eq!(asked(&options, &items), Ok(Some(Vec::new())), "{text}");
+  }
+}
+
+#[test]
+fn the_words_of_a_field_win_over_a_file() {
+  let options = type_of(ItemKind::Message, Flavors::GROTO, "@grost()");
+  let file = Spanned::new(2, 9);
+  let words = entries("@grost(tag: 1)");
+  for items in [
+    [Numbered::new("a", 1)
+      .with_words(&words)
+      .with_number(file.clone())],
+    [Numbered::new("a", 1)
+      .with_number(file.clone())
+      .with_words(&words)],
+  ] {
+    assert_eq!(asked(&options, &items), Ok(Some(vec![1])));
+  }
+}
+
+#[test]
+fn a_member_that_is_a_parameter() {
+  let options = type_of(ItemKind::Union, Flavors::GROTO, "@grost()");
+  let member = Numbered::new("A", 1)
+    .with_number(Spanned::new(1, 2))
+    .with_parameter(Spanned::new("A".to_owned(), 3));
+  assert_eq!(
+    asked(&options, &[member]),
+    Err(vec![(3, "a member is a message".to_owned())])
+  );
 }
 
 #[test]

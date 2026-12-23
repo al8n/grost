@@ -232,7 +232,8 @@ impl<S> KeptField<S> {
     self.keep_source.as_ref()
   }
 
-  /// The words for the struct of the field's arguments. A schema alone gives them.
+  /// The words for the struct of the field's arguments, on every field that has them, whether `args`
+  /// is written or not. A schema alone has such fields.
   pub const fn args(&self) -> Option<&TypeOptions<S>> {
     self.args.as_ref()
   }
@@ -270,6 +271,19 @@ pub fn field<S: Clone>(
     Ok(model)
   } else {
     Err(refusals)
+  }
+}
+
+/// The tag that a `tag` word gives, or why it gives none and where that is said.
+pub(crate) fn read_tag<S: Clone>(entry: &Entry<S>) -> Result<Spanned<u32, S>, (RefusalKind, S)> {
+  let Value::Integer(number) = entry.value() else {
+    let word = entry.word().value().clone();
+    let kind = RefusalKind::WrongValue(word, Takes::Number(3));
+    return Err((kind, entry.word().span().clone()));
+  };
+  match u32::try_from(*number.value()) {
+    Ok(tag @ 1..=MAX_TAG) => Ok(Spanned::new(tag, number.span().clone())),
+    _ => Err((RefusalKind::TagRange, number.span().clone())),
   }
 }
 
@@ -446,7 +460,7 @@ pub(crate) fn read<S: Clone>(
     Some(entry.word().span().clone())
   });
 
-  let args = own.args.and_then(|entry| {
+  let written_args = own.args.and_then(|entry| {
     if !cx.arguments {
       reader.refuse_word(RefusalKind::NoArguments(cx.name.clone()), entry);
       return None;
@@ -455,13 +469,17 @@ pub(crate) fn read<S: Clone>(
       reader.wrong_value(entry, Takes::Group);
       return None;
     };
-    // The arguments are the fields of a message of their own.
+    Some(words.as_slice())
+  });
+  // The arguments are the fields of a message of their own, which has its words whether `args` is
+  // written or not.
+  let args = cx.arguments.then(|| {
     let type_cx = TypeCx::new(
       ItemKind::Message,
       Spanned::new(cx.name.clone(), cx.span.clone()),
       cx.flavors,
     );
-    Some(type_words_into(words, &type_cx, reader.refusals))
+    type_words_into(written_args.unwrap_or_default(), &type_cx, reader.refusals)
   });
 
   let json = own.json.map_or_else(Vec::new, |entry| {
@@ -475,27 +493,14 @@ pub(crate) fn read<S: Clone>(
     words.clone()
   });
 
-  let tag = match own.tag {
-    Some(entry) => match entry.value() {
-      Value::Integer(number) => match u32::try_from(*number.value()) {
-        Ok(tag @ 1..=MAX_TAG) => Some(Spanned::new(tag, number.span().clone())),
-        _ => {
-          reader.refuse(RefusalKind::TagRange, number.span());
-          None
-        }
-      },
-      _ => {
-        reader.wrong_value(entry, Takes::Number(3));
-        None
-      }
-    },
-    None => {
-      if rust && cx.flavors.groto() {
-        reader.refuse(RefusalKind::MissingTag(cx.name.clone()), &cx.span);
-      }
+  // A missing tag is for `numbers` to refuse.
+  let tag = own.tag.and_then(|entry| match read_tag(entry) {
+    Ok(tag) => Some(tag),
+    Err((kind, at)) => {
+      reader.refuse(kind, &at);
       None
     }
-  };
+  });
 
   let inline = own.inline.and_then(|entry| {
     let Value::Integer(number) = entry.value() else {

@@ -169,8 +169,9 @@ pub(crate) enum RefusalKind {
   InlineInRust(Option<i128>),
   /// A word that stands twice.
   Twice(String),
-  /// A field without a tag, where the binary flavor needs one. Its name.
-  MissingTag(String),
+  /// A field without a tag, where the binary flavor needs one. Its name, and whether Rust wrote
+  /// it, which says how to mend it.
+  MissingTag(String, bool),
   /// A tag outside its range.
   TagRange,
   /// A tag that another field has. The tag and that field.
@@ -248,8 +249,8 @@ pub(crate) enum RefusalKind {
   NoNamedFields,
   /// Empty variants beside full ones.
   MixedVariants,
-  /// A value or a member without a number. The variant.
-  MissingNumber(String),
+  /// A value or a member without a number. The variant, and whether Rust wrote it.
+  MissingNumber(String, bool),
   /// A number that another variant has. The number and that variant.
   NumberTaken(i64, String),
   /// An enum's number that the type of its numbers does not hold.
@@ -316,8 +317,9 @@ pub(crate) enum RefusalKind {
     /// One that has a number.
     with: String,
   },
-  /// A type parameter as a member of a union or an interface. Its name.
-  ParameterMember(String),
+  /// A type parameter as a member of a union or an interface. Its name, and whether Rust wrote
+  /// it.
+  ParameterMember(String, bool),
   /// A type's id outside its range.
   IdRange,
   /// A word of a type that the type's form does not take.
@@ -358,10 +360,16 @@ impl fmt::Display for RefusalKind {
         f.write_str(">`")
       }
       Self::Twice(word) => write!(f, "`{word}` stands twice"),
-      Self::MissingTag(field) => write!(
-        f,
-        "the field `{field}` has no tag, and the binary flavor needs one: `tag = N`"
-      ),
+      Self::MissingTag(field, rust) => {
+        write!(
+          f,
+          "the field `{field}` has no tag, and the binary flavor needs one"
+        )?;
+        if *rust {
+          f.write_str(": `tag = N`")?;
+        }
+        Ok(())
+      }
       Self::TagRange => f.write_str("a tag runs from 1 to 536870911"),
       Self::TagTaken(tag, field) => write!(f, "tag {tag} belongs to the field `{field}`"),
       Self::SkipNotAlone => f.write_str("`skip` stands alone"),
@@ -483,7 +491,13 @@ impl fmt::Display for RefusalKind {
       Self::MixedVariants => {
         f.write_str("an enum has empty variants, and a union has one message in each")
       }
-      Self::MissingNumber(variant) => write!(f, "`{variant}` has no number: `number = N`"),
+      Self::MissingNumber(variant, rust) => {
+        write!(f, "`{variant}` has no number")?;
+        if *rust {
+          f.write_str(": `number = N`")?;
+        }
+        Ok(())
+      }
       Self::NumberTaken(number, variant) => {
         write!(f, "number {number} belongs to `{variant}`")
       }
@@ -597,10 +611,16 @@ impl fmt::Display for RefusalKind {
            {carrier}, or at none"
         )
       }
-      Self::ParameterMember(name) => write!(
-        f,
-        "a member is a message. Wrap the parameter in one: `struct Left<{name}> {{ value: {name} }}`"
-      ),
+      Self::ParameterMember(name, rust) => {
+        f.write_str("a member is a message")?;
+        if *rust {
+          write!(
+            f,
+            ". Wrap the parameter in one: `struct Left<{name}> {{ value: {name} }}`"
+          )?;
+        }
+        Ok(())
+      }
       Self::IdRange => f.write_str("a type's id runs from 1 to 4294967295"),
       Self::MisplacedTypeWord(fault) => f.write_str(match fault {
         TypeWordFault::IdOnEnum => "`id` belongs to a message, and an enum has none",

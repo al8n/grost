@@ -9,7 +9,7 @@ use crate::{
   entry::{Entry, Spanned, Value},
   field::{self, FieldCx, FieldModel, Flavors, Front, SkippedField, inline_capacity},
   layer::TypeShape,
-  places::{Carrier, Places, places},
+  places::{Carrier, Number, Numbered, Places, check},
   refusal::{Opened, Place, Refusal, RefusalKind, Takes, TypeWordFault},
   rust::Lending,
 };
@@ -82,76 +82,34 @@ impl Repr {
   fn from_written(written: &str) -> Option<Self> {
     Self::ALL.into_iter().find(|repr| repr.written() == written)
   }
-}
 
-/// Looks at the numbers of one enum, each with the name of its value. `name` is the enum's, for the
-/// text of a refusal.
-///
-/// # Errors
-///
-/// A number that `repr` does not hold, and one that stands twice.
-pub fn numbers<'m, S: Clone + 'm>(
-  name: &str,
-  repr: Repr,
-  values: impl IntoIterator<Item = (&'m str, &'m Spanned<i64, S>)>,
-) -> Result<(), Vec<Refusal<S>>> {
-  let mut refusals = Vec::new();
-  check_numbers(name, Some(repr), values, &mut refusals);
-  if refusals.is_empty() {
-    Ok(())
-  } else {
-    Err(refusals)
-  }
-}
-
-/// [`numbers`], where `repr` is `None` for a word that has been refused: the range is then left
-/// alone.
-fn check_numbers<'m, S: Clone + 'm>(
-  name: &str,
-  repr: Option<Repr>,
-  values: impl IntoIterator<Item = (&'m str, &'m Spanned<i64, S>)>,
-  refusals: &mut Vec<Refusal<S>>,
-) {
-  let values: Vec<(&str, &Spanned<i64, S>)> = values.into_iter().collect();
-  let holds = |repr: &Repr| {
-    values
-      .iter()
-      .all(|(_, number)| repr.range().contains(number.value()))
-  };
-  let holders: Vec<Repr> = Repr::ALL.into_iter().filter(holds).collect();
-  let mut taken: Vec<(i64, &str)> = Vec::new();
-  for &(value, number) in &values {
-    if let Some(repr) = repr
-      && !repr.range().contains(number.value())
-    {
-      let kind = RefusalKind::EnumNumberRange {
-        name: name.to_owned(),
-        repr,
-        holders: holders.clone(),
-      };
-      refusals.push(Refusal::new(kind, number.span().clone()));
-      continue;
-    }
-    match taken.iter().find(|(used, _)| used == number.value()) {
-      Some(&(used, owner)) => {
-        let kind = RefusalKind::NumberTaken(used, owner.to_owned());
-        refusals.push(Refusal::new(kind, number.span().clone()));
-      }
-      None => taken.push((*number.value(), value)),
-    }
+  /// The types that hold every one of `numbers`.
+  pub(crate) fn holding(numbers: impl Iterator<Item = i64> + Clone) -> Vec<Self> {
+    Self::ALL
+      .into_iter()
+      .filter(|repr| numbers.clone().all(|number| repr.range().contains(&number)))
+      .collect()
   }
 }
 
 /// What the words of a type say.
 #[derive(Debug, Clone)]
 pub struct TypeOptions<S> {
-  flavors: Flavors,
+  pub(crate) front: Front,
+  pub(crate) kind: ItemKind,
+  pub(crate) name: String,
+  pub(crate) flavors: Flavors,
+  /// Whether `flavors` was refused. Both flavors then count as on.
+  pub(crate) flavors_refused: bool,
   lazy: Option<S>,
   unknown_inline: Option<Spanned<u32, S>>,
   crate_path: Option<syn::Path>,
   id: Option<Spanned<u32, S>>,
   repr: Option<Spanned<Repr, S>>,
-  reserved: Vec<Spanned<u32, S>>,
+  repr_refused: bool,
+  pub(crate) reserved: Vec<Spanned<u32, S>>,
+  /// Where `reserved` stands, on a type that takes it.
+  pub(crate) reserved_at: Option<S>,
   keep_source: Option<S>,
   non_exhaustive: Option<S>,
 }
@@ -181,6 +139,14 @@ impl<S> TypeOptions<S> {
   /// The type that `repr` names.
   pub const fn repr(&self) -> Option<&Spanned<Repr, S>> {
     self.repr.as_ref()
+  }
+
+  /// The type of an enum's numbers, or `None` where `repr` was refused.
+  pub(crate) fn repr_of_numbers(&self) -> Option<Repr> {
+    match &self.repr {
+      Some(repr) => Some(*repr.value()),
+      None => (!self.repr_refused).then(Repr::default),
+    }
   }
 
   /// The flavors of the type.
@@ -839,10 +805,6 @@ fn read_reserved<S: Clone>(
 /// The words of a type, read.
 struct TypeRead<'e, S> {
   options: TypeOptions<S>,
-  /// The type of an enum's numbers, or `None` where `repr` was refused.
-  repr: Option<Repr>,
-  /// Where `reserved` stands, on a type that takes it.
-  reserved: Option<&'e Entry<S>>,
   implementors: Option<&'e Entry<S>>,
 }
 
@@ -857,9 +819,16 @@ fn read_type<'e, S: Clone>(
   if cx.borrows {
     words.owned_forms_alone(cx.name.value(), &mut out);
   }
-  let flavors = words
+  let before = out.0.len();
+  let listed = words
     .flavors
     .map_or(cx.flavors, |entry| flavors(entry, &mut out));
+  let flavors_refused = out.0.len() > before;
+  let flavors = if flavors_refused {
+    Flavors::GROTO.with(Flavors::JSON)
+  } else {
+    listed
+  };
   let lazy = words.lazy.map(|entry| {
     out.bare(entry);
     entry.word().span().clone()
@@ -902,14 +871,10 @@ fn read_type<'e, S: Clone>(
   if let Some(entry) = words.interface {
     out.bare(entry);
   }
-  let (repr, repr_type) = match words.repr {
-    Some(entry) => {
-      let read = read_repr(entry, cx.front, &mut out);
-      let named = read.as_ref().map(|repr| *repr.value());
-      (read, named)
-    }
-    None => (None, Some(Repr::default())),
-  };
+  let repr = words
+    .repr
+    .and_then(|entry| read_repr(entry, cx.front, &mut out));
+  let repr_refused = words.repr.is_some() && repr.is_none();
   let carrier = if cx.kind == ItemKind::Union {
     Carrier::Members
   } else {
@@ -920,68 +885,23 @@ fn read_type<'e, S: Clone>(
     .map_or_else(Vec::new, |entry| read_reserved(entry, carrier, &mut out));
   TypeRead {
     options: TypeOptions {
+      front: cx.front,
+      kind: cx.kind,
+      name: cx.name.value().clone(),
       flavors,
+      flavors_refused,
       lazy,
       unknown_inline,
       crate_path,
       id,
       repr,
+      repr_refused,
       reserved,
+      reserved_at: words.reserved.map(|entry| entry.word().span().clone()),
       keep_source,
       non_exhaustive,
     },
-    repr: repr_type,
-    reserved: words.reserved,
     implementors: words.implementors,
-  }
-}
-
-/// A field, or a member, as far as places go. A skipped field is none.
-struct Carried {
-  name: String,
-  /// Where the name stands.
-  span: Span,
-  /// Whether a number is written, right or wrong.
-  worded: bool,
-  number: Option<Spanned<u32, Span>>,
-}
-
-/// Looks at all the numbers of a type, whose `reserved` stands at `word`.
-fn place(
-  carrier: Carrier,
-  carried: &[Carried],
-  reserved: &[Spanned<u32, Span>],
-  word: Option<&Entry<Span>>,
-  flavors: Flavors,
-  out: &mut Refusals<'_, Span>,
-) -> Option<Places> {
-  let first = carried.iter().find(|one| one.worded);
-  // With the binary flavor each missing number has been refused already.
-  if !flavors.groto() {
-    if let Some(first) = first {
-      for one in carried.iter().filter(|one| !one.worded) {
-        let kind = RefusalKind::SomeWithout {
-          carrier,
-          without: one.name.clone(),
-          with: first.name.clone(),
-        };
-        out.add(kind, &one.span);
-      }
-    } else if !carried.is_empty()
-      && let Some(word) = word
-    {
-      out.word(RefusalKind::ReservedWithoutTags(carrier), word);
-    }
-  }
-  let numbers = carried
-    .iter()
-    .filter_map(|one| Some((one.name.as_str(), one.number.as_ref()?)));
-  match places(carrier, numbers, reserved) {
-    Ok(places) => (carried.is_empty() || first.is_some()).then_some(places),
-    Err(refusals) => {
-      out.0.extend(refusals);
-      None
-    }
   }
 }
 
@@ -1004,7 +924,7 @@ fn implementors(
       && params.contains(&first.ident.to_string())
       && segments.next().is_none_or(|next| next.ident == "NonNull")
     {
-      let kind = RefusalKind::ParameterMember(plain(&first.ident));
+      let kind = RefusalKind::ParameterMember(plain(&first.ident), true);
       out.add(kind, path.span());
     }
   }
@@ -1017,8 +937,8 @@ fn fields(
   lending: &mut Lending<'_>,
   borrows: bool,
   refusals: &mut Vec<Refusal<Span>>,
-) -> (Vec<Field>, Vec<Carried>) {
-  let mut carried = Vec::with_capacity(items.len());
+) -> (Vec<Field>, Vec<Numbered<Span>>) {
+  let mut numbered = Vec::with_capacity(items.len());
   let mut fields = Vec::with_capacity(items.len());
   for item in items {
     let name = plain(&item.name);
@@ -1040,18 +960,13 @@ fn fields(
       let kind = RefusalKind::BorrowsWithoutLifetime(lending.name().to_owned());
       refusals.push(Refusal::new(kind, found));
     }
-    carried.push(Carried {
-      name,
-      span,
-      worded: item.words.iter().any(|word| word.word().value() == "tag"),
-      number: model.tag().cloned(),
-    });
+    numbered.push(Numbered::new(name, span).with_words(&item.words));
     fields.push(Field {
       name: item.name,
       model: FieldModel::Kept(model),
     });
   }
-  (fields, carried)
+  (fields, numbered)
 }
 
 /// The words of one variant.
@@ -1139,28 +1054,28 @@ fn unmixed(variants: &[VariantItem], out: &mut Refusals<'_, Span>) {
 }
 
 struct Variants {
-  /// The members of a union, and their numbers.
+  /// The members of a union.
   members: Vec<UnionMember>,
-  /// The values of an enum, and their numbers.
+  /// The values of an enum.
   values: Vec<EnumValue>,
   unknown: Option<Ident>,
-  /// The members again, for their places.
-  carried: Vec<Carried>,
+  /// Both again, as far as their numbers go.
+  numbered: Vec<Numbered<Span>>,
 }
 
-/// The number that `entry` gives a value of an enum. Its range is looked at with all the others.
-fn value_number(entry: &Entry<Span>, out: &mut Refusals<'_, Span>) -> Option<Spanned<i64, Span>> {
+/// What `entry` gives as the number of a variant. Its range is looked at with all the others.
+fn variant_number(entry: &Entry<Span>, out: &mut Refusals<'_, Span>) -> Number<Span> {
   let Value::Integer(number) = entry.value() else {
     out.wrong_value(entry, Takes::Number(1));
-    return None;
+    return Number::Refused;
   };
-  // What does not fit in an `i64` fits no type of an enum's numbers either way.
+  // What does not fit in an `i64` is out of every range either way.
   let value = i64::try_from(*number.value()).unwrap_or(if number.value().is_negative() {
     i64::MIN
   } else {
     i64::MAX
   });
-  Some(Spanned::new(value, *number.span()))
+  Number::Given(Spanned::new(value, *number.span()))
 }
 
 /// The primitive integer that `ty` is, as it is written.
@@ -1181,23 +1096,23 @@ fn primitive_integer(ty: &syn::Type) -> Option<String> {
 
 fn variants(
   items: &[VariantItem],
-  kind: ItemKind,
   item: &Item,
-  flavors: Flavors,
-  repr: Option<Repr>,
+  options: &TypeOptions<Span>,
   out: &mut Refusals<'_, Span>,
 ) -> Variants {
-  let union = kind == ItemKind::Union;
+  let union = options.kind == ItemKind::Union;
+  let repr = options.repr_of_numbers();
   let opened = if union {
     Opened::Union
   } else {
     Opened::Enum(repr.unwrap_or_default())
   };
+  let range = repr.unwrap_or_default().range();
   let place = if union { Place::Member } else { Place::Value };
   unmixed(items, out);
   let mut members = Vec::new();
-  let mut values: Vec<EnumValue> = Vec::new();
-  let mut carried = Vec::new();
+  let mut values = Vec::new();
+  let mut numbered = Vec::new();
   let mut unknown = None;
   for variant in items {
     let words = variant_words(variant, place, out);
@@ -1229,64 +1144,35 @@ fn variants(
       unknown = unknown.or_else(|| Some(variant.name.clone()));
       continue;
     }
-    if union && let Some((name, span)) = &variant.parameter {
-      out.add(RefusalKind::ParameterMember(name.clone()), span);
-    }
-    if !union {
-      let number = words.number.and_then(|entry| value_number(entry, out));
-      if words.number.is_none() && flavors.groto() {
-        let kind = RefusalKind::MissingNumber(plain(&variant.name));
-        out.add(kind, &variant.name.span());
-      }
-      values.push(EnumValue {
-        name: variant.name.clone(),
-        number,
-      });
-      continue;
-    }
-    let number = match words.number {
-      Some(entry) => out.number(entry, 1, 1, |number| {
-        if number < 1 {
-          RefusalKind::MemberNumberZero
-        } else {
-          RefusalKind::MemberNumberRange
-        }
-      }),
-      None => {
-        if flavors.groto() {
-          let kind = RefusalKind::MissingNumber(plain(&variant.name));
-          out.add(kind, &variant.name.span());
-        }
-        None
-      }
+    let number = words
+      .number
+      .map_or(Number::Missing, |entry| variant_number(entry, out));
+    let given = match &number {
+      Number::Given(number) => Some(number.clone()),
+      _ => None,
     };
-    carried.push(Carried {
-      name: plain(&variant.name),
-      span: variant.name.span(),
-      worded: words.number.is_some(),
-      number: number.clone(),
-    });
-    members.push(UnionMember {
-      name: variant.name.clone(),
-      number,
-    });
-  }
-  if !union {
-    let names: Vec<(String, Spanned<i64, Span>)> = values
-      .iter()
-      .filter_map(|value| Some((plain(&value.name), value.number.clone()?)))
-      .collect();
-    let numbers = names.iter().map(|(name, number)| (name.as_str(), number));
-    check_numbers(&plain(&item.name), repr, numbers, out.0);
-    let range = repr.unwrap_or_default().range();
-    for value in &mut values {
-      if value
-        .number
-        .as_ref()
-        .is_some_and(|number| !range.contains(number.value()))
-      {
-        value.number = None;
-      }
+    let mut one =
+      Numbered::new(plain(&variant.name), variant.name.span()).with_read(number.clone());
+    if union && let Some((name, span)) = &variant.parameter {
+      one = one.with_parameter(Spanned::new(name.clone(), *span));
+    }
+    numbered.push(one);
+    let name = variant.name.clone();
+    if union {
+      members.push(UnionMember {
+        name,
+        number: given.and_then(|number| {
+          let value = u32::try_from(*number.value())
+            .ok()
+            .filter(|value| *value >= 1)?;
+          Some(Spanned::new(value, *number.span()))
+        }),
+      });
+    } else {
+      values.push(EnumValue {
+        name,
+        number: given.filter(|number| range.contains(number.value())),
+      });
     }
   }
   if item.non_exhaustive && unknown.is_none() {
@@ -1296,7 +1182,7 @@ fn variants(
     members,
     values,
     unknown,
-    carried,
+    numbered,
   }
 }
 
@@ -1331,8 +1217,6 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
   );
   let TypeRead {
     options,
-    repr,
-    reserved,
     implementors: implementors_word,
   } = read_type(&entries, &cx, out.0);
   let flavors = options.flavors;
@@ -1341,8 +1225,7 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
 
   match body {
     Body::Variants(items) => {
-      // A refused `repr` leaves the type of the numbers unknown, and nothing is judged by it.
-      let read = variants(&items, kind, &item, flavors, repr, &mut out);
+      let read = variants(&items, &item, &options, &mut out);
       if kind == ItemKind::Union {
         for variant in &items {
           for ty in &variant.types {
@@ -1351,14 +1234,7 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
             }
           }
         }
-        let places = place(
-          Carrier::Members,
-          &read.carried,
-          &options.reserved,
-          reserved,
-          flavors,
-          &mut out,
-        );
+        let places = check(&options, &read.numbered, out.0);
         ItemModel::Union(UnionModel {
           places,
           borrowing: borrowing(lending, &item),
@@ -1367,6 +1243,7 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
           unknown: read.unknown,
         })
       } else {
+        check(&options, &read.numbered, out.0);
         ItemModel::Enum(EnumModel {
           options,
           values: read.values,
@@ -1376,7 +1253,7 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
     }
     body => {
       let implementors = implementors(implementors_word, &item.params, &mut out);
-      let (fields, carried) = match body {
+      let (fields, numbered) = match body {
         Body::Named(items) => {
           let borrows = !item.lifetimes.is_empty();
           fields(items, flavors, &mut lending, borrows, out.0)
@@ -1386,14 +1263,7 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
           (Vec::new(), Vec::new())
         }
       };
-      let places = place(
-        Carrier::Fields,
-        &carried,
-        &options.reserved,
-        reserved,
-        flavors,
-        &mut out,
-      );
+      let places = check(&options, &numbered, out.0);
       if kind == ItemKind::Interface {
         ItemModel::Interface(InterfaceModel {
           options,

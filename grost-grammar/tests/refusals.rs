@@ -5,8 +5,8 @@ mod common;
 
 use common::check;
 use grost_grammar::{
-  Carrier, Entry, FieldCx, Flavors, ItemKind, Named, Refusal, Repr, Spanned, TypeCx, TypeShape,
-  Value, field, name_clash, numbers, places, type_words,
+  Entry, FieldCx, Flavors, ItemKind, Named, Numbered, Refusal, Spanned, TypeCx, TypeOptions,
+  TypeShape, Value, field, name_clash, numbers, type_words,
 };
 
 const RUST_WORDS: &str = "A field takes: `tag`, `skip`, `stream`, `presence`, `json`, `default`, \
@@ -778,25 +778,39 @@ fn row_47_a_rust_word_in_a_directive() {
   }
 }
 
+/// What a schema's type says, where the words are right.
+fn options(kind: ItemKind, flavors: Flavors, words: &[Entry<usize>]) -> TypeOptions<usize> {
+  let name = Spanned::new("Level".to_owned(), 0);
+  type_words(words, &TypeCx::new(kind, name, flavors)).expect("right words")
+}
+
+/// One with a number from a file, at the number's position.
+fn filed(name: &str, number: i64, at: usize) -> Numbered<usize> {
+  Numbered::new(name, 0).with_number(Spanned::new(number, at))
+}
+
+/// The refusals of `numbers`, as positions and texts.
+fn asked(options: &TypeOptions<usize>, items: &[Numbered<usize>]) -> Vec<(usize, String)> {
+  match numbers(options, items) {
+    Ok(_) => Vec::new(),
+    Err(refusals) => refusals
+      .iter()
+      .map(|refusal| (*refusal.span(), refusal.to_string()))
+      .collect(),
+  }
+}
+
 #[test]
 fn rows_34_and_35_from_a_schema() {
-  let (first, second, third) = (
-    Spanned::new(1, 1_usize),
-    Spanned::new(1, 2_usize),
-    Spanned::new(300, 3_usize),
-  );
-  let refusals = numbers(
-    "Level",
-    Repr::U8,
-    [("Low", &first), ("High", &second), ("Top", &third)],
-  )
-  .expect_err("refused");
-  let found: Vec<(usize, String)> = refusals
-    .iter()
-    .map(|refusal| (*refusal.span(), refusal.to_string()))
-    .collect();
+  let repr = word("repr", 9, Value::Text(Spanned::new("u8".to_owned(), 10)));
+  let options = options(ItemKind::Enum, Flavors::GROTO, &[repr]);
+  let items = [
+    filed("Low", 1, 1),
+    filed("High", 1, 2),
+    filed("Top", 300, 3),
+  ];
   assert_eq!(
-    found,
+    asked(&options, &items),
     [
       (2, "number 1 belongs to `Low`".to_owned()),
       (
@@ -807,7 +821,7 @@ fn rows_34_and_35_from_a_schema() {
       ),
     ]
   );
-  assert!(numbers("Level", Repr::U8, [("Low", &first)]).is_ok());
+  assert!(asked(&options, &items[..1]).is_empty());
 }
 
 #[test]
@@ -885,37 +899,24 @@ fn row_58_some_with_a_number_and_some_without() {
 
 #[test]
 fn row_69_a_number_that_a_compiler_adds_out_of_range() {
-  let (zero, high, one) = (
-    Spanned::new(0, 1_usize),
-    Spanned::new(536_870_912, 2_usize),
-    Spanned::new(0, 3_usize),
+  let message = options(ItemKind::Message, Flavors::GROTO, &[]);
+  let fields = [filed("a", 0, 1), filed("b", 536_870_912, 2)];
+  assert_eq!(
+    asked(&message, &fields),
+    [
+      (1, "a tag runs from 1 to 536870911".to_owned()),
+      (2, "a tag runs from 1 to 536870911".to_owned()),
+    ]
   );
-  for (carrier, numbers, expected) in [
-    (
-      Carrier::Fields,
-      vec![("a", &zero), ("b", &high)],
-      vec![
-        (1, "a tag runs from 1 to 536870911"),
-        (2, "a tag runs from 1 to 536870911"),
-      ],
-    ),
-    (
-      Carrier::Members,
-      vec![("A", &one)],
-      vec![(3, "members are numbered from 1")],
-    ),
-  ] {
-    let refusals = places(carrier, numbers, &[]).expect_err("refused");
-    let found: Vec<(usize, String)> = refusals
-      .iter()
-      .map(|refusal| (*refusal.span(), refusal.to_string()))
-      .collect();
-    let expected: Vec<(usize, String)> = expected
-      .into_iter()
-      .map(|(at, text)| (at, text.to_owned()))
-      .collect();
-    assert_eq!(found, expected);
-  }
+  let union = options(ItemKind::Union, Flavors::GROTO, &[]);
+  let members = [filed("A", 0, 3), filed("B", 4_294_967_296, 4)];
+  assert_eq!(
+    asked(&union, &members),
+    [
+      (3, "members are numbered from 1".to_owned()),
+      (4, "a member's number runs from 1 to 4294967295".to_owned()),
+    ]
+  );
 }
 
 /// The refusals of a schema's words on a type, as positions and texts.
@@ -991,31 +992,34 @@ fn row_59_in_a_schema() {
 
 #[test]
 fn row_69_the_tags_of_arguments() {
-  let (first, second, third) = (
-    Spanned::new(1, 1_usize),
-    Spanned::new(1, 2_usize),
-    Spanned::new(3, 3_usize),
+  let plain = options(ItemKind::Message, Flavors::GROTO, &[]);
+  assert_eq!(
+    asked(&plain, &[filed("first", 1, 1), filed("after", 1, 2)]),
+    [(2, "tag 1 belongs to the field `first`".to_owned())]
   );
-  let reserved = [Spanned::new(3, 4_usize)];
-  for (numbers, reserved, expected) in [
-    (
-      vec![("first", &first), ("after", &second)],
-      &[][..],
-      (2, "tag 1 belongs to the field `first`"),
-    ),
-    (
-      vec![("last", &third)],
-      &reserved[..],
-      (3, "3 is reserved: a field had it once"),
-    ),
-  ] {
-    let refusals = places(Carrier::Fields, numbers, reserved).expect_err("refused");
-    let found: Vec<(usize, String)> = refusals
-      .iter()
-      .map(|refusal| (*refusal.span(), refusal.to_string()))
-      .collect();
-    assert_eq!(found, [(expected.0, expected.1.to_owned())]);
-  }
+  let listed = Value::Integers(vec![Spanned::new(3, 4)]);
+  let reserving = options(
+    ItemKind::Message,
+    Flavors::GROTO,
+    &[word("reserved", 9, listed)],
+  );
+  assert_eq!(
+    asked(&reserving, &[filed("last", 3, 3)]),
+    [(3, "3 is reserved: a field had it once".to_owned())]
+  );
+}
+
+#[test]
+fn row_43_nothing_else_after_refused_flavors() {
+  let text = "the flavors are `groto` and `json`";
+  check(
+    "#[grost(flavors(«xml»))] struct S { a: u32, b: u32 }",
+    &[text],
+  );
+  check(
+    "#[grost(flavors(groto, «xml»))] struct S { #[grost(json(name = \"a\"))] a: u32 }",
+    &[text],
+  );
 }
 
 #[test]

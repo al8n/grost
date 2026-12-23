@@ -39,10 +39,10 @@ pub use entry::{Entry, Spanned, Value};
 pub use field::{FieldCx, FieldModel, Flavors, KeptField, SkippedField, field, inline_capacity};
 pub use item::{
   EnumModel, EnumValue, Field, InterfaceModel, ItemKind, ItemModel, MessageModel, Repr, TypeCx,
-  TypeOptions, UnionMember, UnionModel, numbers, type_words,
+  TypeOptions, UnionMember, UnionModel, type_words,
 };
 pub use layer::{Inside, KeyValue, Layer, LeafWord, Options, TypeShape, WireWord};
 pub use names::{Clash, Named, generated_names, name_clash};
-pub use places::{Carrier, Places, places};
+pub use places::{Numbered, Places, numbers};
 pub use refusal::Refusal;
 pub use rust::parse;
