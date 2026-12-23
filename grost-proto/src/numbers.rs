@@ -174,6 +174,9 @@ enum Form<'a, E> {
   Slice(&'a [E]),
 }
 
+/// The layout, the bitmap and the values of a packed list.
+pub(crate) type Stands<'a> = (Layout, Option<&'a [u8]>, &'a [u8]);
+
 type RawOf<E> = <<E as NumberItem>::Number as Number>::Raw;
 
 impl<'a, E: NumberItem> Numbers<'a, E> {
@@ -207,9 +210,9 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
   /// How many bytes a number takes in [`Layout::Fixed`].
   pub(crate) const WIDTH: usize = <RawOf<E> as sealed::Raw>::WIDTH;
 
-  /// The layout, the bitmap and the values of a packed list, for a codec that copies them.
+  /// How a packed list stands, for a codec that copies it.
   #[inline]
-  pub(crate) const fn as_packed(&self) -> Option<(Layout, Option<&'a [u8]>, &'a [u8])> {
+  pub(crate) const fn as_packed(&self) -> Option<Stands<'a>> {
     match self.form {
       Form::Packed {
         layout,
