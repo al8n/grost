@@ -13,7 +13,7 @@ use crate::{
   },
   limits::Limits,
   marker::{ListMarker, NullMarker, ScalarMarker, Wire},
-  numbers::{NumberItem, Numbers},
+  numbers::{Number, NumberItem, Numbers},
 };
 
 type Fixed = ScalarMarker<u32, Fixed32>;
@@ -132,6 +132,44 @@ fn each_encoding_of_an_element() {
   let body = [0x1d, 1, 0, 0, 0, 0x1d, 0x2c, 0x01, 0, 0];
   let view = read::<Fixed, Fixed, u32>(&body, Common::default()).unwrap();
   assert!(view.iter().eq([1, 300]));
+}
+
+/// A number whose raw value is wider than the bytes that its elements stand in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Wide(u32);
+
+impl Number for Wide {
+  type Raw = u64;
+
+  fn from_raw(raw: u64) -> Option<Self> {
+    u32::try_from(raw).ok().map(Self)
+  }
+}
+
+impl<'de> Decode<'de, Groto, Fixed> for Wide {
+  fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    <u32 as Decode<'de, Groto, Fixed>>::decode(r, cx).map(Self)
+  }
+}
+
+impl<'de> Decode<'de, Groto, Varints> for Wide {
+  fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+    <u32 as Decode<'de, Groto, Varints>>::decode(r, cx).map(Self)
+  }
+}
+
+/// What the view cannot walk it does not show, and never as another number.
+#[test]
+fn an_element_of_another_width() {
+  let body = [0x1d, 1, 0, 0, 0, 0x1d, 2, 0, 0, 0];
+  let view = read::<Fixed, Varints, Wide>(&body, Common::default()).unwrap();
+  assert_eq!(view.len(), 2);
+  if HEAP {
+    assert!(view.iter().eq([Wide(1), Wide(2)]));
+  } else {
+    assert_eq!(view.get(0), None);
+    assert_eq!(view.iter().next(), None);
+  }
 }
 
 /// A packed record and elements add up with a heap, and nowhere without one.

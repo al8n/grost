@@ -87,7 +87,8 @@ raw_bytes!(16, 32);
 /// write the bytes of the one under the name of the other.
 ///
 /// A codec under a marker of a fixed width needs a raw value of that width. With another one, a view
-/// can be neither read nor written under that marker: it does not compile.
+/// can be neither read nor written under that marker: it does not compile. Without a heap, the view of
+/// a stream of such elements shows none of them.
 pub trait Number: Copy + 'static {
   /// What it is made of.
   type Raw: Raw;
@@ -647,15 +648,22 @@ fn take_record<E: NumberItem>(stretch: &mut &[u8], element: u32, zigzag: bool) -
   found
 }
 
-/// The value of one element of a stream, behind its identifier.
+/// The value of one element of a stream, behind its identifier. `None` where the raw value has another
+/// width than the encoding: a stream has no marker by which a mistake in an impl would not compile.
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 fn take_value<R: sealed::Raw>(r: &mut Reader<'_>, element: u32, zigzag: bool) -> Option<R> {
-  if WireType::of(element) == WireType::Varint {
-    let n = r.varint64().ok()?;
-    R::narrow(if zigzag { unzigzag(n, R::WIDTH) } else { n })
-  } else {
-    R::read(r.take(R::WIDTH).ok()?)
-  }
+  let width = match WireType::of(element) {
+    WireType::Varint => {
+      let n = r.varint64().ok()?;
+      return R::narrow(if zigzag { unzigzag(n, R::WIDTH) } else { n });
+    }
+    WireType::Fixed32 => 4,
+    WireType::Fixed64 => 8,
+    WireType::Fixed128 => 16,
+    WireType::Fixed256 => 32,
+    WireType::LengthDelimited | WireType::Packed | WireType::Extended => return None,
+  };
+  R::read(r.take(width).ok()?)
 }
 
 /// The two's complement bits, in `width` bytes, of a zigzag-coded number.
