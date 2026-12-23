@@ -257,8 +257,8 @@ where
   L: EachRef<E> + ?Sized,
 {
   match (list, want) {
-    (None, _) | (_, Want::Nothing) => 0,
-    (Some(list), Want::Everything) => list_len::<M, E, L, _>(ids, list, &Whole, cx),
+    (None, _) | (_, Want::None) => 0,
+    (Some(list), Want::All) => list_len::<M, E, L, _>(ids, list, &Whole, cx),
     (Some(list), Want::Part(part)) => list_len::<M, E, L, _>(ids, list, &Select(part), cx),
   }
 }
@@ -283,8 +283,8 @@ where
   L: EachRef<E> + ?Sized,
 {
   match (list, want) {
-    (None, _) | (_, Want::Nothing) => Ok(()),
-    (Some(list), Want::Everything) => write_list::<M, E, L, _>(ids, list, &Whole, out, cx),
+    (None, _) | (_, Want::None) => Ok(()),
+    (Some(list), Want::All) => write_list::<M, E, L, _>(ids, list, &Whole, out, cx),
     (Some(list), Want::Part(part)) => write_list::<M, E, L, _>(ids, list, &Select(part), out, cx),
   }
 }
@@ -304,8 +304,8 @@ where
   I: Iterator<Item = (&'e K, &'e V)> + Clone,
 {
   match (entries, want) {
-    (None, _) | (_, Want::Nothing) => 0,
-    (Some(entries), Want::Everything) => map_len::<KM, VM, K, V, _, I>(ids, entries, &Whole, cx),
+    (None, _) | (_, Want::None) => 0,
+    (Some(entries), Want::All) => map_len::<KM, VM, K, V, _, I>(ids, entries, &Whole, cx),
     (Some(entries), Want::Part(part)) => {
       map_len::<KM, VM, K, V, _, I>(ids, entries, &Select(part), cx)
     }
@@ -334,10 +334,8 @@ where
   I: Iterator<Item = (&'e K, &'e V)> + Clone,
 {
   match (entries, want) {
-    (None, _) | (_, Want::Nothing) => Ok(()),
-    (Some(entries), Want::Everything) => {
-      write_map::<KM, VM, K, V, _, I>(ids, entries, &Whole, out, cx)
-    }
+    (None, _) | (_, Want::None) => Ok(()),
+    (Some(entries), Want::All) => write_map::<KM, VM, K, V, _, I>(ids, entries, &Whole, out, cx),
     (Some(entries), Want::Part(part)) => {
       write_map::<KM, VM, K, V, _, I>(ids, entries, &Select(part), out, cx)
     }

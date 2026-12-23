@@ -126,17 +126,20 @@ fn within(memory: usize) -> Context {
   with(Limits::DEFAULT.with_element_memory(memory))
 }
 
-fn read_with<S: WireSelector>(bytes: &[u8], context: &Context) -> Result<(S, Unknown), Refusal> {
+fn read_with<S: WireSelector>(
+  bytes: &[u8],
+  context: &Context,
+) -> Result<(S, UnknownPart), Refusal> {
   decode(bytes, context).map_err(|error| (error.kind(), error.offset()))
 }
 
-fn read<S: WireSelector>(bytes: &[u8]) -> Result<(S, Unknown), Refusal> {
+fn read<S: WireSelector>(bytes: &[u8]) -> Result<(S, UnknownPart), Refusal> {
   read_with(bytes, &Context::default())
 }
 
 /// The bytes of what is not known. Without a heap nobody can tell them.
 #[track_caller]
-fn reports(unknown: &Unknown, bytes: &[u8]) {
+fn reports(unknown: &UnknownPart, bytes: &[u8]) {
   assert_eq!(unknown.is_none(), bytes == [0]);
   #[cfg(any(feature = "std", feature = "alloc"))]
   assert_eq!(unknown.as_bytes(), bytes);
@@ -457,7 +460,7 @@ fn read_in_place_of_another_one() {
     let (want, _) = read::<NineSelector>(bytes).unwrap();
     let mut sel = EVERY_FIELD;
     sel.set_inner(InnerSelector::of(&[InnerIndex::One, InnerIndex::Three]));
-    let mut unknown = Unknown::default();
+    let mut unknown = UnknownPart::default();
     sel
       .read(
         &mut Reader::new(bytes),

@@ -12,17 +12,17 @@ use crate::{
 /// # Errors
 ///
 /// As for [`Keep::keep`].
-pub fn keep_field<S: Selector, V: Keep<S>>(
+pub fn keep_field<V: Keep<S>, S: Selector>(
   field: &mut Option<V>,
   want: Want<'_, S>,
 ) -> Result<(), Edited> {
   match (want, field) {
-    (Want::Nothing, field) => {
+    (Want::None, field) => {
       *field = None;
       Ok(())
     }
     (Want::Part(part), Some(value)) => value.keep(part),
-    (Want::Everything, _) | (Want::Part(_), None) => Ok(()),
+    (Want::All, _) | (Want::Part(_), None) => Ok(()),
   }
 }
 

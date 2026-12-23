@@ -8,6 +8,7 @@ use core::{fmt, fmt::Debug, hash::Hash};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::boxed::Box;
 
+#[doc(hidden)]
 pub use places::Places;
 
 mod macros;
@@ -204,9 +205,9 @@ impl<S: Selector> Held<S> for Part<S> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Want<'s, S> {
   /// Nothing of it.
-  Nothing,
+  None,
   /// All of it, what a later version adds included.
-  Everything,
+  All,
   /// Not everything. It is nothing where a reader knew the field, and nothing of what was wanted
   /// inside.
   Part(&'s S),
@@ -226,21 +227,23 @@ impl<'s, S: Selector> Want<'s, S> {
   #[inline]
   pub fn of(wanted: bool, held: &'s impl Held<S>) -> Self {
     if !wanted {
-      return Self::Nothing;
+      return Self::None;
     }
     match held.part() {
       Some(part) => Self::Part(part),
-      None => Self::Everything,
+      None => Self::All,
     }
   }
 
-  /// Runs `f` with the selector that the value is read through: the part, and otherwise
-  /// [`S::ALL`](Selector::ALL). Whoever calls it has asked before whether the field is wanted.
+  /// Runs `f` with the selector that the value is read through: the part, or
+  /// [`S::ALL`](Selector::ALL). `None` where nothing is wanted, so nobody reads whole what nobody asked
+  /// for.
   #[inline]
-  pub fn through<R>(self, f: impl FnOnce(&S) -> R) -> R {
+  pub(crate) fn through<R>(self, f: impl FnOnce(&S) -> R) -> Option<R> {
     match self {
-      Self::Part(part) => f(part),
-      Self::Nothing | Self::Everything => f(&S::ALL),
+      Self::None => None,
+      Self::All => Some(f(&S::ALL)),
+      Self::Part(part) => Some(f(part)),
     }
   }
 }
@@ -249,8 +252,8 @@ impl<'s, S: Selector> Want<'s, S> {
 #[doc(hidden)]
 pub fn merge_field<S: Selector, H: Held<S>>(wanted: bool, mine: &mut H, theirs: Want<'_, S>) {
   match theirs {
-    Want::Nothing => {}
-    Want::Everything => *mine = H::WHOLE,
+    Want::None => {}
+    Want::All => *mine = H::WHOLE,
     Want::Part(part) if !wanted => *mine = H::hold(part.clone()),
     Want::Part(part) => {
       if let Some(mine) = mine.part_mut() {
@@ -281,10 +284,11 @@ pub fn flip_field<S: Selector, H: Held<S>>(wanted: bool, held: &mut H) -> bool {
 ///
 /// # Panics
 ///
-/// When the places do not ascend, or one of them has no bit below the last one of the set, which
-/// stands for what a later version adds.
+/// When the set has no byte, when the places do not ascend, or when one of them has no bit below the last
+/// one of the set, which stands for what a later version adds.
 #[doc(hidden)]
 pub const fn check_places(places: &[u32], bytes: usize) {
+  assert!(bytes > 0, "a set of places has one byte at least");
   let mut i = 0;
   while i < places.len() {
     assert!(
@@ -324,8 +328,8 @@ pub fn show_field<S: Selector>(
   // A field that has the name of a keyword.
   let name = name.strip_prefix("r#").unwrap_or(name);
   match want {
-    Want::Nothing => {}
-    Want::Everything => {
+    Want::None => {}
+    Want::All => {
       fields.entry(&Field::<S>(name, None));
     }
     Want::Part(part) => {

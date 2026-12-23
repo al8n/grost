@@ -174,7 +174,7 @@ macro_rules! bodies {
 }
 bodies!(Node, PartialNode);
 
-crate::object_codec! {
+crate::groto_codec! {
   write [] Node as Node;
   read ['de] 'de Node as Node;
   write [] PartialNode as Node;
@@ -475,7 +475,8 @@ const WHOLE: &[u8] = &[
 ];
 
 fn sel(bytes: &[u8]) -> NodeSelector {
-  let (sel, _) = crate::groto::selector::decode(bytes, &Context::default()).unwrap();
+  let (sel, unknown) = crate::groto::selector::decode(bytes, &Context::default()).unwrap();
+  assert!(unknown.is_none(), "{:02x?}", unknown.as_bytes());
   sel
 }
 
@@ -635,7 +636,7 @@ fn a_shape_that_keeps_its_body() {
     }
   }
 
-  crate::object_codec! {
+  crate::groto_codec! {
     read ['de] 'de Kept<'de> as Node;
     read_part ['de] 'de Kept<'de> as Node;
   }

@@ -34,6 +34,21 @@ crate::message_selector! {
 }
 
 crate::message_selector! {
+  /// Of a message with a type parameter that no field of the selector names.
+  TagsSelector [S] TagsIndex 1 {
+    all want_all set_all: () = All 0,
+  }
+}
+
+crate::message_selector! {
+  /// Of a message with two type parameters.
+  EitherSelector [S, R] EitherIndex 1 {
+    right want_right set_right: R = Right 0,
+    left want_left set_left: S = Left 1,
+  }
+}
+
+crate::message_selector! {
   /// Of a message without fields.
   EmptySelector [] EmptyIndex 1 {}
 }
@@ -78,11 +93,11 @@ fn every_road_keeps_one_value() {
   sel.set_inner(X);
   sel.remove(OuterIndex::Inner);
   one_value(&sel, &first);
-  assert_eq!(sel.want_inner(), Want::Nothing);
+  assert_eq!(sel.want_inner(), Want::None);
   sel.set_inner(X);
   sel.insert(OuterIndex::Inner);
   one_value(&sel, &both);
-  assert_eq!(sel.want_inner(), Want::Everything);
+  assert_eq!(sel.want_inner(), Want::All);
 
   sel.set_contains(());
   one_value(&sel, &both);
@@ -133,8 +148,8 @@ fn everything_is_more_than_every_field() {
 /// Which of the four leaves a selection wants.
 fn leaves(sel: &OuterSelector) -> [bool; 4] {
   let inner = |field| match sel.want_inner() {
-    Want::Nothing => false,
-    Want::Everything => true,
+    Want::None => false,
+    Want::All => true,
     Want::Part(part) => part.contains(field),
   };
   [
@@ -197,8 +212,9 @@ fn a_part_of_a_selection() {
 #[test]
 fn through() {
   let through = |want: Want<'_, InnerSelector>| want.through(Clone::clone);
-  assert_eq!(through(Want::Part(&X)), X);
-  assert_eq!(through(Want::Everything), InnerSelector::ALL);
+  assert_eq!(through(Want::Part(&X)), Some(X));
+  assert_eq!(through(Want::All), Some(InnerSelector::ALL));
+  assert_eq!(through(Want::None), None);
 }
 
 #[test]
@@ -248,7 +264,20 @@ fn a_type_parameter() {
   let mut page = PageSelector::<InnerSelector>::NONE;
   page.set_first(Y);
   assert_eq!(page.want_first(), Want::Part(&Y));
-  assert_eq!(page.want_items(), Want::Nothing);
+  assert_eq!(page.want_items(), Want::None);
+}
+
+#[test]
+fn a_parameter_that_no_field_names() {
+  let mut tags = TagsSelector::<InnerSelector>::NONE;
+  tags.insert(TagsIndex::All);
+  assert_eq!(tags, TagsSelector::of(&[TagsIndex::All]));
+  assert_eq!(size_of::<TagsSelector<InnerSelector>>(), 1);
+
+  let mut either = EitherSelector::<InnerSelector, ()>::NONE;
+  either.set_left(X);
+  either.set_right(());
+  assert_eq!(format!("{either:?}"), "{right, left: {x}}");
 }
 
 /// The places of a set, over the bytes that it has.
@@ -259,10 +288,12 @@ fn a_set_of_places() {
   assert!(set.has(8) && !set.has(9));
   assert!(set.without(8).iter().eq([0, 7, 21]));
   assert_eq!(set.without(8).or(Places::of(&[8])), set);
-  assert!(Places::<3>::NOTHING.is_nothing() && !set.is_nothing());
-  assert!(Places::<3>::EVERYTHING.is_everything() && !set.is_everything());
+  assert!(Places::<3>::NONE.is_none() && !set.is_none());
+  assert!(Places::<3>::ALL.is_all() && !set.is_all());
   assert_eq!(format!("{set:?}"), "{0, 7, 8, 21}");
   assert!(OuterIndex::Inner.place() == 4 && u32::from(WideIndex::Last) == 8);
+  assert_eq!(OuterIndex::at(4), Some(OuterIndex::Inner));
+  assert_eq!((OuterIndex::at(2), EmptyIndex::at(0)), (None, None));
 }
 
 /// A message that contains itself. That needs a heap.

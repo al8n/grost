@@ -580,3 +580,20 @@ pub enum PlacesThatDoNotAscend {}
 /// }
 /// ```
 pub enum NoBitBehindTheLastPlace {}
+
+/// A set of places without a byte. It has no bit for what a later version adds.
+///
+/// ```
+/// grost_proto::message_selector! {
+///   /// Of a message without fields.
+///   pub MineSelector [] MineIndex 1 {}
+/// }
+/// ```
+///
+/// ```compile_fail,E0080
+/// grost_proto::message_selector! {
+///   /// Of a message without fields.
+///   pub MineSelector [] MineIndex 0 {}
+/// }
+/// ```
+pub enum ASetOfNoPlaces {}

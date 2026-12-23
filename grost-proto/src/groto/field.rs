@@ -142,8 +142,8 @@ where
   T: PartialEncode<Groto, M> + ?Sized,
 {
   match want {
-    Want::Nothing => 0,
-    Want::Everything => len::<M, T, _>(head, value, &Whole, cx),
+    Want::None => 0,
+    Want::All => len::<M, T, _>(head, value, &Whole, cx),
     Want::Part(part) => len::<M, T, _>(head, value, &Select(part), cx),
   }
 }
@@ -167,8 +167,8 @@ where
   T: PartialEncode<Groto, M> + ?Sized,
 {
   match want {
-    Want::Nothing => Ok(()),
-    Want::Everything => put::<M, T, _>(head, value, &Whole, out, cx),
+    Want::None => Ok(()),
+    Want::All => put::<M, T, _>(head, value, &Whole, out, cx),
     Want::Part(part) => put::<M, T, _>(head, value, &Select(part), out, cx),
   }
 }

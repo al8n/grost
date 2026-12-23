@@ -10,7 +10,8 @@
 /// }
 /// ```
 ///
-/// - `[S]` stands there for a message with a type parameter, and `S` is the selector of that.
+/// - `[S]` stands there for a message with a type parameter, and `S` is the selector of that. `[S, R]`
+///   is for two. Give it each parameter, also one that no line names.
 /// - The number behind the index is that of the bytes in the set of places: `n / 8 + 1` for `n`
 ///   places, the reserved ones counted.
 /// - Each line has the name of a field, those of its two methods, the selector of its type, and its
@@ -19,8 +20,10 @@
 ///
 /// Nobody has to say which field is a leaf.
 ///
-/// With the word `tagged` in front of `pub` it writes the wire form too. Leave it out for a message
-/// whose tags nobody declared: a place is only a position in the source there, so nobody may send it.
+/// The word `tagged` in front of `pub` says that the message has declared its tags, and writes what is
+/// needed to send the selector. Leave it out for a message whose tags nobody declared: a place is only a
+/// position in the source there, so nobody may send it. The word names no flavor, because the bytes of a
+/// selector are the same under each.
 ///
 /// A schema compiler calls it, from a file that somebody commits. So its grammar changes with a
 /// breaking release alone.
@@ -29,23 +32,23 @@
 macro_rules! message_selector {
   (
     $(#[$meta:meta])*
-    tagged $vis:vis $name:ident [$($s:ident)?] $index:ident $bytes:literal { $($fields:tt)* }
+    tagged $vis:vis $name:ident [$($s:ident),* $(,)?] $index:ident $bytes:literal { $($fields:tt)* }
   ) => {
     $crate::message_selector! {
       $(#[$meta])*
-      $vis $name [$($s)?] $index $bytes { $($fields)* }
+      $vis $name [$($s),*] $index $bytes { $($fields)* }
     }
     $crate::message_selector! {
-      @wire $name [$($s)?] $index $bytes { $($fields)* }
+      @wire $name [$($s),*] $index $bytes { $($fields)* }
     }
   };
   (
-    @wire $name:ident [$($s:ident)?] $index:ident $bytes:literal {
+    @wire $name:ident [$($s:ident),* $(,)?] $index:ident $bytes:literal {
       $($field:ident $want:ident $set:ident: $part:ty = $variant:ident $place:literal),* $(,)?
     }
   ) => {
-    impl<$($s: $crate::groto::selector::WireSelector)?> $crate::groto::selector::WireSelector
-      for $name<$($s)?>
+    impl<$($s: $crate::groto::selector::WireSelector),*> $crate::groto::selector::WireSelector
+      for $name<$($s),*>
     {
       #[inline]
       fn encoded_len(&self) -> ::core::primitive::usize {
@@ -69,15 +72,15 @@ macro_rules! message_selector {
       fn read(
         &mut self,
         r: &mut $crate::groto::Reader<'_>,
-        unknown: &mut $crate::groto::selector::Unknown,
+        unknown: &mut $crate::groto::selector::UnknownPart,
         cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
       ) -> ::core::result::Result<(), $crate::error::DecodeError> {
         $crate::groto::selector::read_message::<$bytes, Self>(self, r, unknown, cx)
       }
     }
 
-    impl<$($s: $crate::groto::selector::WireSelector)?> $crate::groto::selector::Fields<$bytes>
-      for $name<$($s)?>
+    impl<$($s: $crate::groto::selector::WireSelector),*> $crate::groto::selector::Fields<$bytes>
+      for $name<$($s),*>
     {
       #[inline]
       fn places(&self) -> impl ::core::iter::Iterator<Item = ::core::primitive::u32> {
@@ -100,7 +103,7 @@ macro_rules! message_selector {
       }
 
       fn clear(&mut self) {
-        self.__places = $crate::selector::Places::NOTHING;
+        self.__places = $crate::selector::Places::NONE;
         $(self.$field = <<$part as $crate::selector::Selector>::Held
           as $crate::selector::Held<$part>>::WHOLE;)*
       }
@@ -120,7 +123,7 @@ macro_rules! message_selector {
         &mut self,
         place: ::core::primitive::u32,
         r: &mut $crate::groto::Reader<'_>,
-        unknown: &mut $crate::groto::selector::Unknown,
+        unknown: &mut $crate::groto::selector::UnknownPart,
         cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
       ) -> ::core::result::Result<::core::primitive::bool, $crate::error::DecodeError> {
         $(if place == $place {
@@ -140,7 +143,7 @@ macro_rules! message_selector {
   };
   (
     $(#[$meta:meta])*
-    $vis:vis $name:ident [$($s:ident)?] $index:ident $bytes:literal {
+    $vis:vis $name:ident [$($s:ident),* $(,)?] $index:ident $bytes:literal {
       $($field:ident $want:ident $set:ident: $part:ty = $variant:ident $place:literal),* $(,)?
     }
   ) => {
@@ -165,6 +168,18 @@ macro_rules! message_selector {
       }
     }
 
+    #[allow(dead_code)]
+    impl $index {
+      /// The field at this place.
+      #[inline]
+      pub const fn at(place: ::core::primitive::u32) -> ::core::option::Option<Self> {
+        match place {
+          $($place => ::core::option::Option::Some(Self::$variant),)*
+          _ => ::core::option::Option::None,
+        }
+      }
+    }
+
     impl ::core::convert::From<$index> for ::core::primitive::u32 {
       #[inline]
       fn from(field: $index) -> Self {
@@ -178,18 +193,20 @@ macro_rules! message_selector {
     // Beside a bit that is not set, and beside a field that is wanted whole, stands `WHOLE`. Every
     // road keeps it so, and so the derived `Eq` and `Hash` are right.
     #[derive(Clone, PartialEq, Eq, Hash)]
-    $vis struct $name<$($s: $crate::selector::Selector)?> {
+    $vis struct $name<$($s: $crate::selector::Selector),*> {
       __places: $crate::selector::Places<$bytes>,
       $($field: <$part as $crate::selector::Selector>::Held,)*
+      // A message has parameters that no field of its selector names.
+      __of: ::core::marker::PhantomData<fn() -> ($($s,)*)>,
     }
 
     #[allow(dead_code)]
-    impl<$($s: $crate::selector::Selector)?> $name<$($s)?> {
+    impl<$($s: $crate::selector::Selector),*> $name<$($s),*> {
       /// Everything, what a later version of the message adds included.
-      pub const ALL: Self = Self::__whole($crate::selector::Places::EVERYTHING);
+      pub const ALL: Self = Self::__whole($crate::selector::Places::ALL);
 
       /// Nothing.
-      pub const NONE: Self = Self::__whole($crate::selector::Places::NOTHING);
+      pub const NONE: Self = Self::__whole($crate::selector::Places::NONE);
 
       const __KNOWN: $crate::selector::Places<$bytes> = $crate::selector::Places::of(&[$($place),*]);
 
@@ -198,12 +215,13 @@ macro_rules! message_selector {
           __places: places,
           $($field: <<$part as $crate::selector::Selector>::Held
             as $crate::selector::Held<$part>>::WHOLE,)*
+          __of: ::core::marker::PhantomData,
         }
       }
 
       /// These fields, each of them whole.
       pub const fn of(fields: &[$index]) -> Self {
-        let (mut places, mut i) = ($crate::selector::Places::NOTHING, 0);
+        let (mut places, mut i) = ($crate::selector::Places::NONE, 0);
         while i < fields.len() {
           places = places.with(fields[i].place());
           i += 1;
@@ -232,7 +250,7 @@ macro_rules! message_selector {
 
       /// The fields by their names, where everything is wanted.
       fn __named(&self) -> $crate::selector::Places<$bytes> {
-        if self.__places.is_everything() {
+        if self.__places.is_all() {
           Self::__KNOWN
         } else {
           self.__places
@@ -274,26 +292,26 @@ macro_rules! message_selector {
       )*
     }
 
-    impl<$($s: $crate::selector::Selector)?> $crate::selector::Selector for $name<$($s)?> {
-      const ALL: Self = Self::__whole($crate::selector::Places::EVERYTHING);
+    impl<$($s: $crate::selector::Selector),*> $crate::selector::Selector for $name<$($s),*> {
+      const ALL: Self = Self::__whole($crate::selector::Places::ALL);
 
       type Held = $crate::selector::Part<Self>;
 
       #[inline]
       fn is_all(&self) -> ::core::primitive::bool {
-        self.__places.is_everything()
+        self.__places.is_all()
       }
 
       #[inline]
       fn is_none(&self) -> ::core::primitive::bool {
-        self.__places.is_nothing()
+        self.__places.is_none()
       }
 
       fn merge(&mut self, other: &Self) {
-        if self.__places.is_everything() {
+        if self.__places.is_all() {
           return;
         }
-        if other.__places.is_everything() {
+        if other.__places.is_all() {
           *self = Self::ALL;
           return;
         }
@@ -306,7 +324,7 @@ macro_rules! message_selector {
       }
 
       fn flip(&mut self) {
-        if self.__places.is_everything() {
+        if self.__places.is_all() {
           *self = Self::NONE;
           return;
         }
@@ -322,9 +340,9 @@ macro_rules! message_selector {
     }
 
     /// Prints the names of the fields, and behind a name the part of it that is wanted.
-    impl<$($s: $crate::selector::Selector)?> ::core::fmt::Debug for $name<$($s)?> {
+    impl<$($s: $crate::selector::Selector),*> ::core::fmt::Debug for $name<$($s),*> {
       fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        if self.__places.is_everything() {
+        if self.__places.is_all() {
           return f.write_str("everything");
         }
         let mut fields = f.debug_set();

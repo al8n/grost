@@ -152,7 +152,7 @@ fn two_bodies(r: &Reader<'_>) -> DecodeError {
 /// in front, and one level deeper when it is read.
 ///
 /// ```ignore
-/// grost_proto::object_codec! {
+/// grost_proto::groto_codec! {
 ///   write [] User as User;
 ///   read ['de] 'de User as User;
 ///   write [] UserRef<'_> as User;
@@ -176,7 +176,7 @@ fn two_bodies(r: &Reader<'_>) -> DecodeError {
 /// breaking release alone.
 #[doc(hidden)]
 #[macro_export]
-macro_rules! object_codec {
+macro_rules! groto_codec {
   () => {};
   (write [$($generics:tt)*] $shape:ty as $message:ty; $($rest:tt)*) => {
     impl<$($generics)*>
@@ -222,7 +222,7 @@ macro_rules! object_codec {
       }
     }
 
-    $crate::object_codec! { $($rest)* }
+    $crate::groto_codec! { $($rest)* }
   };
   (read [$($generics:tt)*] $de:lifetime $shape:ty as $message:ty; $($rest:tt)*) => {
     impl<$($generics)*>
@@ -245,7 +245,7 @@ macro_rules! object_codec {
       }
     }
 
-    $crate::object_codec! { $($rest)* }
+    $crate::groto_codec! { $($rest)* }
   };
   (read_part [$($generics:tt)*] $de:lifetime $shape:ty as $message:ty; $($rest:tt)*) => {
     impl<$($generics)*>
@@ -274,7 +274,7 @@ macro_rules! object_codec {
       }
     }
 
-    $crate::object_codec! { $($rest)* }
+    $crate::groto_codec! { $($rest)* }
   };
 }
 

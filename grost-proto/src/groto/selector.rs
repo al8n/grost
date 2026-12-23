@@ -68,7 +68,7 @@ pub trait WireSelector: Selector {
   fn read(
     &mut self,
     r: &mut Reader<'_>,
-    unknown: &mut Unknown,
+    unknown: &mut UnknownPart,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<(), DecodeError>;
 
@@ -85,7 +85,7 @@ pub trait WireSelector: Selector {
   fn read_own(
     held: &mut Self::Held,
     r: &mut Reader<'_>,
-    unknown: &mut Unknown,
+    unknown: &mut UnknownPart,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<(), DecodeError> {
     let at = begin_own(r)?;
@@ -117,7 +117,7 @@ impl WireSelector for () {
   fn read(
     &mut self,
     r: &mut Reader<'_>,
-    _: &mut Unknown,
+    _: &mut UnknownPart,
     _: &mut DecodeCx<'_, Groto>,
   ) -> Result<(), DecodeError> {
     let at = r.offset();
@@ -131,7 +131,7 @@ impl WireSelector for () {
   fn read_own(
     _: &mut (),
     r: &mut Reader<'_>,
-    _: &mut Unknown,
+    _: &mut UnknownPart,
     _: &mut DecodeCx<'_, Groto>,
   ) -> Result<(), DecodeError> {
     Err(invalid(r.offset()))
@@ -149,7 +149,7 @@ impl WireSelector for () {
 /// than what was read, and each room that it makes is charged to the memory limit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[must_use = "whoever sent the selector does not know that a part of it was passed over"]
-pub struct Unknown {
+pub struct UnknownPart {
   /// Empty where everything is known.
   #[cfg(any(feature = "std", feature = "alloc"))]
   bytes: Vec<u8>,
@@ -158,7 +158,7 @@ pub struct Unknown {
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl Unknown {
+impl UnknownPart {
   /// Whether everything is known. Then what was read is written back as it came.
   #[inline]
   pub const fn is_none(&self) -> bool {
@@ -237,7 +237,7 @@ impl Unknown {
 }
 
 #[cfg(not(any(feature = "std", feature = "alloc")))]
-impl Unknown {
+impl UnknownPart {
   /// Whether everything is known. Then what was read is written back as it came.
   #[inline]
   pub const fn is_none(&self) -> bool {
@@ -330,9 +330,9 @@ pub fn to_vec<S: WireSelector>(sel: &S) -> Result<Vec<u8>, EncodeError> {
 pub fn decode<S: WireSelector>(
   input: &[u8],
   context: &Context,
-) -> Result<(S, Unknown), DecodeError> {
+) -> Result<(S, UnknownPart), DecodeError> {
   let mut r = Reader::new(input);
-  let mut unknown = Unknown::default();
+  let mut unknown = UnknownPart::default();
   // The only selector that lies on the stack.
   let mut sel = S::ALL;
   sel.read(&mut r, &mut unknown, &mut DecodeCx::new(context))?;
@@ -410,7 +410,7 @@ pub trait Fields<const BYTES: usize>: WireSelector {
     &mut self,
     place: u32,
     r: &mut Reader<'_>,
-    unknown: &mut Unknown,
+    unknown: &mut UnknownPart,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<bool, DecodeError>;
 }
@@ -429,7 +429,7 @@ pub trait Visit {
 #[inline]
 fn spelled<S: WireSelector>(want: Want<'_, S>) -> Want<'_, S> {
   match want {
-    Want::Part(part) if part.says_nothing() => Want::Nothing,
+    Want::Part(part) if part.says_nothing() => Want::None,
     want => want,
   }
 }
@@ -445,8 +445,8 @@ pub fn message_says_nothing<const BYTES: usize, S: Fields<BYTES>>(sel: &S) -> bo
 
     fn field<S: WireSelector>(&mut self, want: Want<'_, S>) -> Result<(), Something> {
       match spelled(want) {
-        Want::Nothing => Ok(()),
-        Want::Everything | Want::Part(_) => Err(Something),
+        Want::None => Ok(()),
+        Want::All | Want::Part(_) => Err(Something),
       }
     }
   }
@@ -470,16 +470,16 @@ pub fn message_len<const BYTES: usize, S: Fields<BYTES>>(sel: &S) -> usize {
 
     fn field<S: WireSelector>(&mut self, want: Want<'_, S>) -> Result<(), Infallible> {
       let place = match want {
-        Want::Nothing => None,
-        Want::Everything | Want::Part(_) => self.places.next(),
+        Want::None => None,
+        Want::All | Want::Part(_) => self.places.next(),
       };
       let Some(place) = place.map(u64::from) else {
         return Ok(());
       };
       let mut part = self.last.and_then(|last| last.part);
       match spelled(want) {
-        Want::Nothing => return Ok(()),
-        Want::Everything => {}
+        Want::None => return Ok(()),
+        Want::All => {}
         Want::Part(own) => {
           part = Some(self.named);
           self.parts = self.parts.saturating_add(own.encoded_len());
@@ -547,7 +547,7 @@ pub fn write_message<const BYTES: usize, S: Fields<BYTES>>(
 
     fn field<S: WireSelector>(&mut self, want: Want<'_, S>) -> Result<(), Found> {
       match spelled(want) {
-        Want::Nothing | Want::Everything => Ok(()),
+        Want::None | Want::All => Ok(()),
         Want::Part(_) => Err(Found),
       }
     }
@@ -566,11 +566,11 @@ pub fn write_message<const BYTES: usize, S: Fields<BYTES>>(
 
     fn field<S: WireSelector>(&mut self, want: Want<'_, S>) -> Result<(), EncodeError> {
       let place = match want {
-        Want::Nothing => None,
-        Want::Everything | Want::Part(_) => self.places.next(),
+        Want::None => None,
+        Want::All | Want::Part(_) => self.places.next(),
       };
       match (spelled(want), place) {
-        (Want::Nothing, _) | (_, None) => Ok(()),
+        (Want::None, _) | (_, None) => Ok(()),
         (_, Some(place)) => self.row.set(self.flags + u64::from(place), self.out),
       }
     }
@@ -588,8 +588,8 @@ pub fn write_message<const BYTES: usize, S: Fields<BYTES>>(
 
     fn field<S: WireSelector>(&mut self, want: Want<'_, S>) -> Result<(), EncodeError> {
       match spelled(want) {
-        Want::Nothing => return Ok(()),
-        Want::Everything => {}
+        Want::None => return Ok(()),
+        Want::All => {}
         Want::Part(_) => self.row.set(self.rank, self.out)?,
       }
       self.rank += 1;
@@ -605,7 +605,7 @@ pub fn write_message<const BYTES: usize, S: Fields<BYTES>>(
 
     fn field<S: WireSelector>(&mut self, want: Want<'_, S>) -> Result<(), EncodeError> {
       match spelled(want) {
-        Want::Nothing | Want::Everything => Ok(()),
+        Want::None | Want::All => Ok(()),
         Want::Part(part) => part.write(self.0),
       }
     }
@@ -655,7 +655,7 @@ fn want_all<S: Selector>(sel: &mut S) {
 pub fn read_message<const BYTES: usize, S: Fields<BYTES>>(
   sel: &mut S,
   r: &mut Reader<'_>,
-  unknown: &mut Unknown,
+  unknown: &mut UnknownPart,
   cx: &mut DecodeCx<'_, Groto>,
 ) -> Result<(), DecodeError> {
   let at = r.offset();
@@ -676,7 +676,7 @@ pub fn read_message<const BYTES: usize, S: Fields<BYTES>>(
   sel.clear();
   let start = unknown.len();
   // The fields that are known, and in which something is not.
-  let mut partly = Places::<BYTES>::NOTHING;
+  let mut partly = Places::<BYTES>::NONE;
   let (mut last, mut reported) = (None::<LastBits>, 0_u64);
   for (rank, place) in (0_u64..).zip(named.places()) {
     let end = unknown.len();

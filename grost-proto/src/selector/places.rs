@@ -4,16 +4,16 @@ use core::fmt;
 ///
 /// The set of a message with `n` places, the reserved ones counted, has `n / 8 + 1` bytes, so at least
 /// one bit is past its last place. Those bits stand for what a later version of the message adds. They
-/// are set together, and in [`EVERYTHING`](Self::EVERYTHING) alone.
+/// are set together, and in [`ALL`](Self::ALL) alone.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Places<const BYTES: usize>([u8; BYTES]);
 
 impl<const BYTES: usize> Places<BYTES> {
   /// No place.
-  pub const NOTHING: Self = Self([0; BYTES]);
+  pub const NONE: Self = Self([0; BYTES]);
 
   /// Every place, and what a later version adds.
-  pub const EVERYTHING: Self = Self([0xff; BYTES]);
+  pub const ALL: Self = Self([0xff; BYTES]);
 
   /// These places.
   ///
@@ -21,7 +21,7 @@ impl<const BYTES: usize> Places<BYTES> {
   ///
   /// When the set has no bit for one of them.
   pub const fn of(places: &[u32]) -> Self {
-    let (mut set, mut i) = (Self::NOTHING, 0);
+    let (mut set, mut i) = (Self::NONE, 0);
     while i < places.len() {
       set = set.with(places[i]);
       i += 1;
@@ -77,7 +77,7 @@ impl<const BYTES: usize> Places<BYTES> {
 
   /// Whether no place is in the set.
   #[inline]
-  pub const fn is_nothing(self) -> bool {
+  pub const fn is_none(self) -> bool {
     let (mut any, mut i) = (0, 0);
     while i < BYTES {
       any |= self.0[i];
@@ -86,15 +86,15 @@ impl<const BYTES: usize> Places<BYTES> {
     any == 0
   }
 
-  /// Whether this is [`EVERYTHING`](Self::EVERYTHING). The highest bit is never a place, so it says so
+  /// Whether this is [`ALL`](Self::ALL). The highest bit is never a place, so it says so
   /// alone.
   #[inline]
-  pub const fn is_everything(self) -> bool {
+  pub const fn is_all(self) -> bool {
     self.0[BYTES - 1] >= 0x80
   }
 
-  /// The places, the lowest first. *Everything* is no list of places, so ask
-  /// [`is_everything`](Self::is_everything) first.
+  /// The places, the lowest first. *All* is no list of places, so ask
+  /// [`is_all`](Self::is_all) first.
   pub fn iter(self) -> impl Iterator<Item = u32> {
     (0_u32..).zip(self.0).flat_map(|(i, byte)| {
       (0_u32..8)
@@ -106,7 +106,7 @@ impl<const BYTES: usize> Places<BYTES> {
 
 impl<const BYTES: usize> fmt::Debug for Places<BYTES> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    if self.is_everything() {
+    if self.is_all() {
       f.write_str("everything")
     } else {
       f.debug_set().entries(self.iter()).finish()
