@@ -57,7 +57,7 @@ pub trait WireSelector: Selector {
 
   /// Reads one where the reader stands, and nothing behind it, in place of this one. What is not known
   /// of it goes to the end of `unknown`: a new one, or that of the selector around this one. After an
-  /// error neither means anything.
+  /// error neither means anything, though this one is a selector still.
   ///
   /// # Errors
   ///
@@ -97,10 +97,15 @@ pub trait WireSelector: Selector {
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<(), DecodeError> {
     let at = begin_own(r)?;
-    deeper(at, cx, |cx| {
+    let read = deeper(at, cx, |cx| {
       cx.budget().charge_elements(1, size_of::<Self>(), at)?;
       held.hold_all().read(r, unknown, cx)
-    })
+    });
+    if read.is_err() {
+      // The bit beside it is not set. A part would make of the selector one that equals none.
+      *held = <Self::Held as Held<Self>>::WHOLE;
+    }
+    read
   }
 }
 

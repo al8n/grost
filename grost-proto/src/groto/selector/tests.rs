@@ -472,6 +472,37 @@ fn read_in_place_of_another_one() {
   }
 }
 
+/// What is left of a selector that somebody keeps after an error is one that a program could have made:
+/// nothing stands beside a bit that is not set.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn what_a_failed_read_leaves() {
+  let context = Context::default();
+  let left = |input: &[u8]| {
+    let mut sel = PairSelector::of(&[PairIndex::Second]);
+    let mut unknown = UnknownPart::default();
+    let read = sel.read(
+      &mut Reader::new(input),
+      &mut unknown,
+      &mut DecodeCx::new(&context),
+    );
+    read.err().map(|error| (error.kind(), error.offset(), sel))
+  };
+  let cut = (DecodeErrorKind::UnexpectedEnd, 3, PairSelector::NONE);
+  assert_eq!(left(&[0x05, 0x01, 0x05]), Some(cut));
+
+  let mut refused = 0_u32;
+  every_small(|input| {
+    if let Some((_, _, sel)) = left(input) {
+      refused += 1;
+      let mut wanted = PairSelector::NONE;
+      wanted.merge(&sel);
+      assert_eq!(wanted, sel, "{input:02x?}");
+    }
+  });
+  assert!(refused > 100_000);
+}
+
 /// Each level that a selector goes down costs one, and is given back.
 #[test]
 fn depth() {
