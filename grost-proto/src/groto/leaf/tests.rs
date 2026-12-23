@@ -288,7 +288,7 @@ fn texts_bytes_and_opaque_values_at_their_limits() {
   same(Arc::<str>::from("é"), &[0x02, 0xc3, 0xa9]);
   same(
     vec![Some(Box::<str>::from("")), None],
-    &[0x05, 0x05, 0x01, 0x00, 0x00],
+    &[0x04, 0x05, 0x01, 0x00, 0x00],
   );
 
   let bytes = vec![0xde_u8, 0xad];
