@@ -216,6 +216,15 @@ impl<'de> Reader<'de> {
     earlier.rest.split_at(read).0
   }
 
+  /// A reader over the same bytes as [`since`](Self::since), which then ends where this one stands.
+  #[inline]
+  pub(super) fn again_since(&self, earlier: &Reader<'de>) -> Reader<'de> {
+    Reader {
+      rest: self.since(earlier),
+      end: self.offset(),
+    }
+  }
+
   #[inline(never)]
   fn long_varint32(&mut self) -> Result<u32, DecodeError> {
     let read = varing::decode_u32_varint(self.rest);

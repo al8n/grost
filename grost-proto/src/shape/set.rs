@@ -1,11 +1,18 @@
-use std::vec::Vec;
+use std::{collections::BTreeSet, vec::Vec};
 
 use crate::{
-  codec::{Decode, Encode, PartialDecode, PartialEncode, ReadList, Whole},
-  context::{DecodeCx, SizeCx, WriteCx},
-  error::{DecodeError, EncodeError},
+  codec::{
+    Decode, Each, EachRef, Encode, Grow, PartialDecode, PartialEncode, Put, ReadList, Whole,
+  },
+  context::{DecodeCx, Flags, SizeCx, WriteCx},
+  error::{CompleteError, DecodeError, DecodeErrorKind, Edited, EncodeError},
   flavor::Flavor,
-  marker::{SetMarker, Wire},
+  limits::Budget,
+  marker::{KeyMarker, SetMarker, Wire},
+  shape::{
+    Encodable, IntoOwnedList, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
+    list::{one_form, vec_lists},
+  },
 };
 
 /// What is written as a set: as a list, but whole or not at all. The type needs `iter`.
@@ -41,7 +48,7 @@ macro_rules! written_set {
     }
   )*};
 }
-written_set!(Vec<T>);
+written_set!(Vec<T>, BTreeSet<T>);
 
 /// A borrowed set. It keeps what comes twice, because to look for it would need memory.
 impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, SetMarker<M>> for Vec<T> {
@@ -59,5 +66,205 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> PartialDecode<'de, F, Set
     cx: &mut DecodeCx<'_, F>,
   ) -> Result<Self, DecodeError> {
     <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)
+  }
+}
+
+impl<T: Selectable<Selector = (), Null = Never>> Selectable for BTreeSet<T> {
+  type Selector = ();
+  type Null = Never;
+}
+
+/// A set is there or it is not, so its partial shapes are itself.
+impl<T> OwnedShape for BTreeSet<T>
+where
+  T: OwnedShape<Partial = T> + Selectable<Selector = (), Null = Never> + Ord,
+{
+  type Partial = Self;
+  type PartialValue = Self;
+
+  fn into_partial(self) -> Self {
+    self
+  }
+
+  fn into_partial_value(self) -> Option<Self> {
+    Some(self)
+  }
+
+  fn complete(partial: Self, _: &mut Budget) -> Result<Self, CompleteError> {
+    Ok(partial)
+  }
+
+  fn complete_value(partial: Self, _: &mut Budget) -> Result<Self, CompleteError> {
+    Ok(partial)
+  }
+}
+
+impl<T> Keep<()> for BTreeSet<T> {
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
+    Ok(())
+  }
+}
+
+impl<F: Flavor, T> Encodable<F> for BTreeSet<T>
+where
+  T: Encodable<F> + Selectable<Selector = (), Null = Never>,
+  <T as Encodable<F>>::Element: KeyMarker,
+{
+  type Value = SetMarker<<T as Encodable<F>>::Element>;
+  type Single = SetMarker<<T as Encodable<F>>::Element>;
+  type Element = SetMarker<<T as Encodable<F>>::Element>;
+  const STREAM_ELEMENT: Option<F::WireType> = <<T as Encodable<F>>::Single as Wire<F>>::WIRE_TYPE;
+}
+
+impl<T> EachRef<T> for BTreeSet<T> {
+  #[inline]
+  fn each<X>(&self, f: impl FnMut(&T) -> Result<(), X>) -> Result<(), X> {
+    self.iter().try_for_each(f)
+  }
+}
+
+/// Puts elements into a set, and refuses one that comes twice, where `refuse` says so.
+struct Unique<'s, T> {
+  set: &'s mut BTreeSet<T>,
+  refuse: bool,
+}
+
+impl<'s, T> Unique<'s, T> {
+  fn new<F: Flavor>(set: &'s mut BTreeSet<T>, cx: &DecodeCx<'_, F>) -> Self {
+    Self {
+      set,
+      refuse: cx.has(Flags::ERR_ON_DUPLICATED_KEYS),
+    }
+  }
+}
+
+impl<T: Ord> Put<T> for Unique<'_, T> {
+  const SIZE: usize = size_of::<T>();
+
+  /// A tree has no room to make ahead.
+  #[inline]
+  fn reserve(&mut self, _: usize) {}
+
+  #[inline]
+  fn put(&mut self, item: T, at: usize) -> Result<(), DecodeError> {
+    if self.set.insert(item) || !self.refuse {
+      Ok(())
+    } else {
+      Err(DecodeError::new(DecodeErrorKind::DuplicateElement, at))
+    }
+  }
+}
+
+impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M> + Ord> Decode<'de, F, SetMarker<M>>
+  for BTreeSet<T>
+{
+  fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+    let mut set = BTreeSet::new();
+    let put = Unique::new(&mut set, cx);
+    F::read_list::<M, _>(r, &mut Each::new(T::null, T::decode, put), cx)?;
+    Ok(set)
+  }
+}
+
+impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M> + Ord> PartialDecode<'de, F, SetMarker<M>>
+  for BTreeSet<T>
+{
+  fn partial_decode(
+    r: &mut F::Reader<'de>,
+    _: &(),
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
+    <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)
+  }
+}
+
+impl<'a, F: Flavor, T: Ord> Grow<'a, F, T> for BTreeSet<T> {
+  fn grow(
+    container: &mut Option<Self>,
+    item: T,
+    at: usize,
+    _: F::Record<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<(), DecodeError> {
+    cx.budget().charge_elements(1, size_of::<T>(), at)?;
+    Unique::new(container.get_or_insert_default(), cx).put(item, at)
+  }
+
+  fn join(
+    mut self,
+    more: Self,
+    at: usize,
+    _: F::Record<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self, DecodeError> {
+    // One by one, and not by `append`, which walks all of `self` each time.
+    let mut put = Unique::new(&mut self, cx);
+    more.into_iter().try_for_each(|item| put.put(item, at))?;
+    Ok(self)
+  }
+}
+
+/// From any borrowed list of elements that become `T`. A repeat is refused at the offset 0, because a
+/// conversion reads no input.
+impl<F: Flavor, T: Ord, L: IntoOwnedList<F, T>> IntoOwnedShape<F, BTreeSet<T>> for L {
+  fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<BTreeSet<T>, DecodeError> {
+    cx.charge_copy(<L as IntoOwnedList<F, T>>::len(self), size_of::<T>())?;
+    let mut set = BTreeSet::new();
+    let mut put = Unique::new(&mut set, cx);
+    <L as IntoOwnedList<F, T>>::each_owned(self, cx, |item| put.put(item, 0))?;
+    Ok(set)
+  }
+}
+
+/// It borrows as a list does.
+impl<F: Flavor, T> Shape<F> for BTreeSet<T>
+where
+  T: Shape<F> + OwnedShape<Partial = T> + Selectable<Selector = (), Null = Never> + Ord,
+  <T as Encodable<F>>::Element: KeyMarker,
+{
+  type Ref<'a>
+    = T::ListRef<'a>
+  where
+    Self: 'a;
+  type PartialRef<'a>
+    = T::PartialListRef<'a>
+  where
+    Self: 'a;
+  type PartialRefValue<'a>
+    = T::PartialListRef<'a>
+  where
+    Self: 'a;
+  vec_lists!();
+  one_form!(F);
+
+  fn decode_ref<'a>(
+    r: &mut F::Reader<'a>,
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::Ref<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    <T::ListRef<'a> as ReadList<'a, F, <T as Encodable<F>>::Element, T::Ref<'a>>>::read(
+      r,
+      T::null_ref,
+      T::decode_ref_element,
+      cx,
+    )
+  }
+
+  fn decode_partial_ref<'a>(
+    r: &mut F::Reader<'a>,
+    _: &(),
+    cx: &mut DecodeCx<'_, F>,
+  ) -> Result<Self::PartialRefValue<'a>, DecodeError>
+  where
+    Self: 'a,
+  {
+    <T::PartialListRef<'a> as ReadList<'a, F, <T as Encodable<F>>::Element, T::PartialRef<'a>>>::read(
+      r,
+      T::null_partial_ref,
+      |r, cx| T::decode_partial_ref_element(r, &(), cx),
+      cx,
+    )
   }
 }

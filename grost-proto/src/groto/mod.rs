@@ -4,6 +4,7 @@ pub mod encoding;
 mod flavor;
 mod key;
 mod leaf;
+mod map;
 mod numbers;
 mod out;
 mod reader;

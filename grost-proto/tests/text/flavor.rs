@@ -1,8 +1,9 @@
-//! `Json`, a text flavor. A list is one array, a null is `null`, and no text is escaped on the way
-//! out. It shows that the traits take a second flavor from another crate.
+//! `Json`, a text flavor. A list is one array, a map is one object, a null is `null`, and no text is
+//! escaped on the way out. It shows that the traits take a second flavor from another crate.
 
+use core::convert::Infallible;
 use grost_proto::{
-  codec::{Decode, Elements, Encode, ItemWriter, PartialDecode, PartialEncode},
+  codec::{Decode, Elements, Encode, Entries, ItemWriter, PartialDecode, PartialEncode},
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, Edited, EncodeError, Rejected},
   flavor::Flavor,
@@ -122,6 +123,33 @@ where
   Ok(())
 }
 
+fn object<'e, KM, VM, K, V, W, I>(
+  entries: I,
+  how: &W,
+  out: &mut String,
+  cx: &mut WriteCx<'_, Json>,
+) -> Result<(), EncodeError>
+where
+  KM: Wire<Json>,
+  VM: Wire<Json>,
+  K: Encode<Json, KM> + 'e,
+  V: 'e,
+  W: ItemWriter<Json, VM, V>,
+  I: Iterator<Item = (&'e K, &'e V)>,
+{
+  out.push('{');
+  for (i, (key, value)) in entries.enumerate() {
+    if i > 0 {
+      out.push(',');
+    }
+    <K as Encode<Json, KM>>::encode(key, out, cx)?;
+    out.push(':');
+    how.write(value, out, cx)?;
+  }
+  out.push('}');
+  Ok(())
+}
+
 impl Flavor for Json {
   type WireType = ();
   type Context = Common;
@@ -129,9 +157,12 @@ impl Flavor for Json {
   type Writer<'b> = String;
   /// A text has no view of its numbers: they are collected.
   type NumberList<'a, E: NumberItem + 'a> = Vec<E>;
+  /// An array is never in pieces.
+  type Record<'de> = Infallible;
 
   const NAME: &'static str = "json";
   const LIST: () = ();
+  const MAP: () = ();
 
   fn reader(input: &[u8]) -> Reader<'_> {
     Reader { input, at: 0 }
@@ -207,6 +238,70 @@ impl Flavor for Json {
       r.want(b',')?;
     }
   }
+
+  fn map_len<'e, KM, VM, K, V, W, I>(entries: I, how: &W, cx: &mut SizeCx<'_, Self>) -> usize
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    K: Encode<Self, KM> + 'e,
+    V: 'e,
+    W: ItemWriter<Self, VM, V>,
+    I: Iterator<Item = (&'e K, &'e V)> + Clone,
+  {
+    let mut out = String::new();
+    let cx = &mut WriteCx::new(cx.context());
+    let written = object::<KM, VM, K, V, W, I>(entries, how, &mut out, cx);
+    assert!(written.is_ok());
+    out.len()
+  }
+
+  fn write_map<'e, KM, VM, K, V, W, I>(
+    entries: I,
+    how: &W,
+    out: &mut String,
+    cx: &mut WriteCx<'_, Self>,
+  ) -> Result<(), EncodeError>
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    K: Encode<Self, KM> + 'e,
+    V: 'e,
+    W: ItemWriter<Self, VM, V>,
+    I: Iterator<Item = (&'e K, &'e V)> + Clone,
+  {
+    object::<KM, VM, K, V, W, I>(entries, how, out, cx)
+  }
+
+  fn read_map<'de, KM, VM, S>(
+    r: &mut Reader<'de>,
+    sink: &mut S,
+    cx: &mut DecodeCx<'_, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    S: Entries<'de, Self>,
+  {
+    r.want(b'{')?;
+    sink.begin(None, r.at, cx)?;
+    if r.eat(b'}') {
+      return Ok(());
+    }
+    loop {
+      sink.key(r, cx)?;
+      r.want(b':')?;
+      let at = r.at;
+      if r.null() {
+        sink.null(at, cx)?;
+      } else {
+        sink.value(r, cx)?;
+      }
+      if r.eat(b'}') {
+        return Ok(());
+      }
+      r.want(b',')?;
+    }
+  }
 }
 
 /// A leaf has no parts, so its partial codec is its codec.
@@ -250,6 +345,7 @@ macro_rules! shape {
       type Value = $marker;
       type Single = $marker;
       type Element = $marker;
+      const STREAM_ELEMENT: Option<()> = None;
     }
 
     impl Shape<Json> for $ty {
@@ -418,12 +514,14 @@ impl Encodable<Json> for str {
   type Value = StringMarker;
   type Single = StringMarker;
   type Element = StringMarker;
+  const STREAM_ELEMENT: Option<()> = None;
 }
 
 impl Encodable<Json> for Cow<'_, str> {
   type Value = StringMarker;
   type Single = StringMarker;
   type Element = StringMarker;
+  const STREAM_ELEMENT: Option<()> = None;
 }
 
 impl<'de: 'a, 'a> Decode<'de, Json, StringMarker> for &'a str {

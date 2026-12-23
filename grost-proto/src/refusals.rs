@@ -365,3 +365,136 @@ pub enum AnArrayWithoutItsLabel {}
 /// }
 /// ```
 pub enum AnEnumOfSixtyFourBits {}
+
+/// A float in a set, behind a type of a user's own that has an order. The schema says what may be an
+/// element, and it says so of the marker.
+///
+/// ```
+/// use grost_proto::{
+///   codec::{Encode, PartialEncode},
+///   context::{SizeCx, WriteCx},
+///   error::EncodeError,
+///   groto::{Groto, Out, encoding::Fixed32},
+///   marker::ScalarMarker,
+///   shape::{Encodable, Never, Selectable},
+/// };
+/// use std::collections::BTreeSet;
+/// type Float = ScalarMarker<f32, Fixed32>;
+/// #[derive(PartialEq, Eq, PartialOrd, Ord)]
+/// struct Ordered(u32);
+/// impl Selectable for Ordered {
+///   type Selector = ();
+///   type Null = Never;
+/// }
+/// impl Encode<Groto, Float> for Ordered {
+///   fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
+///     4
+///   }
+///   fn encode(&self, out: &mut Out<'_>, _: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+///     out.put(&self.0.to_le_bytes())
+///   }
+/// }
+/// impl PartialEncode<Groto, Float> for Ordered {
+///   fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, Groto>) -> usize {
+///     self.encoded_len(cx)
+///   }
+///   fn partial_encode(
+///     &self,
+///     _: &(),
+///     out: &mut Out<'_>,
+///     cx: &mut WriteCx<'_, Groto>,
+///   ) -> Result<(), EncodeError> {
+///     self.encode(out, cx)
+///   }
+/// }
+/// impl Encodable<Groto> for Ordered {
+///   type Value = Float;
+///   type Single = Float;
+///   type Element = Float;
+///   const STREAM_ELEMENT: Option<grost_proto::groto::WireType> = None;
+/// }
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<Vec<Ordered>>();
+/// encodable::<BTreeSet<u32>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{
+///   codec::{Encode, PartialEncode},
+///   context::{SizeCx, WriteCx},
+///   error::EncodeError,
+///   groto::{Groto, Out, encoding::Fixed32},
+///   marker::ScalarMarker,
+///   shape::{Encodable, Never, Selectable},
+/// };
+/// use std::collections::BTreeSet;
+/// type Float = ScalarMarker<f32, Fixed32>;
+/// #[derive(PartialEq, Eq, PartialOrd, Ord)]
+/// struct Ordered(u32);
+/// impl Selectable for Ordered {
+///   type Selector = ();
+///   type Null = Never;
+/// }
+/// impl Encode<Groto, Float> for Ordered {
+///   fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
+///     4
+///   }
+///   fn encode(&self, out: &mut Out<'_>, _: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+///     out.put(&self.0.to_le_bytes())
+///   }
+/// }
+/// impl PartialEncode<Groto, Float> for Ordered {
+///   fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, Groto>) -> usize {
+///     self.encoded_len(cx)
+///   }
+///   fn partial_encode(
+///     &self,
+///     _: &(),
+///     out: &mut Out<'_>,
+///     cx: &mut WriteCx<'_, Groto>,
+///   ) -> Result<(), EncodeError> {
+///     self.encode(out, cx)
+///   }
+/// }
+/// impl Encodable<Groto> for Ordered {
+///   type Value = Float;
+///   type Single = Float;
+///   type Element = Float;
+///   const STREAM_ELEMENT: Option<grost_proto::groto::WireType> = None;
+/// }
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<BTreeSet<Ordered>>();
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum AFloatInASet {}
+
+/// The marker of a float, where a label names the key of a map.
+///
+/// ```
+/// use grost_proto::marker::{StringMarker, key};
+/// const _: () = key::<StringMarker>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{groto::encoding::Fixed32, marker::{ScalarMarker, key}};
+/// const _: () = key::<ScalarMarker<f32, Fixed32>>();
+/// ```
+pub enum AFloatAsAKey {}
+
+/// A key that may be null.
+///
+/// ```
+/// use grost_proto::{groto::Groto, shape::Shape};
+/// use std::collections::BTreeMap;
+/// fn every_shape<T: Shape<Groto>>() {}
+/// every_shape::<BTreeMap<u32, Option<u32>>>();
+/// ```
+///
+/// ```compile_fail,E0271
+/// use grost_proto::{groto::Groto, shape::Shape};
+/// use std::collections::BTreeMap;
+/// fn every_shape<T: Shape<Groto>>() {}
+/// every_shape::<BTreeMap<Option<u32>, u32>>();
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum AKeyThatMayBeNull {}

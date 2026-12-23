@@ -5,6 +5,7 @@
 use std::{
   alloc::{GlobalAlloc, Layout, System},
   cell::Cell,
+  collections::{BTreeMap, BTreeSet},
   hint::black_box,
 };
 
@@ -126,6 +127,18 @@ fn a_count_that_lies_costs_nothing() {
     costs_nothing::<Vec<u32>>(bytes);
   }
   costs_nothing::<Vec<String>>(&[0x02, 0x03, 0x00]);
+
+  for bytes in [
+    &[0x05, 0x02, 1, b'a', 1, b'b'][..],
+    &[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f],
+    &[0x09, 0x01, 1, b'a', 1, 0, 0, 0, 0, 0],
+    &[0x07, 0x01, 6, b'a', 1, 0, 0, 0],
+  ] {
+    costs_nothing::<BTreeMap<String, u32>>(bytes);
+  }
+  costs_nothing::<BTreeMap<String, String>>(&[0x04, 0x02, 1, b'a', 0]);
+  costs_nothing::<BTreeMap<String, Option<u32>>>(&[0x01, 0x01]);
+  costs_nothing::<BTreeSet<u32>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
 }
 
 #[test]

@@ -6,7 +6,15 @@ mod flavor;
 use core::fmt::Debug;
 #[cfg(target_has_atomic = "ptr")]
 use std::sync::Arc;
-use std::{borrow::Cow, boxed::Box, rc::Rc, string::String, vec, vec::Vec};
+use std::{
+  borrow::Cow,
+  boxed::Box,
+  collections::{BTreeMap, BTreeSet},
+  rc::Rc,
+  string::String,
+  vec,
+  vec::Vec,
+};
 
 use flavor::Json;
 use grost_proto::{
@@ -105,6 +113,92 @@ fn a_second_flavor() {
   let boxed = Box::new(vec![Box::new(Some(7_u32)), Box::new(None)]);
   assert_eq!(round_trip::<Json, _>(boxed.clone()), b"[7,null]");
   round_trip::<Groto, _>(boxed);
+
+  let map = BTreeMap::from([(String::from("a"), Some(1_u32)), (String::from("b"), None)]);
+  assert_eq!(round_trip::<Json, _>(map.clone()), br#"{"a":1,"b":null}"#);
+  assert_eq!(
+    round_trip::<Groto, _>(map),
+    [0x0e, 0x05, 1, b'a', 1, b'b', 0x01, 1, 0, 0, 0, 0, 0, 0, 0]
+  );
+
+  let sets = BTreeMap::from([(1_u32, BTreeSet::from([2_u64, 3])), (4, BTreeSet::new())]);
+  assert_eq!(round_trip::<Json, _>(sets.clone()), b"{1:[2,3],4:[]}");
+  round_trip::<Groto, _>(sets);
+}
+
+/// A key that comes twice is refused here too, and a flavor that knows no count charges each entry
+/// when it comes.
+#[test]
+fn a_map_of_a_second_flavor() {
+  type Map = BTreeMap<String, Option<u32>>;
+  let read = |input: &str, memory| {
+    let limits = Limits::DEFAULT.with_element_memory(memory);
+    let context = Common::default().with_limits(limits);
+    <Map as Decode<'_, Json, Single<Json, Map>>>::decode(
+      &mut Json::reader(input.as_bytes()),
+      &mut DecodeCx::new(&context),
+    )
+    .map_err(|error| (error.kind(), error.offset()))
+  };
+  let twice = r#"{"a":1,"a":2}"#;
+  assert_eq!(
+    read(twice, 1 << 20),
+    Err((DecodeErrorKind::DuplicateKey, 7))
+  );
+
+  let two = r#"{"a":1,"b":null}"#;
+  let entry = size_of::<String>() + size_of::<Option<u32>>();
+  assert_eq!(read(two, 2 * entry).unwrap().len(), 2);
+  assert_eq!(
+    read(two, 2 * entry - 1),
+    Err((DecodeErrorKind::MemoryLimit, 7))
+  );
+}
+
+/// A set and a map of borrows are written as their owned twins are, in either flavor.
+#[test]
+fn what_borrows_in_a_container() {
+  fn both<A, B>(borrowed: &A, owned: &B)
+  where
+    A: Encodable<Json> + Encodable<Groto>,
+    B: Encodable<Json> + Encodable<Groto>,
+  {
+    assert_eq!(bytes::<Json, A>(borrowed), bytes::<Json, B>(owned));
+    assert_eq!(bytes::<Groto, A>(borrowed), bytes::<Groto, B>(owned));
+  }
+  let numbers = BTreeSet::from([1_u32, 300]);
+  both::<BTreeSet<&u32>, _>(&numbers.iter().collect(), &numbers);
+
+  type Borrowed<'a> = BTreeMap<&'a str, Option<&'a str>>;
+  let owned = BTreeMap::from([
+    (String::from("a"), Some(String::from("x"))),
+    (String::from("b"), None),
+  ]);
+  let borrowed: Borrowed<'_> = owned
+    .iter()
+    .map(|(key, value)| (key.as_str(), value.as_deref()))
+    .collect();
+  both(&borrowed, &owned);
+
+  // The map is read as it stands, and all of it points into the input.
+  macro_rules! lent {
+    ($f:ty) => {{
+      let input = bytes::<$f, Borrowed<'_>>(&borrowed);
+      let context = <$f as Flavor>::Context::default();
+      let read = <Borrowed<'_> as Decode<'_, $f, Single<$f, Borrowed<'_>>>>::decode(
+        &mut <$f as Flavor>::reader(&input),
+        &mut DecodeCx::new(&context),
+      )
+      .unwrap();
+      assert_eq!(read, borrowed);
+      let texts = read.iter().flat_map(|(key, value)| [Some(*key), *value]);
+      for text in texts.flatten() {
+        assert!(input.as_ptr_range().contains(&text.as_ptr()));
+      }
+    }};
+  }
+  lent!(Json);
+  lent!(Groto);
 }
 
 /// What points to a value is written as the value is, by either flavor.

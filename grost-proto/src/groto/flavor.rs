@@ -1,8 +1,8 @@
 use core::borrow::Borrow;
 
-use super::{Out, Reader, WireType};
+use super::{Out, Reader, WireType, map};
 use crate::{
-  codec::{Elements, ItemWriter},
+  codec::{Elements, Encode, Entries, ItemWriter},
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
   flavor::Flavor,
@@ -197,6 +197,51 @@ impl Flavor for Groto {
   {
     Packed::open::<M>(r)?.read::<M, S>(sink, cx)
   }
+
+  #[inline]
+  fn map_len<'e, KM, VM, K, V, W, I>(entries: I, how: &W, cx: &mut SizeCx<'_, Self>) -> usize
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    K: Encode<Self, KM> + 'e,
+    V: 'e,
+    W: ItemWriter<Self, VM, V>,
+    I: Iterator<Item = (&'e K, &'e V)> + Clone,
+  {
+    map::size::<KM, VM, K, V, W, I>(entries, how, cx)
+  }
+
+  #[inline]
+  fn write_map<'e, KM, VM, K, V, W, I>(
+    entries: I,
+    how: &W,
+    out: &mut Out<'_>,
+    cx: &mut WriteCx<'_, Self>,
+  ) -> Result<(), EncodeError>
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    K: Encode<Self, KM> + 'e,
+    V: 'e,
+    W: ItemWriter<Self, VM, V>,
+    I: Iterator<Item = (&'e K, &'e V)> + Clone,
+  {
+    map::write::<KM, VM, K, V, W, I>(entries, how, out, cx)
+  }
+
+  #[inline]
+  fn read_map<'de, KM, VM, S>(
+    r: &mut Reader<'de>,
+    sink: &mut S,
+    cx: &mut DecodeCx<'_, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    KM: Wire<Self>,
+    VM: Wire<Self>,
+    S: Entries<'de, Self>,
+  {
+    map::read::<KM, VM, S>(r, sink, cx)
+  }
 }
 
 /// The number in front of the elements. Where an element may be null, its lowest bit says whether one
@@ -268,15 +313,8 @@ where
     let stated = u32::try_from(count).map_err(|_| EncodeError::TooLong)?;
     out.varint64(header(stated.into(), M::NULLABLE, nulls))?;
     if nulls {
-      out.put_with(count.div_ceil(8), |bits| {
-        for (i, item) in items.clone().enumerate() {
-          if how.present(item.borrow())
-            && let Some(byte) = bits.get_mut(i / 8)
-          {
-            *byte |= 1 << (i % 8);
-          }
-        }
-      })?;
+      let present = items.clone().map(|item| how.present(item.borrow()));
+      put_bitmap(out, count, present)?;
     }
     let mut written = 0_usize;
     for item in items {
@@ -289,6 +327,64 @@ where
       Err(EncodeError::SizeMismatch)
     }
   })
+}
+
+/// Writes a bitmap of `count` bits. `present` can be longer or shorter than that: somebody who gives
+/// other elements each time is found out behind the elements.
+pub(super) fn put_bitmap(
+  out: &mut Out<'_>,
+  count: usize,
+  present: impl Iterator<Item = bool>,
+) -> Result<(), EncodeError> {
+  out.put_with(count.div_ceil(8), |bits| {
+    for (i, present) in present.enumerate() {
+      if present && let Some(byte) = bits.get_mut(i / 8) {
+        *byte |= 1 << (i % 8);
+      }
+    }
+  })
+}
+
+/// What stands in front of the elements of a container, or of the keys of a map.
+pub(super) struct Header {
+  pub(super) count: usize,
+  /// Whether an element is null, and so whether there is a bitmap.
+  pub(super) nulls: bool,
+  /// Where it stands.
+  pub(super) at: usize,
+}
+
+impl Header {
+  /// `M` is the marker of what can be null: of an element, or of a map's value.
+  pub(super) fn read<M: Wire<Groto>>(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    let at = r.offset();
+    let refused = |kind| DecodeError::new(kind, at);
+    let (count, nulls) = if M::NULLABLE {
+      let header = r.varint64()?;
+      let count =
+        u32::try_from(header >> 1).map_err(|_| refused(DecodeErrorKind::IntegerOverflow))?;
+      (count, header & 1 == 1)
+    } else {
+      (r.varint32()?, false)
+    };
+    if nulls && count == 0 {
+      return Err(refused(DecodeErrorKind::NullsInEmptyContainer));
+    }
+    // Where a `usize` cannot hold the count, no input is that long either.
+    let count = usize::try_from(count).map_err(|_| refused(DecodeErrorKind::LengthMismatch))?;
+    Ok(Self { count, nulls, at })
+  }
+
+  /// The bitmap, if there is one.
+  pub(super) fn bitmap<'de>(&self, r: &mut Reader<'de>) -> Result<Option<&'de [u8]>, DecodeError> {
+    self.nulls.then(|| bitmap(r, self.count)).transpose()
+  }
+
+  /// The count does not fit the bytes behind it.
+  #[inline]
+  pub(super) const fn mismatch(&self) -> DecodeError {
+    DecodeError::new(DecodeErrorKind::LengthMismatch, self.at)
+  }
 }
 
 /// A packed list whose header and bitmap are checked, and whose count fits its bytes.
@@ -307,26 +403,9 @@ impl<'de> Packed<'de> {
   /// Reads everything in front of the elements, and passes over the whole list.
   pub(super) fn open<M: Wire<Groto>>(r: &mut Reader<'de>) -> Result<Self, DecodeError> {
     let mut values = r.delimited()?;
-    let at = values.offset();
-    let refused = |kind| DecodeError::new(kind, at);
-    let (count, nulls) = if M::NULLABLE {
-      let header = values.varint64()?;
-      let count =
-        u32::try_from(header >> 1).map_err(|_| refused(DecodeErrorKind::IntegerOverflow))?;
-      (count, header & 1 == 1)
-    } else {
-      (values.varint32()?, false)
-    };
-    if nulls && count == 0 {
-      return Err(refused(DecodeErrorKind::NullsInEmptyContainer));
-    }
-    // Where a `usize` cannot hold the count, no input is that long either.
-    let count = usize::try_from(count).map_err(|_| refused(DecodeErrorKind::LengthMismatch))?;
-    let validity = if nulls {
-      Some(bitmap(&mut values, count)?)
-    } else {
-      None
-    };
+    let header = Header::read::<M>(&mut values)?;
+    let validity = header.bitmap(&mut values)?;
+    let count = header.count;
     let left = values.rest().len();
     let fits = match M::FIXED {
       Some(width) => count.checked_mul(width) == Some(left),
@@ -335,11 +414,11 @@ impl<'de> Packed<'de> {
         .is_some_and(|least| least <= left),
     };
     if !fits {
-      return Err(refused(DecodeErrorKind::LengthMismatch));
+      return Err(header.mismatch());
     }
     Ok(Self {
       count,
-      at,
+      at: header.at,
       validity,
       values,
     })
@@ -369,14 +448,7 @@ impl<'de> Packed<'de> {
       }
       sink.null(null_slot::<M>(&mut values)?, cx)?;
     }
-    if values.is_empty() {
-      Ok(())
-    } else {
-      Err(DecodeError::new(
-        DecodeErrorKind::LengthMismatch,
-        values.offset(),
-      ))
-    }
+    nothing_left(&values)
   }
 
   /// Checks the slot of each null, and tells `f` where it begins. It passes over the other elements,
@@ -403,9 +475,22 @@ impl<'de> Packed<'de> {
   }
 }
 
+/// Refuses what is left behind the last element.
+#[inline]
+pub(super) fn nothing_left(r: &Reader<'_>) -> Result<(), DecodeError> {
+  if r.is_empty() {
+    Ok(())
+  } else {
+    Err(DecodeError::new(
+      DecodeErrorKind::LengthMismatch,
+      r.offset(),
+    ))
+  }
+}
+
 /// Passes over the slot of a null, and says where it begins.
 #[inline]
-fn null_slot<M: Wire<Groto>>(values: &mut Reader<'_>) -> Result<usize, DecodeError> {
+pub(super) fn null_slot<M: Wire<Groto>>(values: &mut Reader<'_>) -> Result<usize, DecodeError> {
   let at = values.offset();
   let zeros = values.take(Groto::null_len::<M>())?;
   if zeros.iter().any(|byte| *byte != 0) {
@@ -415,7 +500,7 @@ fn null_slot<M: Wire<Groto>>(values: &mut Reader<'_>) -> Result<usize, DecodeErr
 }
 
 #[inline]
-fn is_set(bits: &[u8], i: usize) -> bool {
+pub(super) fn is_set(bits: &[u8], i: usize) -> bool {
   bits
     .get(i / 8)
     .is_some_and(|byte| (byte >> (i % 8)) & 1 == 1)

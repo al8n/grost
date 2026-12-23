@@ -203,6 +203,72 @@ fn more_elements_than_before() {
   }
 }
 
+type Entry = (u32, Option<u32>);
+
+/// The entries of a map that is another one each time that somebody clones the walk.
+struct MapWalk<'e> {
+  /// What each clone sees, in turn.
+  before: [&'e [Entry]; 3],
+  clones: Cell<usize>,
+  entries: slice::Iter<'e, Entry>,
+}
+
+impl Clone for MapWalk<'_> {
+  fn clone(&self) -> Self {
+    let turn = self.clones.get();
+    self.clones.set(turn + 1);
+    Self {
+      before: self.before,
+      clones: Cell::new(0),
+      entries: self.before[turn].iter(),
+    }
+  }
+}
+
+impl<'e> Iterator for MapWalk<'e> {
+  type Item = (&'e u32, &'e Option<u32>);
+
+  fn next(&mut self) -> Option<Self::Item> {
+    self.entries.next().map(|entry| (&entry.0, &entry.1))
+  }
+}
+
+fn write_walk<'e>(before: [&'e [Entry]; 3], values: &'e [Entry]) -> Result<Vec<u8>, EncodeError> {
+  let walk = MapWalk {
+    before,
+    clones: Cell::new(0),
+    entries: values.iter(),
+  };
+  let context = Context::default();
+  let mut memory = [0; 256];
+  Out::fill(&mut memory[..], |out| {
+    let cx = &mut WriteCx::new(&context);
+    Groto::write_map::<Number, NullMarker<Number>, _, _, _, _>(walk, &Whole, out, cx)
+  })
+  .map(|written| written.to_vec())
+}
+
+/// A map is walked for its count, its keys, its bitmap and its values. The count tells behind each
+/// column.
+#[test]
+fn a_map_that_changes_between_the_walks() {
+  let one: &[Entry] = &[(1, None)];
+  let two: &[Entry] = &[(1, None), (2, Some(3))];
+  let nine: &[Entry] = &[(1, Some(3)); 9];
+  let right = write_walk([two; 3], two);
+  assert_eq!(right.unwrap(), [0x06, 0x05, 1, 2, 0b10, 0, 3]);
+  for (before, values) in [
+    ([two, one, two], two),
+    ([one, two, one], one),
+    ([two; 3], one),
+    ([one; 3], two),
+    // The bitmap has room for eight.
+    ([two, two, nine], nine),
+  ] {
+    assert_eq!(write_walk(before, values), Err(EncodeError::SizeMismatch));
+  }
+}
+
 /// Writes one byte, and leaves a writer behind that has written as much as the one that it was given,
 /// over other memory.
 struct Replacing;
