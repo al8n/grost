@@ -337,6 +337,79 @@ fn what_completing_costs() {
   assert!((COUNT..=COUNT + 1).contains(&times), "{times}");
 }
 
+/// Six numbers and a skipped field, which is aligned to more than they are.
+#[derive(Debug, Clone, PartialEq)]
+struct Six {
+  numbers: [u8; 6],
+  cache: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct PartialSix {
+  numbers: [Option<u8>; 6],
+}
+
+impl Selectable for Six {
+  type Selector = ();
+  type Null = Never;
+}
+
+impl Keep<()> for PartialSix {
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
+    Ok(())
+  }
+}
+
+impl OwnedShape for Six {
+  type Partial = PartialSix;
+  type PartialValue = PartialSix;
+
+  fn into_partial(self) -> PartialSix {
+    PartialSix {
+      numbers: self.numbers.map(Some),
+    }
+  }
+
+  fn into_partial_value(self) -> Option<PartialSix> {
+    Some(self.into_partial())
+  }
+
+  fn complete(partial: PartialSix, _: &mut Budget) -> Result<Self, CompleteError> {
+    let mut numbers = [0; 6];
+    for (number, given) in numbers.iter_mut().zip(partial.numbers) {
+      *number = given.ok_or(Incomplete::new("Six.numbers"))?;
+    }
+    Ok(Self { numbers, cache: 0 })
+  }
+
+  fn complete_value(partial: PartialSix, budget: &mut Budget) -> Result<Self, CompleteError> {
+    Self::complete(partial, budget)
+  }
+}
+
+/// A list is completed in the memory of the partial one, or in room for exactly its elements.
+#[test]
+fn where_a_list_is_completed() {
+  const COUNT: usize = 1_000;
+
+  let list = vec![7_u32; COUNT];
+  let (whole, allocated) = counted(|| <Vec<u32>>::complete(list, &mut budget(0)));
+  assert_eq!(whole.unwrap(), [7; COUNT]);
+  assert_eq!(allocated, (0, 0));
+
+  // The whole is smaller, and an allocator does not take its memory back with another alignment.
+  assert!(size_of::<Six>() < size_of::<PartialSix>());
+  assert!(align_of::<Six>() > align_of::<PartialSix>());
+  let six = Six {
+    numbers: [1, 2, 3, 4, 5, 6],
+    cache: 0,
+  };
+  let list = vec![six.clone().into_partial(); COUNT];
+  let (whole, allocated) = counted(|| <Vec<Six>>::complete(list, &mut budget(0)));
+  assert_eq!(whole.unwrap(), vec![six; COUNT]);
+  assert_eq!(allocated, (1, COUNT * size_of::<Six>()));
+}
+
 #[test]
 fn a_row_that_lacks_its_id() {
   let refused = Row::complete(PartialRow { id: None }, &mut Budget::default()).unwrap_err();
