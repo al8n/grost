@@ -1,0 +1,27 @@
+[package]
+name = "grost-grammar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The `#[grost(..)]` attribute grammar, shared by the derive and by a schema compiler."
+keywords = ["codec", "attribute", "parser", "derive"]
+categories = ["development-tools::procedural-macro-helpers", "parser-implementations"]
+# Not published before the rest of grost is.
+publish = false
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "3", features = ["full", "extra-traits"] }
+
+[dev-dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
