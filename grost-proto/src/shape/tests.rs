@@ -13,6 +13,9 @@ use crate::{
   testing::{Single, borrow, read, read_within, refusals, same, written, written_part},
 };
 
+/// What an `Rc` and an `Arc` allocate beside their value.
+type Counters = [usize; 2];
+
 /// The bytes of a value of which nothing is known but how it is written.
 fn bytes<T: Encodable<Groto> + ?Sized>(value: &T) -> Vec<u8> {
   let bytes = written::<Single<T>, T>(value);
@@ -129,10 +132,11 @@ fn what_a_missing_field_is_charged() {
   costs::<Option<u32>>(0);
   costs::<Option<Box<u32>>>(0);
   costs::<Box<Option<u32>>>(inside);
-  costs::<Rc<Option<u32>>>(inside);
+  let shared = size_of::<(Counters, Option<u32>)>();
+  costs::<Rc<Option<u32>>>(shared);
   #[cfg(target_has_atomic = "ptr")]
-  costs::<Arc<Option<u32>>>(inside);
-  costs::<Box<Rc<Option<u32>>>>(pointer + inside);
+  costs::<Arc<Option<u32>>>(shared);
+  costs::<Box<Rc<Option<u32>>>>(pointer + shared);
 }
 
 /// A `Cow` is read as a copy, so one that is `'static` can be a field of a type that owns its data.
@@ -220,7 +224,13 @@ fn what_is_charged() {
     1_000 * (pointer + 4),
     1_000 * (pointer + 4),
   );
-  costs(Rc::new(7_u32), 4, 4);
+  costs(Rc::new(7_u32), 4, size_of::<(Counters, u32)>());
+  #[cfg(target_has_atomic = "ptr")]
+  costs(Arc::new(7_u8), 1, size_of::<(Counters, u8)>());
+  costs(Box::<str>::from("ab"), 0, 2);
+  costs(Rc::<str>::from("ab"), 0, size_of::<Counters>() + 2);
+  #[cfg(target_has_atomic = "ptr")]
+  costs(Arc::<str>::from("ab"), 0, size_of::<Counters>() + 2);
   costs(
     vec![Box::new(7_u64); 1_000],
     1_000 * (size_of::<Box<u64>>() + 8),
@@ -233,15 +243,23 @@ fn what_is_charged() {
   );
 }
 
-/// A thousand nulls need `cost` bytes in every shape. With one less the last of them is refused, at
-/// its slot of `slot` bytes.
+/// A thousand nulls need `cost` bytes in both shapes that own, and `borrowed` in both that borrow.
+/// With one less the last of them is refused, at its slot of `slot` bytes.
 #[track_caller]
-fn nulls_cost<T: Shape<Groto> + 'static>(null: impl Fn() -> T, slot: usize, cost: usize) {
+fn nulls_cost<T: Shape<Groto> + 'static>(
+  null: impl Fn() -> T,
+  slot: usize,
+  cost: usize,
+  borrowed: usize,
+) {
   let list: Vec<T> = (0..1_000).map(|_| null()).collect();
   let input = bytes(&list);
-  assert_eq!(refusals::<Vec<T>>(&input, cost), [None; 4]);
-  let last = (DecodeErrorKind::MemoryLimit, input.len() - slot);
-  assert_eq!(refusals::<Vec<T>>(&input, cost - 1), [Some(last); 4]);
+  let last = Some((DecodeErrorKind::MemoryLimit, input.len() - slot));
+  for (shapes, cost) in [(0..2, cost), (2..4, borrowed)] {
+    let refusals = |memory| refusals::<Vec<T>>(&input, memory);
+    assert_eq!(refusals(cost)[shapes.clone()], [None; 2]);
+    assert_eq!(refusals(cost - 1)[shapes], [last; 2]);
+  }
 }
 
 /// A null costs a bit and its slot in the input. In a pointer it takes what the pointer holds.
@@ -249,18 +267,14 @@ fn nulls_cost<T: Shape<Groto> + 'static>(null: impl Fn() -> T, slot: usize, cost
 fn what_a_null_is_charged() {
   let pointer = size_of::<Box<u32>>();
   let inside = size_of::<Option<u32>>();
-  nulls_cost(|| Box::new(None::<u32>), 4, 1_000 * (pointer + inside));
-  nulls_cost(|| Rc::new(None::<u32>), 4, 1_000 * (pointer + inside));
-  nulls_cost(
-    || Box::new(Box::new(None::<u32>)),
-    4,
-    1_000 * (2 * pointer + inside),
-  );
-  nulls_cost(
-    || Box::new(None::<u64>),
-    8,
-    1_000 * (size_of::<Box<u64>>() + size_of::<Option<u64>>()),
-  );
+  let boxed = 1_000 * (pointer + inside);
+  nulls_cost(|| Box::new(None::<u32>), 4, boxed, boxed);
+  let shared = 1_000 * (pointer + size_of::<(Counters, Option<u32>)>());
+  nulls_cost(|| Rc::new(None::<u32>), 4, shared, boxed);
+  let twice = 1_000 * (2 * pointer + inside);
+  nulls_cost(|| Box::new(Box::new(None::<u32>)), 4, twice, twice);
+  let wide = 1_000 * (size_of::<Box<u64>>() + size_of::<Option<u64>>());
+  nulls_cost(|| Box::new(None::<u64>), 8, wide, wide);
 
   // Outside of the pointer it takes no more than its place in the list.
   let list: Vec<Option<Box<u64>>> = vec![None; 1_000];

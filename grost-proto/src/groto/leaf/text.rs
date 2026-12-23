@@ -72,6 +72,7 @@ mod owned {
     IntoOwnedShape, Shape,
     leaf::leaf_partial_decode,
     list::{one_form, vec_lists},
+    pointer::Counted,
   };
 
   /// How a type that holds a `str` is written.
@@ -105,16 +106,17 @@ mod owned {
   written_text!(String, Cow<'_, str>);
 
   /// How a text that owns its bytes is read: from any input, and as a copy. It borrows as a `&str`.
+  /// `$beside` is what the type allocates beside the bytes.
   ///
   /// The type is written twice. The return type of a function cannot say `'_` for a lifetime of its
   /// impl, so the second time a lifetime has a name.
   macro_rules! owned_text {
-    ($($ty:ty, [$($lifetime:lifetime)?] $named:ty: |$text:ident| $from:expr;)*) => {$(
+    ($($ty:ty, [$($lifetime:lifetime)?] $named:ty, $beside:ty: |$text:ident| $from:expr;)*) => {$(
       impl<'de> Decode<'de, Groto, StringMarker> for $ty {
         fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
           let at = r.offset();
           let $text = <&'de str as Decode<'de, Groto, StringMarker>>::decode(r, cx)?;
-          cx.budget().charge_elements($text.len(), 1, at)?;
+          cx.budget().charge_elements($text.len() + size_of::<$beside>(), 1, at)?;
           Ok($from)
         }
       }
@@ -124,7 +126,7 @@ mod owned {
       impl<$($lifetime)?> IntoOwnedShape<Groto, $named> for &str {
         fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<$named, DecodeError> {
           let $text: &str = self;
-          cx.charge_copy($text.len(), 1)?;
+          cx.charge_copy($text.len() + size_of::<$beside>(), 1)?;
           Ok($from)
         }
       }
@@ -171,14 +173,14 @@ mod owned {
     )*};
   }
   owned_text! {
-    String, [] String: |text| String::from(text);
-    Cow<'_, str>, ['t] Cow<'t, str>: |text| Cow::Owned(String::from(text));
-    Box<str>, [] Box<str>: |text| Box::from(text);
-    Rc<str>, [] Rc<str>: |text| Rc::from(text);
+    String, [] String, (): |text| String::from(text);
+    Cow<'_, str>, ['t] Cow<'t, str>, (): |text| Cow::Owned(String::from(text));
+    Box<str>, [] Box<str>, (): |text| Box::from(text);
+    Rc<str>, [] Rc<str>, Counted<()>: |text| Rc::from(text);
   }
   // What points to a `str` is written by the impls of the pointers, as `Selectable` is.
   #[cfg(target_has_atomic = "ptr")]
   owned_text! {
-    Arc<str>, [] Arc<str>: |text| Arc::from(text);
+    Arc<str>, [] Arc<str>, Counted<()>: |text| Arc::from(text);
   }
 }

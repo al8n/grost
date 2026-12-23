@@ -6,6 +6,7 @@ use std::{
   alloc::{GlobalAlloc, Layout, System},
   cell::Cell,
   hint::black_box,
+  rc::Rc,
 };
 
 use grost_proto::{
@@ -169,6 +170,25 @@ fn a_missing_pointer() {
   let (refused, allocated) = counted(|| Field::absent(&mut budget(size - 1)));
   assert_eq!(refused, Err(CompleteError::MemoryLimit));
   assert_eq!(allocated, (0, 0));
+}
+
+/// An `Rc` takes room for two counters beside its value, and pays for it.
+#[test]
+fn a_shared_pointer_pays_for_its_counters() {
+  let cost = size_of::<([usize; 2], u8)>();
+  let (read_back, allocated) = counted(|| read::<Rc<u8>>(&[7], &within(cost)));
+  assert_eq!(read_back, Ok(Rc::new(7)));
+  assert_eq!(allocated, (1, cost));
+  let (refused, allocated) = counted(|| read::<Rc<u8>>(&[7], &within(cost - 1)).err());
+  assert_eq!(
+    refused,
+    Some(DecodeError::new(DecodeErrorKind::MemoryLimit, 0))
+  );
+  assert_eq!(allocated, (0, 0));
+
+  // Between the two shapes the counters stay as many as they were.
+  let (whole, _) = counted(|| <Rc<u8>>::complete(Rc::new(7), &mut budget(0)));
+  assert_eq!(whole, Ok(Rc::new(7)));
 }
 
 /// A message by hand, as a generator would write it. The format does not know its `cache`.

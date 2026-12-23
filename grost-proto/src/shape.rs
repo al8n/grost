@@ -22,7 +22,7 @@ use crate::{
 pub(crate) mod leaf;
 pub(crate) mod list;
 mod option;
-mod pointer;
+pub(crate) mod pointer;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;
 
