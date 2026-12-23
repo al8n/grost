@@ -150,21 +150,36 @@ grost_proto::message_parts! {
 }
 
 impl Keep<UserSelector> for PartialUser {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &UserSelector) -> Result<(), Edited> {
-    keep_field(&mut self.id, sel.want_id())?;
-    keep_field(&mut self.name, sel.want_name())?;
-    keep_field(&mut self.nick, sel.want_nick())?;
-    keep_field(&mut self.admin, sel.want_admin())?;
+    let Self {
+      id,
+      name,
+      nick,
+      admin,
+    } = self;
+    keep_field(id, sel.want_id())?;
+    keep_field(name, sel.want_name())?;
+    keep_field(nick, sel.want_nick())?;
+    keep_field(admin, sel.want_admin())?;
     Ok(())
   }
 }
 
 impl Keep<UserSelector> for PartialUserRef<'_> {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &UserSelector) -> Result<(), Edited> {
-    keep_field(&mut self.id, sel.want_id())?;
-    keep_field(&mut self.name, sel.want_name())?;
-    keep_field(&mut self.nick, sel.want_nick())?;
-    keep_field(&mut self.admin, sel.want_admin())?;
+    let Self {
+      id,
+      name,
+      nick,
+      admin,
+      __meta: _,
+    } = self;
+    keep_field(id, sel.want_id())?;
+    keep_field(name, sel.want_name())?;
+    keep_field(nick, sel.want_nick())?;
+    keep_field(admin, sel.want_admin())?;
     Ok(())
   }
 }
@@ -193,11 +208,18 @@ fn field_of(key: Key) -> Option<(UserIndex, Form)> {
 impl WriteFields for User {
   type Selector = UserSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
-    to.field::<SingleOf<String>, _>(&NAME, Some(&self.name), sel.want_name())?;
-    to.field::<SingleOf<Option<String>>, _>(&NICK, Some(&self.nick), sel.want_nick())?;
-    to.field::<SingleOf<bool>, _>(&ADMIN, Some(&self.admin), sel.want_admin())?;
+    let Self {
+      id,
+      name,
+      nick,
+      admin,
+    } = self;
+    to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
+    to.field::<SingleOf<String>, _>(&NAME, Some(name), sel.want_name())?;
+    to.field::<SingleOf<Option<String>>, _>(&NICK, Some(nick), sel.want_nick())?;
+    to.field::<SingleOf<bool>, _>(&ADMIN, Some(admin), sel.want_admin())?;
     Ok(())
   }
 }
@@ -205,11 +227,18 @@ impl WriteFields for User {
 impl WriteFields for PartialUser {
   type Selector = UserSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<ValueOf<u32>, _>(&ID, self.id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<String>, _>(&NAME, self.name.as_ref(), sel.want_name())?;
-    to.field::<ValueOf<Option<String>>, _>(&NICK, self.nick.as_ref(), sel.want_nick())?;
-    to.field::<ValueOf<bool>, _>(&ADMIN, self.admin.as_ref(), sel.want_admin())?;
+    let Self {
+      id,
+      name,
+      nick,
+      admin,
+    } = self;
+    to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
+    to.field::<ValueOf<String>, _>(&NAME, name.as_ref(), sel.want_name())?;
+    to.field::<ValueOf<Option<String>>, _>(&NICK, nick.as_ref(), sel.want_nick())?;
+    to.field::<ValueOf<bool>, _>(&ADMIN, admin.as_ref(), sel.want_admin())?;
     Ok(())
   }
 }
@@ -217,11 +246,19 @@ impl WriteFields for PartialUser {
 impl WriteFields for UserRef<'_> {
   type Selector = UserSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
-    to.field::<SingleOf<String>, _>(&NAME, Some(&self.name), sel.want_name())?;
-    to.field::<SingleOf<Option<String>>, _>(&NICK, Some(&self.nick), sel.want_nick())?;
-    to.field::<SingleOf<bool>, _>(&ADMIN, Some(&self.admin), sel.want_admin())?;
+    let Self {
+      id,
+      name,
+      nick,
+      admin,
+      __meta: _,
+    } = self;
+    to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
+    to.field::<SingleOf<String>, _>(&NAME, Some(name), sel.want_name())?;
+    to.field::<SingleOf<Option<String>>, _>(&NICK, Some(nick), sel.want_nick())?;
+    to.field::<SingleOf<bool>, _>(&ADMIN, Some(admin), sel.want_admin())?;
     Ok(())
   }
 }
@@ -229,17 +266,26 @@ impl WriteFields for UserRef<'_> {
 impl WriteFields for PartialUserRef<'_> {
   type Selector = UserSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<ValueOf<u32>, _>(&ID, self.id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<String>, _>(&NAME, self.name.as_ref(), sel.want_name())?;
-    to.field::<ValueOf<Option<String>>, _>(&NICK, self.nick.as_ref(), sel.want_nick())?;
-    to.field::<ValueOf<bool>, _>(&ADMIN, self.admin.as_ref(), sel.want_admin())?;
+    let Self {
+      id,
+      name,
+      nick,
+      admin,
+      __meta: _,
+    } = self;
+    to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
+    to.field::<ValueOf<String>, _>(&NAME, name.as_ref(), sel.want_name())?;
+    to.field::<ValueOf<Option<String>>, _>(&NICK, nick.as_ref(), sel.want_nick())?;
+    to.field::<ValueOf<bool>, _>(&ADMIN, admin.as_ref(), sel.want_admin())?;
     Ok(())
   }
 }
 
 impl User {
   /// `old` is what an earlier body of the message gave.
+  #[deny(unused_variables)]
   fn __read(
     old: Option<Self>,
     r: &mut Reader<'_>,
@@ -250,11 +296,17 @@ impl User {
     let mut name = None;
     let mut nick = None;
     let mut admin = None;
-    if let Some(old) = old {
-      id = Some(old.id);
-      name = Some(old.name);
-      nick = Some(old.nick);
-      admin = Some(old.admin);
+    if let Some(Self {
+      id: old_id,
+      name: old_name,
+      nick: old_nick,
+      admin: old_admin,
+    }) = old
+    {
+      id = Some(old_id);
+      name = Some(old_name);
+      nick = Some(old_nick);
+      admin = Some(old_admin);
     }
     read_fields::<1, _>(r, cx, field_of, |field, record| match field {
       UserIndex::Id => record.value::<SingleOf<u32>, _>(&mut id),

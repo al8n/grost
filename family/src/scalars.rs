@@ -374,41 +374,76 @@ grost_proto::message_parts! {
 }
 
 impl Keep<ScalarsSelector> for PartialScalars {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &ScalarsSelector) -> Result<(), Edited> {
-    keep_field(&mut self.small, sel.want_small())?;
-    keep_field(&mut self.signed, sel.want_signed())?;
-    keep_field(&mut self.long, sel.want_long())?;
-    keep_field(&mut self.wide, sel.want_wide())?;
-    keep_field(&mut self.half, sel.want_half())?;
-    keep_field(&mut self.real, sel.want_real())?;
-    keep_field(&mut self.letter, sel.want_letter())?;
-    keep_field(&mut self.color, sel.want_color())?;
-    keep_field(&mut self.shade, sel.want_shade())?;
-    keep_leaf(&mut self.blob, sel.want_blob());
-    keep_leaf(&mut self.id, sel.want_id());
-    keep_leaf(&mut self.digest, sel.want_digest());
-    keep_leaf(&mut self.stamp, sel.want_stamp());
-    keep_leaf(&mut self.steps, sel.want_steps());
+    let Self {
+      small,
+      signed,
+      long,
+      wide,
+      half,
+      real,
+      letter,
+      color,
+      shade,
+      blob,
+      id,
+      digest,
+      stamp,
+      steps,
+    } = self;
+    keep_field(small, sel.want_small())?;
+    keep_field(signed, sel.want_signed())?;
+    keep_field(long, sel.want_long())?;
+    keep_field(wide, sel.want_wide())?;
+    keep_field(half, sel.want_half())?;
+    keep_field(real, sel.want_real())?;
+    keep_field(letter, sel.want_letter())?;
+    keep_field(color, sel.want_color())?;
+    keep_field(shade, sel.want_shade())?;
+    keep_leaf(blob, sel.want_blob());
+    keep_leaf(id, sel.want_id());
+    keep_leaf(digest, sel.want_digest());
+    keep_leaf(stamp, sel.want_stamp());
+    keep_leaf(steps, sel.want_steps());
     Ok(())
   }
 }
 
 impl Keep<ScalarsSelector> for PartialScalarsRef<'_> {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &ScalarsSelector) -> Result<(), Edited> {
-    keep_field(&mut self.small, sel.want_small())?;
-    keep_field(&mut self.signed, sel.want_signed())?;
-    keep_field(&mut self.long, sel.want_long())?;
-    keep_field(&mut self.wide, sel.want_wide())?;
-    keep_field(&mut self.half, sel.want_half())?;
-    keep_field(&mut self.real, sel.want_real())?;
-    keep_field(&mut self.letter, sel.want_letter())?;
-    keep_field(&mut self.color, sel.want_color())?;
-    keep_field(&mut self.shade, sel.want_shade())?;
-    keep_leaf(&mut self.blob, sel.want_blob());
-    keep_leaf(&mut self.id, sel.want_id());
-    keep_leaf(&mut self.digest, sel.want_digest());
-    keep_leaf(&mut self.stamp, sel.want_stamp());
-    keep_leaf(&mut self.steps, sel.want_steps());
+    let Self {
+      small,
+      signed,
+      long,
+      wide,
+      half,
+      real,
+      letter,
+      color,
+      shade,
+      blob,
+      id,
+      digest,
+      stamp,
+      steps,
+      __meta: _,
+    } = self;
+    keep_field(small, sel.want_small())?;
+    keep_field(signed, sel.want_signed())?;
+    keep_field(long, sel.want_long())?;
+    keep_field(wide, sel.want_wide())?;
+    keep_field(half, sel.want_half())?;
+    keep_field(real, sel.want_real())?;
+    keep_field(letter, sel.want_letter())?;
+    keep_field(color, sel.want_color())?;
+    keep_field(shade, sel.want_shade())?;
+    keep_leaf(blob, sel.want_blob());
+    keep_leaf(id, sel.want_id());
+    keep_leaf(digest, sel.want_digest());
+    keep_leaf(stamp, sel.want_stamp());
+    keep_leaf(steps, sel.want_steps());
     Ok(())
   }
 }
@@ -469,27 +504,44 @@ fn field_of(key: Key) -> Option<(ScalarsIndex, Form)> {
 impl WriteFields for Scalars {
   type Selector = ScalarsSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ScalarsSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<Option<u8>>, _>(&SMALL, Some(&self.small), sel.want_small())?;
-    to.field::<SingleOf<i32>, _>(&SIGNED, Some(&self.signed), sel.want_signed())?;
-    to.field::<SingleOf<Option<i64>>, _>(&LONG, Some(&self.long), sel.want_long())?;
-    to.field::<SingleOf<Option<u128>>, _>(&WIDE, Some(&self.wide), sel.want_wide())?;
-    to.field::<SingleOf<Option<f32>>, _>(&HALF, Some(&self.half), sel.want_half())?;
-    to.field::<SingleOf<f64>, _>(&REAL, Some(&self.real), sel.want_real())?;
-    to.field::<SingleOf<Option<char>>, _>(&LETTER, Some(&self.letter), sel.want_letter())?;
-    to.field::<SingleOf<Color>, _>(&COLOR, Some(&self.color), sel.want_color())?;
-    to.field::<SingleOf<Option<Shade>>, _>(&SHADE, Some(&self.shade), sel.want_shade())?;
-    to.field::<BytesMarker, _>(&BLOB, Some(&self.blob), sel.want_blob())?;
-    to.field::<ScalarMarker<[u8; 16], Fixed128>, _>(&ID, Some(&self.id), sel.want_id())?;
+    let Self {
+      small,
+      signed,
+      long,
+      wide,
+      half,
+      real,
+      letter,
+      color,
+      shade,
+      blob,
+      id,
+      digest,
+      stamp,
+      steps,
+    } = self;
+    to.field::<SingleOf<Option<u8>>, _>(&SMALL, Some(small), sel.want_small())?;
+    to.field::<SingleOf<i32>, _>(&SIGNED, Some(signed), sel.want_signed())?;
+    to.field::<SingleOf<Option<i64>>, _>(&LONG, Some(long), sel.want_long())?;
+    to.field::<SingleOf<Option<u128>>, _>(&WIDE, Some(wide), sel.want_wide())?;
+    to.field::<SingleOf<Option<f32>>, _>(&HALF, Some(half), sel.want_half())?;
+    to.field::<SingleOf<f64>, _>(&REAL, Some(real), sel.want_real())?;
+    to.field::<SingleOf<Option<char>>, _>(&LETTER, Some(letter), sel.want_letter())?;
+    to.field::<SingleOf<Color>, _>(&COLOR, Some(color), sel.want_color())?;
+    to.field::<SingleOf<Option<Shade>>, _>(&SHADE, Some(shade), sel.want_shade())?;
+    to.field::<BytesMarker, _>(&BLOB, Some(blob), sel.want_blob())?;
+    to.field::<ScalarMarker<[u8; 16], Fixed128>, _>(&ID, Some(id), sel.want_id())?;
     to.field::<NullMarker<ScalarMarker<[u8; 32], Fixed256>>, _>(
       &DIGEST,
-      Some(&self.digest),
+      Some(digest),
       sel.want_digest(),
     )?;
-    to.field::<ScalarMarker<u64, Fixed64>, _>(&STAMP, Some(&self.stamp), sel.want_stamp())?;
+    to.field::<ScalarMarker<u64, Fixed64>, _>(&STAMP, Some(stamp), sel.want_stamp())?;
     to.field::<NullMarker<ListMarker<ScalarMarker<i32, Varint>>>, _>(
       STEPS.packed(),
-      Some(&self.steps),
+      Some(steps),
       sel.want_steps(),
     )?;
     Ok(())
@@ -499,27 +551,40 @@ impl WriteFields for Scalars {
 impl WriteFields for PartialScalars {
   type Selector = ScalarsSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ScalarsSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<ValueOf<Option<u8>>, _>(&SMALL, self.small.as_ref(), sel.want_small())?;
-    to.field::<ValueOf<i32>, _>(&SIGNED, self.signed.as_ref(), sel.want_signed())?;
-    to.field::<ValueOf<Option<i64>>, _>(&LONG, self.long.as_ref(), sel.want_long())?;
-    to.field::<ValueOf<Option<u128>>, _>(&WIDE, self.wide.as_ref(), sel.want_wide())?;
-    to.field::<ValueOf<Option<f32>>, _>(&HALF, self.half.as_ref(), sel.want_half())?;
-    to.field::<ValueOf<f64>, _>(&REAL, self.real.as_ref(), sel.want_real())?;
-    to.field::<ValueOf<Option<char>>, _>(&LETTER, self.letter.as_ref(), sel.want_letter())?;
-    to.field::<ValueOf<Color>, _>(&COLOR, self.color.as_ref(), sel.want_color())?;
-    to.field::<ValueOf<Option<Shade>>, _>(&SHADE, self.shade.as_ref(), sel.want_shade())?;
-    to.field::<BytesMarker, _>(&BLOB, self.blob.as_ref(), sel.want_blob())?;
-    to.field::<ScalarMarker<[u8; 16], Fixed128>, _>(&ID, self.id.as_ref(), sel.want_id())?;
-    to.field::<ScalarMarker<[u8; 32], Fixed256>, _>(
-      &DIGEST,
-      self.digest.as_ref(),
-      sel.want_digest(),
-    )?;
-    to.field::<ScalarMarker<u64, Fixed64>, _>(&STAMP, self.stamp.as_ref(), sel.want_stamp())?;
+    let Self {
+      small,
+      signed,
+      long,
+      wide,
+      half,
+      real,
+      letter,
+      color,
+      shade,
+      blob,
+      id,
+      digest,
+      stamp,
+      steps,
+    } = self;
+    to.field::<ValueOf<Option<u8>>, _>(&SMALL, small.as_ref(), sel.want_small())?;
+    to.field::<ValueOf<i32>, _>(&SIGNED, signed.as_ref(), sel.want_signed())?;
+    to.field::<ValueOf<Option<i64>>, _>(&LONG, long.as_ref(), sel.want_long())?;
+    to.field::<ValueOf<Option<u128>>, _>(&WIDE, wide.as_ref(), sel.want_wide())?;
+    to.field::<ValueOf<Option<f32>>, _>(&HALF, half.as_ref(), sel.want_half())?;
+    to.field::<ValueOf<f64>, _>(&REAL, real.as_ref(), sel.want_real())?;
+    to.field::<ValueOf<Option<char>>, _>(&LETTER, letter.as_ref(), sel.want_letter())?;
+    to.field::<ValueOf<Color>, _>(&COLOR, color.as_ref(), sel.want_color())?;
+    to.field::<ValueOf<Option<Shade>>, _>(&SHADE, shade.as_ref(), sel.want_shade())?;
+    to.field::<BytesMarker, _>(&BLOB, blob.as_ref(), sel.want_blob())?;
+    to.field::<ScalarMarker<[u8; 16], Fixed128>, _>(&ID, id.as_ref(), sel.want_id())?;
+    to.field::<ScalarMarker<[u8; 32], Fixed256>, _>(&DIGEST, digest.as_ref(), sel.want_digest())?;
+    to.field::<ScalarMarker<u64, Fixed64>, _>(&STAMP, stamp.as_ref(), sel.want_stamp())?;
     to.field::<ListMarker<ScalarMarker<i32, Varint>>, _>(
       STEPS.packed(),
-      self.steps.as_ref(),
+      steps.as_ref(),
       sel.want_steps(),
     )?;
     Ok(())
@@ -529,27 +594,45 @@ impl WriteFields for PartialScalars {
 impl WriteFields for ScalarsRef<'_> {
   type Selector = ScalarsSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ScalarsSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<Option<u8>>, _>(&SMALL, Some(&self.small), sel.want_small())?;
-    to.field::<SingleOf<i32>, _>(&SIGNED, Some(&self.signed), sel.want_signed())?;
-    to.field::<SingleOf<Option<i64>>, _>(&LONG, Some(&self.long), sel.want_long())?;
-    to.field::<SingleOf<Option<u128>>, _>(&WIDE, Some(&self.wide), sel.want_wide())?;
-    to.field::<SingleOf<Option<f32>>, _>(&HALF, Some(&self.half), sel.want_half())?;
-    to.field::<SingleOf<f64>, _>(&REAL, Some(&self.real), sel.want_real())?;
-    to.field::<SingleOf<Option<char>>, _>(&LETTER, Some(&self.letter), sel.want_letter())?;
-    to.field::<SingleOf<Color>, _>(&COLOR, Some(&self.color), sel.want_color())?;
-    to.field::<SingleOf<Option<Shade>>, _>(&SHADE, Some(&self.shade), sel.want_shade())?;
-    to.field::<BytesMarker, _>(&BLOB, Some(&self.blob), sel.want_blob())?;
-    to.field::<ScalarMarker<[u8; 16], Fixed128>, _>(&ID, Some(&self.id), sel.want_id())?;
+    let Self {
+      small,
+      signed,
+      long,
+      wide,
+      half,
+      real,
+      letter,
+      color,
+      shade,
+      blob,
+      id,
+      digest,
+      stamp,
+      steps,
+      __meta: _,
+    } = self;
+    to.field::<SingleOf<Option<u8>>, _>(&SMALL, Some(small), sel.want_small())?;
+    to.field::<SingleOf<i32>, _>(&SIGNED, Some(signed), sel.want_signed())?;
+    to.field::<SingleOf<Option<i64>>, _>(&LONG, Some(long), sel.want_long())?;
+    to.field::<SingleOf<Option<u128>>, _>(&WIDE, Some(wide), sel.want_wide())?;
+    to.field::<SingleOf<Option<f32>>, _>(&HALF, Some(half), sel.want_half())?;
+    to.field::<SingleOf<f64>, _>(&REAL, Some(real), sel.want_real())?;
+    to.field::<SingleOf<Option<char>>, _>(&LETTER, Some(letter), sel.want_letter())?;
+    to.field::<SingleOf<Color>, _>(&COLOR, Some(color), sel.want_color())?;
+    to.field::<SingleOf<Option<Shade>>, _>(&SHADE, Some(shade), sel.want_shade())?;
+    to.field::<BytesMarker, _>(&BLOB, Some(blob), sel.want_blob())?;
+    to.field::<ScalarMarker<[u8; 16], Fixed128>, _>(&ID, Some(id), sel.want_id())?;
     to.field::<NullMarker<ScalarMarker<[u8; 32], Fixed256>>, _>(
       &DIGEST,
-      Some(&self.digest),
+      Some(digest),
       sel.want_digest(),
     )?;
-    to.field::<ScalarMarker<u64, Fixed64>, _>(&STAMP, Some(&self.stamp), sel.want_stamp())?;
+    to.field::<ScalarMarker<u64, Fixed64>, _>(&STAMP, Some(stamp), sel.want_stamp())?;
     to.field::<NullMarker<ListMarker<ScalarMarker<i32, Varint>>>, _>(
       STEPS.packed(),
-      Some(&self.steps),
+      Some(steps),
       sel.want_steps(),
     )?;
     Ok(())
@@ -559,27 +642,41 @@ impl WriteFields for ScalarsRef<'_> {
 impl WriteFields for PartialScalarsRef<'_> {
   type Selector = ScalarsSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ScalarsSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<ValueOf<Option<u8>>, _>(&SMALL, self.small.as_ref(), sel.want_small())?;
-    to.field::<ValueOf<i32>, _>(&SIGNED, self.signed.as_ref(), sel.want_signed())?;
-    to.field::<ValueOf<Option<i64>>, _>(&LONG, self.long.as_ref(), sel.want_long())?;
-    to.field::<ValueOf<Option<u128>>, _>(&WIDE, self.wide.as_ref(), sel.want_wide())?;
-    to.field::<ValueOf<Option<f32>>, _>(&HALF, self.half.as_ref(), sel.want_half())?;
-    to.field::<ValueOf<f64>, _>(&REAL, self.real.as_ref(), sel.want_real())?;
-    to.field::<ValueOf<Option<char>>, _>(&LETTER, self.letter.as_ref(), sel.want_letter())?;
-    to.field::<ValueOf<Color>, _>(&COLOR, self.color.as_ref(), sel.want_color())?;
-    to.field::<ValueOf<Option<Shade>>, _>(&SHADE, self.shade.as_ref(), sel.want_shade())?;
-    to.field::<BytesMarker, _>(&BLOB, self.blob.as_ref(), sel.want_blob())?;
-    to.field::<ScalarMarker<[u8; 16], Fixed128>, _>(&ID, self.id.as_ref(), sel.want_id())?;
-    to.field::<ScalarMarker<[u8; 32], Fixed256>, _>(
-      &DIGEST,
-      self.digest.as_ref(),
-      sel.want_digest(),
-    )?;
-    to.field::<ScalarMarker<u64, Fixed64>, _>(&STAMP, self.stamp.as_ref(), sel.want_stamp())?;
+    let Self {
+      small,
+      signed,
+      long,
+      wide,
+      half,
+      real,
+      letter,
+      color,
+      shade,
+      blob,
+      id,
+      digest,
+      stamp,
+      steps,
+      __meta: _,
+    } = self;
+    to.field::<ValueOf<Option<u8>>, _>(&SMALL, small.as_ref(), sel.want_small())?;
+    to.field::<ValueOf<i32>, _>(&SIGNED, signed.as_ref(), sel.want_signed())?;
+    to.field::<ValueOf<Option<i64>>, _>(&LONG, long.as_ref(), sel.want_long())?;
+    to.field::<ValueOf<Option<u128>>, _>(&WIDE, wide.as_ref(), sel.want_wide())?;
+    to.field::<ValueOf<Option<f32>>, _>(&HALF, half.as_ref(), sel.want_half())?;
+    to.field::<ValueOf<f64>, _>(&REAL, real.as_ref(), sel.want_real())?;
+    to.field::<ValueOf<Option<char>>, _>(&LETTER, letter.as_ref(), sel.want_letter())?;
+    to.field::<ValueOf<Color>, _>(&COLOR, color.as_ref(), sel.want_color())?;
+    to.field::<ValueOf<Option<Shade>>, _>(&SHADE, shade.as_ref(), sel.want_shade())?;
+    to.field::<BytesMarker, _>(&BLOB, blob.as_ref(), sel.want_blob())?;
+    to.field::<ScalarMarker<[u8; 16], Fixed128>, _>(&ID, id.as_ref(), sel.want_id())?;
+    to.field::<ScalarMarker<[u8; 32], Fixed256>, _>(&DIGEST, digest.as_ref(), sel.want_digest())?;
+    to.field::<ScalarMarker<u64, Fixed64>, _>(&STAMP, stamp.as_ref(), sel.want_stamp())?;
     to.field::<ListMarker<ScalarMarker<i32, Varint>>, _>(
       STEPS.packed(),
-      self.steps.as_ref(),
+      steps.as_ref(),
       sel.want_steps(),
     )?;
     Ok(())
@@ -588,6 +685,7 @@ impl WriteFields for PartialScalarsRef<'_> {
 
 impl Scalars {
   /// `old` is what an earlier body of the message gave.
+  #[deny(unused_variables)]
   fn __read(
     old: Option<Self>,
     r: &mut Reader<'_>,
@@ -608,21 +706,37 @@ impl Scalars {
     let mut digest = None;
     let mut stamp = None;
     let mut steps = None;
-    if let Some(old) = old {
-      small = Some(old.small);
-      signed = Some(old.signed);
-      long = Some(old.long);
-      wide = Some(old.wide);
-      half = Some(old.half);
-      real = Some(old.real);
-      letter = Some(old.letter);
-      color = Some(old.color);
-      shade = Some(old.shade);
-      blob = Some(old.blob);
-      id = Some(old.id);
-      digest = Some(old.digest);
-      stamp = Some(old.stamp);
-      steps = old.steps;
+    if let Some(Self {
+      small: old_small,
+      signed: old_signed,
+      long: old_long,
+      wide: old_wide,
+      half: old_half,
+      real: old_real,
+      letter: old_letter,
+      color: old_color,
+      shade: old_shade,
+      blob: old_blob,
+      id: old_id,
+      digest: old_digest,
+      stamp: old_stamp,
+      steps: old_steps,
+    }) = old
+    {
+      small = Some(old_small);
+      signed = Some(old_signed);
+      long = Some(old_long);
+      wide = Some(old_wide);
+      half = Some(old_half);
+      real = Some(old_real);
+      letter = Some(old_letter);
+      color = Some(old_color);
+      shade = Some(old_shade);
+      blob = Some(old_blob);
+      id = Some(old_id);
+      digest = Some(old_digest);
+      stamp = Some(old_stamp);
+      steps = old_steps;
     }
     read_fields::<1, _>(r, cx, field_of, |field, record| match field {
       ScalarsIndex::Small => record.value::<SingleOf<Option<u8>>, _>(&mut small),

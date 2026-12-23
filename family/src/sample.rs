@@ -216,29 +216,52 @@ grost_proto::message_parts! {
 }
 
 impl Keep<SampleSelector> for PartialSample {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &SampleSelector) -> Result<(), Edited> {
-    keep_field(&mut self.id, sel.want_id())?;
-    keep_field(&mut self.name, sel.want_name())?;
-    keep_field(&mut self.sizes, sel.want_sizes())?;
-    keep_field(&mut self.notes, sel.want_notes())?;
-    keep_field(&mut self.counts, sel.want_counts())?;
-    keep_field(&mut self.marks, sel.want_marks())?;
-    keep_field(&mut self.rows, sel.want_rows())?;
-    keep_field(&mut self.on, sel.want_on())?;
+    let Self {
+      id,
+      name,
+      sizes,
+      notes,
+      counts,
+      marks,
+      rows,
+      on,
+    } = self;
+    keep_field(id, sel.want_id())?;
+    keep_field(name, sel.want_name())?;
+    keep_field(sizes, sel.want_sizes())?;
+    keep_field(notes, sel.want_notes())?;
+    keep_field(counts, sel.want_counts())?;
+    keep_field(marks, sel.want_marks())?;
+    keep_field(rows, sel.want_rows())?;
+    keep_field(on, sel.want_on())?;
     Ok(())
   }
 }
 
 impl Keep<SampleSelector> for PartialSampleRef<'_> {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &SampleSelector) -> Result<(), Edited> {
-    keep_field(&mut self.id, sel.want_id())?;
-    keep_field(&mut self.name, sel.want_name())?;
-    keep_field(&mut self.sizes, sel.want_sizes())?;
-    keep_field(&mut self.notes, sel.want_notes())?;
-    keep_field(&mut self.counts, sel.want_counts())?;
-    keep_field(&mut self.marks, sel.want_marks())?;
-    keep_field(&mut self.rows, sel.want_rows())?;
-    keep_field(&mut self.on, sel.want_on())?;
+    let Self {
+      id,
+      name,
+      sizes,
+      notes,
+      counts,
+      marks,
+      rows,
+      on,
+      __meta: _,
+    } = self;
+    keep_field(id, sel.want_id())?;
+    keep_field(name, sel.want_name())?;
+    keep_field(sizes, sel.want_sizes())?;
+    keep_field(notes, sel.want_notes())?;
+    keep_field(counts, sel.want_counts())?;
+    keep_field(marks, sel.want_marks())?;
+    keep_field(rows, sel.want_rows())?;
+    keep_field(on, sel.want_on())?;
     Ok(())
   }
 }
@@ -289,19 +312,30 @@ fn field_of(key: Key) -> Option<(SampleIndex, Form)> {
 impl WriteFields for Sample {
   type Selector = SampleSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &SampleSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
-    to.field::<SingleOf<Option<String>>, _>(&NAME, Some(&self.name), sel.want_name())?;
-    to.field::<SingleOf<Vec<u32>>, _>(SIZES.packed(), Some(&self.sizes), sel.want_sizes())?;
-    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, self.notes.as_ref(), sel.want_notes())?;
+    let Self {
+      id,
+      name,
+      sizes,
+      notes,
+      counts,
+      marks,
+      rows,
+      on,
+    } = self;
+    to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
+    to.field::<SingleOf<Option<String>>, _>(&NAME, Some(name), sel.want_name())?;
+    to.field::<SingleOf<Vec<u32>>, _>(SIZES.packed(), Some(sizes), sel.want_sizes())?;
+    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
     to.map::<SingleOf<String>, SingleOf<Option<u32>>, _, _, _>(
       &COUNTS,
-      Some(&self.counts),
+      Some(counts),
       sel.want_counts(),
     )?;
-    to.field::<SingleOf<BTreeSet<u32>>, _>(MARKS.packed(), Some(&self.marks), sel.want_marks())?;
-    to.list::<SingleOf<Vec<u32>>, _, _>(&ROWS, Some(&self.rows), sel.want_rows())?;
-    to.field::<SingleOf<bool>, _>(&ON, Some(&self.on), sel.want_on())?;
+    to.field::<SingleOf<BTreeSet<u32>>, _>(MARKS.packed(), Some(marks), sel.want_marks())?;
+    to.list::<SingleOf<Vec<u32>>, _, _>(&ROWS, Some(rows), sel.want_rows())?;
+    to.field::<SingleOf<bool>, _>(&ON, Some(on), sel.want_on())?;
     Ok(())
   }
 }
@@ -309,19 +343,30 @@ impl WriteFields for Sample {
 impl WriteFields for PartialSample {
   type Selector = SampleSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &SampleSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<ValueOf<u32>, _>(&ID, self.id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<Option<String>>, _>(&NAME, self.name.as_ref(), sel.want_name())?;
-    to.field::<ValueOf<Vec<u32>>, _>(SIZES.packed(), self.sizes.as_ref(), sel.want_sizes())?;
-    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, self.notes.as_ref(), sel.want_notes())?;
+    let Self {
+      id,
+      name,
+      sizes,
+      notes,
+      counts,
+      marks,
+      rows,
+      on,
+    } = self;
+    to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
+    to.field::<ValueOf<Option<String>>, _>(&NAME, name.as_ref(), sel.want_name())?;
+    to.field::<ValueOf<Vec<u32>>, _>(SIZES.packed(), sizes.as_ref(), sel.want_sizes())?;
+    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
     to.map::<SingleOf<String>, SingleOf<Option<u32>>, _, _, _>(
       &COUNTS,
-      self.counts.as_ref(),
+      counts.as_ref(),
       sel.want_counts(),
     )?;
-    to.field::<ValueOf<BTreeSet<u32>>, _>(MARKS.packed(), self.marks.as_ref(), sel.want_marks())?;
-    to.list::<SingleOf<Vec<u32>>, _, _>(&ROWS, self.rows.as_ref(), sel.want_rows())?;
-    to.field::<ValueOf<bool>, _>(&ON, self.on.as_ref(), sel.want_on())?;
+    to.field::<ValueOf<BTreeSet<u32>>, _>(MARKS.packed(), marks.as_ref(), sel.want_marks())?;
+    to.list::<SingleOf<Vec<u32>>, _, _>(&ROWS, rows.as_ref(), sel.want_rows())?;
+    to.field::<ValueOf<bool>, _>(&ON, on.as_ref(), sel.want_on())?;
     Ok(())
   }
 }
@@ -329,19 +374,31 @@ impl WriteFields for PartialSample {
 impl WriteFields for SampleRef<'_> {
   type Selector = SampleSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &SampleSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
-    to.field::<SingleOf<Option<String>>, _>(&NAME, Some(&self.name), sel.want_name())?;
-    to.field::<SingleOf<Vec<u32>>, _>(SIZES.packed(), Some(&self.sizes), sel.want_sizes())?;
-    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, self.notes.as_ref(), sel.want_notes())?;
+    let Self {
+      id,
+      name,
+      sizes,
+      notes,
+      counts,
+      marks,
+      rows,
+      on,
+      __meta: _,
+    } = self;
+    to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
+    to.field::<SingleOf<Option<String>>, _>(&NAME, Some(name), sel.want_name())?;
+    to.field::<SingleOf<Vec<u32>>, _>(SIZES.packed(), Some(sizes), sel.want_sizes())?;
+    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
     to.map::<SingleOf<String>, SingleOf<Option<u32>>, _, _, _>(
       &COUNTS,
-      Some(&self.counts),
+      Some(counts),
       sel.want_counts(),
     )?;
-    to.field::<SingleOf<BTreeSet<u32>>, _>(MARKS.packed(), Some(&self.marks), sel.want_marks())?;
-    to.list::<SingleOf<Vec<u32>>, _, _>(&ROWS, Some(&self.rows), sel.want_rows())?;
-    to.field::<SingleOf<bool>, _>(&ON, Some(&self.on), sel.want_on())?;
+    to.field::<SingleOf<BTreeSet<u32>>, _>(MARKS.packed(), Some(marks), sel.want_marks())?;
+    to.list::<SingleOf<Vec<u32>>, _, _>(&ROWS, Some(rows), sel.want_rows())?;
+    to.field::<SingleOf<bool>, _>(&ON, Some(on), sel.want_on())?;
     Ok(())
   }
 }
@@ -349,25 +406,38 @@ impl WriteFields for SampleRef<'_> {
 impl WriteFields for PartialSampleRef<'_> {
   type Selector = SampleSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &SampleSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<ValueOf<u32>, _>(&ID, self.id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<Option<String>>, _>(&NAME, self.name.as_ref(), sel.want_name())?;
-    to.field::<ValueOf<Vec<u32>>, _>(SIZES.packed(), self.sizes.as_ref(), sel.want_sizes())?;
-    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, self.notes.as_ref(), sel.want_notes())?;
+    let Self {
+      id,
+      name,
+      sizes,
+      notes,
+      counts,
+      marks,
+      rows,
+      on,
+      __meta: _,
+    } = self;
+    to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
+    to.field::<ValueOf<Option<String>>, _>(&NAME, name.as_ref(), sel.want_name())?;
+    to.field::<ValueOf<Vec<u32>>, _>(SIZES.packed(), sizes.as_ref(), sel.want_sizes())?;
+    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
     to.map::<SingleOf<String>, SingleOf<Option<u32>>, _, _, _>(
       &COUNTS,
-      self.counts.as_ref(),
+      counts.as_ref(),
       sel.want_counts(),
     )?;
-    to.field::<ValueOf<BTreeSet<u32>>, _>(MARKS.packed(), self.marks.as_ref(), sel.want_marks())?;
-    to.list::<SingleOf<Vec<u32>>, _, _>(&ROWS, self.rows.as_ref(), sel.want_rows())?;
-    to.field::<ValueOf<bool>, _>(&ON, self.on.as_ref(), sel.want_on())?;
+    to.field::<ValueOf<BTreeSet<u32>>, _>(MARKS.packed(), marks.as_ref(), sel.want_marks())?;
+    to.list::<SingleOf<Vec<u32>>, _, _>(&ROWS, rows.as_ref(), sel.want_rows())?;
+    to.field::<ValueOf<bool>, _>(&ON, on.as_ref(), sel.want_on())?;
     Ok(())
   }
 }
 
 impl Sample {
   /// `old` is what an earlier body of the message gave.
+  #[deny(unused_variables)]
   fn __read(
     old: Option<Self>,
     r: &mut Reader<'_>,
@@ -382,15 +452,25 @@ impl Sample {
     let mut marks = None;
     let mut rows = None;
     let mut on = None;
-    if let Some(old) = old {
-      id = Some(old.id);
-      name = Some(old.name);
-      sizes = Some(old.sizes);
-      notes = old.notes;
-      counts = Some(old.counts);
-      marks = Some(old.marks);
-      rows = Some(old.rows);
-      on = Some(old.on);
+    if let Some(Self {
+      id: old_id,
+      name: old_name,
+      sizes: old_sizes,
+      notes: old_notes,
+      counts: old_counts,
+      marks: old_marks,
+      rows: old_rows,
+      on: old_on,
+    }) = old
+    {
+      id = Some(old_id);
+      name = Some(old_name);
+      sizes = Some(old_sizes);
+      notes = old_notes;
+      counts = Some(old_counts);
+      marks = Some(old_marks);
+      rows = Some(old_rows);
+      on = Some(old_on);
     }
     read_fields::<1, _>(r, cx, field_of, |field, record| {
       match field {

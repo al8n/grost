@@ -168,23 +168,40 @@ grost_proto::message_parts! {
 }
 
 impl Keep<CommentSelector> for PartialComment {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &CommentSelector) -> Result<(), Edited> {
-    keep_field(&mut self.id, sel.want_id())?;
-    keep_field(&mut self.text, sel.want_text())?;
-    keep_field(&mut self.marks, sel.want_marks())?;
-    keep_field(&mut self.replies, sel.want_replies())?;
-    keep_field(&mut self.quoted, sel.want_quoted())?;
+    let Self {
+      id,
+      text,
+      marks,
+      replies,
+      quoted,
+    } = self;
+    keep_field(id, sel.want_id())?;
+    keep_field(text, sel.want_text())?;
+    keep_field(marks, sel.want_marks())?;
+    keep_field(replies, sel.want_replies())?;
+    keep_field(quoted, sel.want_quoted())?;
     Ok(())
   }
 }
 
 impl Keep<CommentSelector> for PartialCommentRef<'_> {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &CommentSelector) -> Result<(), Edited> {
-    keep_field(&mut self.id, sel.want_id())?;
-    keep_field(&mut self.text, sel.want_text())?;
-    keep_field(&mut self.marks, sel.want_marks())?;
-    keep_field(&mut self.replies, sel.want_replies())?;
-    keep_field(&mut self.quoted, sel.want_quoted())?;
+    let Self {
+      id,
+      text,
+      marks,
+      replies,
+      quoted,
+      __meta: _,
+    } = self;
+    keep_field(id, sel.want_id())?;
+    keep_field(text, sel.want_text())?;
+    keep_field(marks, sel.want_marks())?;
+    keep_field(replies, sel.want_replies())?;
+    keep_field(quoted, sel.want_quoted())?;
     Ok(())
   }
 }
@@ -220,16 +237,20 @@ fn field_of(key: Key) -> Option<(CommentIndex, Form)> {
 impl WriteFields for Comment {
   type Selector = CommentSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &CommentSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
-    to.field::<SingleOf<String>, _>(&TEXT, Some(&self.text), sel.want_text())?;
-    to.field::<SingleOf<Vec<u32>>, _>(MARKS.packed(), Some(&self.marks), sel.want_marks())?;
-    to.field::<SingleOf<Vec<Comment>>, _>(
-      REPLIES.packed(),
-      Some(&self.replies),
-      sel.want_replies(),
-    )?;
-    to.field::<SingleOf<Option<Box<Comment>>>, _>(&QUOTED, Some(&self.quoted), sel.want_quoted())?;
+    let Self {
+      id,
+      text,
+      marks,
+      replies,
+      quoted,
+    } = self;
+    to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
+    to.field::<SingleOf<String>, _>(&TEXT, Some(text), sel.want_text())?;
+    to.field::<SingleOf<Vec<u32>>, _>(MARKS.packed(), Some(marks), sel.want_marks())?;
+    to.field::<SingleOf<Vec<Comment>>, _>(REPLIES.packed(), Some(replies), sel.want_replies())?;
+    to.field::<SingleOf<Option<Box<Comment>>>, _>(&QUOTED, Some(quoted), sel.want_quoted())?;
     Ok(())
   }
 }
@@ -237,16 +258,20 @@ impl WriteFields for Comment {
 impl WriteFields for PartialComment {
   type Selector = CommentSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &CommentSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<ValueOf<u32>, _>(&ID, self.id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<String>, _>(&TEXT, self.text.as_ref(), sel.want_text())?;
-    to.field::<ValueOf<Vec<u32>>, _>(MARKS.packed(), self.marks.as_ref(), sel.want_marks())?;
-    to.field::<ValueOf<Vec<Comment>>, _>(
-      REPLIES.packed(),
-      self.replies.as_ref(),
-      sel.want_replies(),
-    )?;
-    to.field::<ValueOf<Option<Box<Comment>>>, _>(&QUOTED, self.quoted.as_ref(), sel.want_quoted())?;
+    let Self {
+      id,
+      text,
+      marks,
+      replies,
+      quoted,
+    } = self;
+    to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
+    to.field::<ValueOf<String>, _>(&TEXT, text.as_ref(), sel.want_text())?;
+    to.field::<ValueOf<Vec<u32>>, _>(MARKS.packed(), marks.as_ref(), sel.want_marks())?;
+    to.field::<ValueOf<Vec<Comment>>, _>(REPLIES.packed(), replies.as_ref(), sel.want_replies())?;
+    to.field::<ValueOf<Option<Box<Comment>>>, _>(&QUOTED, quoted.as_ref(), sel.want_quoted())?;
     Ok(())
   }
 }
@@ -254,16 +279,21 @@ impl WriteFields for PartialComment {
 impl WriteFields for CommentRef<'_> {
   type Selector = CommentSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &CommentSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
-    to.field::<SingleOf<String>, _>(&TEXT, Some(&self.text), sel.want_text())?;
-    to.field::<SingleOf<Vec<u32>>, _>(MARKS.packed(), Some(&self.marks), sel.want_marks())?;
-    to.field::<SingleOf<Vec<Comment>>, _>(
-      REPLIES.packed(),
-      Some(&self.replies),
-      sel.want_replies(),
-    )?;
-    to.field::<SingleOf<Option<Box<Comment>>>, _>(&QUOTED, Some(&self.quoted), sel.want_quoted())?;
+    let Self {
+      id,
+      text,
+      marks,
+      replies,
+      quoted,
+      __meta: _,
+    } = self;
+    to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
+    to.field::<SingleOf<String>, _>(&TEXT, Some(text), sel.want_text())?;
+    to.field::<SingleOf<Vec<u32>>, _>(MARKS.packed(), Some(marks), sel.want_marks())?;
+    to.field::<SingleOf<Vec<Comment>>, _>(REPLIES.packed(), Some(replies), sel.want_replies())?;
+    to.field::<SingleOf<Option<Box<Comment>>>, _>(&QUOTED, Some(quoted), sel.want_quoted())?;
     Ok(())
   }
 }
@@ -271,22 +301,28 @@ impl WriteFields for CommentRef<'_> {
 impl WriteFields for PartialCommentRef<'_> {
   type Selector = CommentSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &CommentSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<ValueOf<u32>, _>(&ID, self.id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<String>, _>(&TEXT, self.text.as_ref(), sel.want_text())?;
-    to.field::<ValueOf<Vec<u32>>, _>(MARKS.packed(), self.marks.as_ref(), sel.want_marks())?;
-    to.field::<ValueOf<Vec<Comment>>, _>(
-      REPLIES.packed(),
-      self.replies.as_ref(),
-      sel.want_replies(),
-    )?;
-    to.field::<ValueOf<Option<Box<Comment>>>, _>(&QUOTED, self.quoted.as_ref(), sel.want_quoted())?;
+    let Self {
+      id,
+      text,
+      marks,
+      replies,
+      quoted,
+      __meta: _,
+    } = self;
+    to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
+    to.field::<ValueOf<String>, _>(&TEXT, text.as_ref(), sel.want_text())?;
+    to.field::<ValueOf<Vec<u32>>, _>(MARKS.packed(), marks.as_ref(), sel.want_marks())?;
+    to.field::<ValueOf<Vec<Comment>>, _>(REPLIES.packed(), replies.as_ref(), sel.want_replies())?;
+    to.field::<ValueOf<Option<Box<Comment>>>, _>(&QUOTED, quoted.as_ref(), sel.want_quoted())?;
     Ok(())
   }
 }
 
 impl Comment {
   /// `old` is what an earlier body of the message gave.
+  #[deny(unused_variables)]
   fn __read(
     old: Option<Self>,
     r: &mut Reader<'_>,
@@ -298,12 +334,19 @@ impl Comment {
     let mut marks = None;
     let mut replies = None;
     let mut quoted = None;
-    if let Some(old) = old {
-      id = Some(old.id);
-      text = Some(old.text);
-      marks = Some(old.marks);
-      replies = Some(old.replies);
-      quoted = Some(old.quoted);
+    if let Some(Self {
+      id: old_id,
+      text: old_text,
+      marks: old_marks,
+      replies: old_replies,
+      quoted: old_quoted,
+    }) = old
+    {
+      id = Some(old_id);
+      text = Some(old_text);
+      marks = Some(old_marks);
+      replies = Some(old_replies);
+      quoted = Some(old_quoted);
     }
     read_fields::<1, _>(r, cx, field_of, |field, record| match field {
       CommentIndex::Id => record.value::<SingleOf<u32>, _>(&mut id),

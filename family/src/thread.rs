@@ -207,27 +207,48 @@ grost_proto::message_parts! {
 }
 
 impl Keep<ThreadSelector> for PartialThread {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &ThreadSelector) -> Result<(), Edited> {
-    keep_field(&mut self.id, sel.want_id())?;
-    keep_field(&mut self.owner, sel.want_owner())?;
-    keep_field(&mut self.users, sel.want_users())?;
-    keep_field(&mut self.comments, sel.want_comments())?;
-    keep_field(&mut self.by_name, sel.want_by_name())?;
-    keep_field(&mut self.maybe, sel.want_maybe())?;
-    keep_field(&mut self.by_nick, sel.want_by_nick())?;
+    let Self {
+      id,
+      owner,
+      users,
+      comments,
+      by_name,
+      maybe,
+      by_nick,
+    } = self;
+    keep_field(id, sel.want_id())?;
+    keep_field(owner, sel.want_owner())?;
+    keep_field(users, sel.want_users())?;
+    keep_field(comments, sel.want_comments())?;
+    keep_field(by_name, sel.want_by_name())?;
+    keep_field(maybe, sel.want_maybe())?;
+    keep_field(by_nick, sel.want_by_nick())?;
     Ok(())
   }
 }
 
 impl Keep<ThreadSelector> for PartialThreadRef<'_> {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &ThreadSelector) -> Result<(), Edited> {
-    keep_field(&mut self.id, sel.want_id())?;
-    keep_field(&mut self.owner, sel.want_owner())?;
-    keep_field(&mut self.users, sel.want_users())?;
-    keep_field(&mut self.comments, sel.want_comments())?;
-    keep_field(&mut self.by_name, sel.want_by_name())?;
-    keep_field(&mut self.maybe, sel.want_maybe())?;
-    keep_field(&mut self.by_nick, sel.want_by_nick())?;
+    let Self {
+      id,
+      owner,
+      users,
+      comments,
+      by_name,
+      maybe,
+      by_nick,
+      __meta: _,
+    } = self;
+    keep_field(id, sel.want_id())?;
+    keep_field(owner, sel.want_owner())?;
+    keep_field(users, sel.want_users())?;
+    keep_field(comments, sel.want_comments())?;
+    keep_field(by_name, sel.want_by_name())?;
+    keep_field(maybe, sel.want_maybe())?;
+    keep_field(by_nick, sel.want_by_nick())?;
     Ok(())
   }
 }
@@ -275,24 +296,30 @@ fn field_of(key: Key) -> Option<(ThreadIndex, Form)> {
 impl WriteFields for Thread {
   type Selector = ThreadSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ThreadSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
-    to.field::<SingleOf<User>, _>(&OWNER, Some(&self.owner), sel.want_owner())?;
-    to.field::<SingleOf<Vec<User>>, _>(
-      StreamIds::packed(&USERS),
-      Some(&self.users),
-      sel.want_users(),
-    )?;
-    to.list::<SingleOf<Comment>, _, _>(&COMMENTS, Some(&self.comments), sel.want_comments())?;
+    let Self {
+      id,
+      owner,
+      users,
+      comments,
+      by_name,
+      maybe,
+      by_nick,
+    } = self;
+    to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
+    to.field::<SingleOf<User>, _>(&OWNER, Some(owner), sel.want_owner())?;
+    to.field::<SingleOf<Vec<User>>, _>(StreamIds::packed(&USERS), Some(users), sel.want_users())?;
+    to.list::<SingleOf<Comment>, _, _>(&COMMENTS, Some(comments), sel.want_comments())?;
     to.field::<SingleOf<BTreeMap<String, User>>, _>(
       BY_NAME.packed(),
-      Some(&self.by_name),
+      Some(by_name),
       sel.want_by_name(),
     )?;
-    to.list::<SingleOf<Option<User>>, _, _>(&MAYBE, self.maybe.as_ref(), sel.want_maybe())?;
+    to.list::<SingleOf<Option<User>>, _, _>(&MAYBE, maybe.as_ref(), sel.want_maybe())?;
     to.map::<SingleOf<String>, SingleOf<User>, _, _, _>(
       &BY_NICK,
-      self.by_nick.as_ref(),
+      by_nick.as_ref(),
       sel.want_by_nick(),
     )?;
     Ok(())
@@ -302,24 +329,30 @@ impl WriteFields for Thread {
 impl WriteFields for PartialThread {
   type Selector = ThreadSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ThreadSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<ValueOf<u32>, _>(&ID, self.id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<User>, _>(&OWNER, self.owner.as_ref(), sel.want_owner())?;
-    to.field::<ValueOf<Vec<User>>, _>(
-      StreamIds::packed(&USERS),
-      self.users.as_ref(),
-      sel.want_users(),
-    )?;
-    to.list::<SingleOf<Comment>, _, _>(&COMMENTS, self.comments.as_ref(), sel.want_comments())?;
+    let Self {
+      id,
+      owner,
+      users,
+      comments,
+      by_name,
+      maybe,
+      by_nick,
+    } = self;
+    to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
+    to.field::<ValueOf<User>, _>(&OWNER, owner.as_ref(), sel.want_owner())?;
+    to.field::<ValueOf<Vec<User>>, _>(StreamIds::packed(&USERS), users.as_ref(), sel.want_users())?;
+    to.list::<SingleOf<Comment>, _, _>(&COMMENTS, comments.as_ref(), sel.want_comments())?;
     to.field::<ValueOf<BTreeMap<String, User>>, _>(
       BY_NAME.packed(),
-      self.by_name.as_ref(),
+      by_name.as_ref(),
       sel.want_by_name(),
     )?;
-    to.list::<SingleOf<Option<User>>, _, _>(&MAYBE, self.maybe.as_ref(), sel.want_maybe())?;
+    to.list::<SingleOf<Option<User>>, _, _>(&MAYBE, maybe.as_ref(), sel.want_maybe())?;
     to.map::<SingleOf<String>, SingleOf<User>, _, _, _>(
       &BY_NICK,
-      self.by_nick.as_ref(),
+      by_nick.as_ref(),
       sel.want_by_nick(),
     )?;
     Ok(())
@@ -329,24 +362,31 @@ impl WriteFields for PartialThread {
 impl WriteFields for ThreadRef<'_> {
   type Selector = ThreadSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ThreadSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
-    to.field::<SingleOf<User>, _>(&OWNER, Some(&self.owner), sel.want_owner())?;
-    to.field::<SingleOf<Vec<User>>, _>(
-      StreamIds::packed(&USERS),
-      Some(&self.users),
-      sel.want_users(),
-    )?;
-    to.list::<SingleOf<Comment>, _, _>(&COMMENTS, Some(&self.comments), sel.want_comments())?;
+    let Self {
+      id,
+      owner,
+      users,
+      comments,
+      by_name,
+      maybe,
+      by_nick,
+      __meta: _,
+    } = self;
+    to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
+    to.field::<SingleOf<User>, _>(&OWNER, Some(owner), sel.want_owner())?;
+    to.field::<SingleOf<Vec<User>>, _>(StreamIds::packed(&USERS), Some(users), sel.want_users())?;
+    to.list::<SingleOf<Comment>, _, _>(&COMMENTS, Some(comments), sel.want_comments())?;
     to.field::<SingleOf<BTreeMap<String, User>>, _>(
       BY_NAME.packed(),
-      Some(&self.by_name),
+      Some(by_name),
       sel.want_by_name(),
     )?;
-    to.list::<SingleOf<Option<User>>, _, _>(&MAYBE, self.maybe.as_ref(), sel.want_maybe())?;
+    to.list::<SingleOf<Option<User>>, _, _>(&MAYBE, maybe.as_ref(), sel.want_maybe())?;
     to.map::<SingleOf<String>, SingleOf<User>, _, _, _>(
       &BY_NICK,
-      self.by_nick.as_ref(),
+      by_nick.as_ref(),
       sel.want_by_nick(),
     )?;
     Ok(())
@@ -356,24 +396,31 @@ impl WriteFields for ThreadRef<'_> {
 impl WriteFields for PartialThreadRef<'_> {
   type Selector = ThreadSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ThreadSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<ValueOf<u32>, _>(&ID, self.id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<User>, _>(&OWNER, self.owner.as_ref(), sel.want_owner())?;
-    to.field::<ValueOf<Vec<User>>, _>(
-      StreamIds::packed(&USERS),
-      self.users.as_ref(),
-      sel.want_users(),
-    )?;
-    to.list::<SingleOf<Comment>, _, _>(&COMMENTS, self.comments.as_ref(), sel.want_comments())?;
+    let Self {
+      id,
+      owner,
+      users,
+      comments,
+      by_name,
+      maybe,
+      by_nick,
+      __meta: _,
+    } = self;
+    to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
+    to.field::<ValueOf<User>, _>(&OWNER, owner.as_ref(), sel.want_owner())?;
+    to.field::<ValueOf<Vec<User>>, _>(StreamIds::packed(&USERS), users.as_ref(), sel.want_users())?;
+    to.list::<SingleOf<Comment>, _, _>(&COMMENTS, comments.as_ref(), sel.want_comments())?;
     to.field::<ValueOf<BTreeMap<String, User>>, _>(
       BY_NAME.packed(),
-      self.by_name.as_ref(),
+      by_name.as_ref(),
       sel.want_by_name(),
     )?;
-    to.list::<SingleOf<Option<User>>, _, _>(&MAYBE, self.maybe.as_ref(), sel.want_maybe())?;
+    to.list::<SingleOf<Option<User>>, _, _>(&MAYBE, maybe.as_ref(), sel.want_maybe())?;
     to.map::<SingleOf<String>, SingleOf<User>, _, _, _>(
       &BY_NICK,
-      self.by_nick.as_ref(),
+      by_nick.as_ref(),
       sel.want_by_nick(),
     )?;
     Ok(())
@@ -382,6 +429,7 @@ impl WriteFields for PartialThreadRef<'_> {
 
 impl Thread {
   /// `old` is what an earlier body of the message gave.
+  #[deny(unused_variables)]
   fn __read(
     old: Option<Self>,
     r: &mut Reader<'_>,
@@ -395,14 +443,23 @@ impl Thread {
     let mut by_name = None;
     let mut maybe = None;
     let mut by_nick = None;
-    if let Some(old) = old {
-      id = Some(old.id);
-      owner = Some(old.owner);
-      users = Some(old.users);
-      comments = Some(old.comments);
-      by_name = Some(old.by_name);
-      maybe = old.maybe;
-      by_nick = old.by_nick;
+    if let Some(Self {
+      id: old_id,
+      owner: old_owner,
+      users: old_users,
+      comments: old_comments,
+      by_name: old_by_name,
+      maybe: old_maybe,
+      by_nick: old_by_nick,
+    }) = old
+    {
+      id = Some(old_id);
+      owner = Some(old_owner);
+      users = Some(old_users);
+      comments = Some(old_comments);
+      by_name = Some(old_by_name);
+      maybe = old_maybe;
+      by_nick = old_by_nick;
     }
     read_fields::<1, _>(r, cx, field_of, |field, record| match field {
       ThreadIndex::Id => record.value::<SingleOf<u32>, _>(&mut id),

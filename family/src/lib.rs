@@ -3,6 +3,9 @@
 //! The crate stands where a user's crate stands: it owns the types and the [`Scope`], and not the
 //! traits. Each message is a file of its own, and all files have one form. So a line that one message
 //! alone needs is a question to the derive.
+//!
+//! A function that takes a shape apart names every field in one pattern, and has to use each. So a
+//! field that is left out of what is written, kept or merged does not compile.
 #![deny(unsafe_code)]
 
 use vitrina::Nullness;

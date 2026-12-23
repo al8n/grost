@@ -162,21 +162,36 @@ grost_proto::message_parts! {
 }
 
 impl<T: OwnedShape> Keep<PageSelector<T::Selector>> for PartialPage<T> {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &PageSelector<T::Selector>) -> Result<(), Edited> {
-    keep_field(&mut self.items, sel.want_items())?;
-    keep_field(&mut self.maybe, sel.want_maybe())?;
-    keep_field(&mut self.first, sel.want_first())?;
-    keep_field(&mut self.feed, sel.want_feed())?;
+    let Self {
+      items,
+      maybe,
+      first,
+      feed,
+    } = self;
+    keep_field(items, sel.want_items())?;
+    keep_field(maybe, sel.want_maybe())?;
+    keep_field(first, sel.want_first())?;
+    keep_field(feed, sel.want_feed())?;
     Ok(())
   }
 }
 
 impl<'a, T: Param<Scope, Groto> + 'a> Keep<PageSelector<T::Selector>> for PartialPageRef<'a, T> {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &PageSelector<T::Selector>) -> Result<(), Edited> {
-    keep_field(&mut self.items, sel.want_items())?;
-    keep_field(&mut self.maybe, sel.want_maybe())?;
-    keep_field(&mut self.first, sel.want_first())?;
-    keep_field(&mut self.feed, sel.want_feed())?;
+    let Self {
+      items,
+      maybe,
+      first,
+      feed,
+      __meta: _,
+    } = self;
+    keep_field(items, sel.want_items())?;
+    keep_field(maybe, sel.want_maybe())?;
+    keep_field(first, sel.want_first())?;
+    keep_field(feed, sel.want_feed())?;
     Ok(())
   }
 }
@@ -208,19 +223,22 @@ fn field_of<T: EncodeParam<Scope, Groto>>(key: Key) -> Option<(PageIndex, Form)>
 impl<T: EncodeParam<Scope, Groto>> WriteFields for Page<T> {
   type Selector = PageSelector<T::Selector>;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
     sel: &PageSelector<T::Selector>,
     to: &mut P,
   ) -> Result<(), P::Stop> {
-    to.field::<SingleOf<Vec<T>>, _>(
-      Page::<T>::__ITEMS.packed(),
-      Some(&self.items),
-      sel.want_items(),
-    )?;
-    to.field::<SingleOf<T>, _>(&Page::<T>::__MAYBE, Some(&self.maybe), sel.want_maybe())?;
-    to.field::<SingleOf<NonNull<T>>, _>(&Page::<T>::__FIRST, Some(&self.first), sel.want_first())?;
-    to.list::<SingleOf<T>, _, _>(&Page::<T>::__FEED, Some(&self.feed), sel.want_feed())?;
+    let Self {
+      items,
+      maybe,
+      first,
+      feed,
+    } = self;
+    to.field::<SingleOf<Vec<T>>, _>(Page::<T>::__ITEMS.packed(), Some(items), sel.want_items())?;
+    to.field::<SingleOf<T>, _>(&Page::<T>::__MAYBE, Some(maybe), sel.want_maybe())?;
+    to.field::<SingleOf<NonNull<T>>, _>(&Page::<T>::__FIRST, Some(first), sel.want_first())?;
+    to.list::<SingleOf<T>, _, _>(&Page::<T>::__FEED, Some(feed), sel.want_feed())?;
     Ok(())
   }
 }
@@ -228,19 +246,26 @@ impl<T: EncodeParam<Scope, Groto>> WriteFields for Page<T> {
 impl<T: Param<Scope, Groto>> WriteFields for PartialPage<T> {
   type Selector = PageSelector<T::Selector>;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
     sel: &PageSelector<T::Selector>,
     to: &mut P,
   ) -> Result<(), P::Stop> {
+    let Self {
+      items,
+      maybe,
+      first,
+      feed,
+    } = self;
     to.field::<ValueOf<Vec<T>>, _>(
       Page::<T>::__ITEMS.packed(),
-      self.items.as_ref(),
+      items.as_ref(),
       sel.want_items(),
     )?;
-    to.field::<ValueOf<T>, _>(&Page::<T>::__MAYBE, self.maybe.as_ref(), sel.want_maybe())?;
-    to.field::<ValueOf<NonNull<T>>, _>(&Page::<T>::__FIRST, self.first.as_ref(), sel.want_first())?;
-    to.list::<SingleOf<T>, _, _>(&Page::<T>::__FEED, self.feed.as_ref(), sel.want_feed())?;
+    to.field::<ValueOf<T>, _>(&Page::<T>::__MAYBE, maybe.as_ref(), sel.want_maybe())?;
+    to.field::<ValueOf<NonNull<T>>, _>(&Page::<T>::__FIRST, first.as_ref(), sel.want_first())?;
+    to.list::<SingleOf<T>, _, _>(&Page::<T>::__FEED, feed.as_ref(), sel.want_feed())?;
     Ok(())
   }
 }
@@ -248,19 +273,23 @@ impl<T: Param<Scope, Groto>> WriteFields for PartialPage<T> {
 impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for PageRef<'a, T> {
   type Selector = PageSelector<T::Selector>;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
     sel: &PageSelector<T::Selector>,
     to: &mut P,
   ) -> Result<(), P::Stop> {
-    to.field::<SingleOf<Vec<T>>, _>(
-      Page::<T>::__ITEMS.packed(),
-      Some(&self.items),
-      sel.want_items(),
-    )?;
-    to.field::<SingleOf<T>, _>(&Page::<T>::__MAYBE, Some(&self.maybe), sel.want_maybe())?;
-    to.field::<SingleOf<NonNull<T>>, _>(&Page::<T>::__FIRST, Some(&self.first), sel.want_first())?;
-    to.list::<SingleOf<T>, _, _>(&Page::<T>::__FEED, Some(&self.feed), sel.want_feed())?;
+    let Self {
+      items,
+      maybe,
+      first,
+      feed,
+      __meta: _,
+    } = self;
+    to.field::<SingleOf<Vec<T>>, _>(Page::<T>::__ITEMS.packed(), Some(items), sel.want_items())?;
+    to.field::<SingleOf<T>, _>(&Page::<T>::__MAYBE, Some(maybe), sel.want_maybe())?;
+    to.field::<SingleOf<NonNull<T>>, _>(&Page::<T>::__FIRST, Some(first), sel.want_first())?;
+    to.list::<SingleOf<T>, _, _>(&Page::<T>::__FEED, Some(feed), sel.want_feed())?;
     Ok(())
   }
 }
@@ -268,25 +297,34 @@ impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for PageRef<'a, T> {
 impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for PartialPageRef<'a, T> {
   type Selector = PageSelector<T::Selector>;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
     sel: &PageSelector<T::Selector>,
     to: &mut P,
   ) -> Result<(), P::Stop> {
+    let Self {
+      items,
+      maybe,
+      first,
+      feed,
+      __meta: _,
+    } = self;
     to.field::<ValueOf<Vec<T>>, _>(
       Page::<T>::__ITEMS.packed(),
-      self.items.as_ref(),
+      items.as_ref(),
       sel.want_items(),
     )?;
-    to.field::<ValueOf<T>, _>(&Page::<T>::__MAYBE, self.maybe.as_ref(), sel.want_maybe())?;
-    to.field::<ValueOf<NonNull<T>>, _>(&Page::<T>::__FIRST, self.first.as_ref(), sel.want_first())?;
-    to.list::<SingleOf<T>, _, _>(&Page::<T>::__FEED, self.feed.as_ref(), sel.want_feed())?;
+    to.field::<ValueOf<T>, _>(&Page::<T>::__MAYBE, maybe.as_ref(), sel.want_maybe())?;
+    to.field::<ValueOf<NonNull<T>>, _>(&Page::<T>::__FIRST, first.as_ref(), sel.want_first())?;
+    to.list::<SingleOf<T>, _, _>(&Page::<T>::__FEED, feed.as_ref(), sel.want_feed())?;
     Ok(())
   }
 }
 
 impl<T: Param<Scope, Groto>> Page<T> {
   /// `old` is what an earlier body of the message gave.
+  #[deny(unused_variables)]
   fn __read(
     old: Option<Self>,
     r: &mut Reader<'_>,
@@ -297,11 +335,17 @@ impl<T: Param<Scope, Groto>> Page<T> {
     let mut maybe = None;
     let mut first = None;
     let mut feed = None;
-    if let Some(old) = old {
-      items = Some(old.items);
-      maybe = Some(old.maybe);
-      first = Some(old.first);
-      feed = Some(old.feed);
+    if let Some(Self {
+      items: old_items,
+      maybe: old_maybe,
+      first: old_first,
+      feed: old_feed,
+    }) = old
+    {
+      items = Some(old_items);
+      maybe = Some(old_maybe);
+      first = Some(old_first);
+      feed = Some(old_feed);
     }
     read_fields::<1, _>(r, cx, field_of::<T>, |field, record| match field {
       PageIndex::Items => {

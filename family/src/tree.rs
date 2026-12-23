@@ -145,19 +145,28 @@ grost_proto::message_parts! {
 }
 
 impl<T: OwnedShape> Keep<TreeSelector<T::Selector>> for PartialTree<T> {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &TreeSelector<T::Selector>) -> Result<(), Edited> {
-    keep_field(&mut self.value, sel.want_value())?;
-    keep_field(&mut self.kids, sel.want_kids())?;
-    keep_field(&mut self.next, sel.want_next())?;
+    let Self { value, kids, next } = self;
+    keep_field(value, sel.want_value())?;
+    keep_field(kids, sel.want_kids())?;
+    keep_field(next, sel.want_next())?;
     Ok(())
   }
 }
 
 impl<'a, T: Param<Scope, Groto> + 'a> Keep<TreeSelector<T::Selector>> for PartialTreeRef<'a, T> {
+  #[deny(unused_variables)]
   fn keep(&mut self, sel: &TreeSelector<T::Selector>) -> Result<(), Edited> {
-    keep_field(&mut self.value, sel.want_value())?;
-    keep_field(&mut self.kids, sel.want_kids())?;
-    keep_field(&mut self.next, sel.want_next())?;
+    let Self {
+      value,
+      kids,
+      next,
+      __meta: _,
+    } = self;
+    keep_field(value, sel.want_value())?;
+    keep_field(kids, sel.want_kids())?;
+    keep_field(next, sel.want_next())?;
     Ok(())
   }
 }
@@ -187,22 +196,16 @@ fn field_of<T: EncodeParam<Scope, Groto>>(key: Key) -> Option<(TreeIndex, Form)>
 impl<T: EncodeParam<Scope, Groto>> WriteFields for Tree<T> {
   type Selector = TreeSelector<T::Selector>;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
     sel: &TreeSelector<T::Selector>,
     to: &mut P,
   ) -> Result<(), P::Stop> {
-    to.field::<SingleOf<Box<T>>, _>(&Tree::<T>::__VALUE, Some(&self.value), sel.want_value())?;
-    to.field::<SingleOf<Vec<Tree<T>>>, _>(
-      Tree::<T>::__KIDS.packed(),
-      Some(&self.kids),
-      sel.want_kids(),
-    )?;
-    to.field::<SingleOf<Option<Box<Tree<T>>>>, _>(
-      &Tree::<T>::__NEXT,
-      Some(&self.next),
-      sel.want_next(),
-    )?;
+    let Self { value, kids, next } = self;
+    to.field::<SingleOf<Box<T>>, _>(&Tree::<T>::__VALUE, Some(value), sel.want_value())?;
+    to.field::<SingleOf<Vec<Tree<T>>>, _>(Tree::<T>::__KIDS.packed(), Some(kids), sel.want_kids())?;
+    to.field::<SingleOf<Option<Box<Tree<T>>>>, _>(&Tree::<T>::__NEXT, Some(next), sel.want_next())?;
     Ok(())
   }
 }
@@ -210,20 +213,22 @@ impl<T: EncodeParam<Scope, Groto>> WriteFields for Tree<T> {
 impl<T: Param<Scope, Groto>> WriteFields for PartialTree<T> {
   type Selector = TreeSelector<T::Selector>;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
     sel: &TreeSelector<T::Selector>,
     to: &mut P,
   ) -> Result<(), P::Stop> {
-    to.field::<ValueOf<Box<T>>, _>(&Tree::<T>::__VALUE, self.value.as_ref(), sel.want_value())?;
+    let Self { value, kids, next } = self;
+    to.field::<ValueOf<Box<T>>, _>(&Tree::<T>::__VALUE, value.as_ref(), sel.want_value())?;
     to.field::<ValueOf<Vec<Tree<T>>>, _>(
       Tree::<T>::__KIDS.packed(),
-      self.kids.as_ref(),
+      kids.as_ref(),
       sel.want_kids(),
     )?;
     to.field::<ValueOf<Option<Box<Tree<T>>>>, _>(
       &Tree::<T>::__NEXT,
-      self.next.as_ref(),
+      next.as_ref(),
       sel.want_next(),
     )?;
     Ok(())
@@ -233,22 +238,21 @@ impl<T: Param<Scope, Groto>> WriteFields for PartialTree<T> {
 impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for TreeRef<'a, T> {
   type Selector = TreeSelector<T::Selector>;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
     sel: &TreeSelector<T::Selector>,
     to: &mut P,
   ) -> Result<(), P::Stop> {
-    to.field::<SingleOf<Box<T>>, _>(&Tree::<T>::__VALUE, Some(&self.value), sel.want_value())?;
-    to.field::<SingleOf<Vec<Tree<T>>>, _>(
-      Tree::<T>::__KIDS.packed(),
-      Some(&self.kids),
-      sel.want_kids(),
-    )?;
-    to.field::<SingleOf<Option<Box<Tree<T>>>>, _>(
-      &Tree::<T>::__NEXT,
-      Some(&self.next),
-      sel.want_next(),
-    )?;
+    let Self {
+      value,
+      kids,
+      next,
+      __meta: _,
+    } = self;
+    to.field::<SingleOf<Box<T>>, _>(&Tree::<T>::__VALUE, Some(value), sel.want_value())?;
+    to.field::<SingleOf<Vec<Tree<T>>>, _>(Tree::<T>::__KIDS.packed(), Some(kids), sel.want_kids())?;
+    to.field::<SingleOf<Option<Box<Tree<T>>>>, _>(&Tree::<T>::__NEXT, Some(next), sel.want_next())?;
     Ok(())
   }
 }
@@ -256,20 +260,27 @@ impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for TreeRef<'a, T> {
 impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for PartialTreeRef<'a, T> {
   type Selector = TreeSelector<T::Selector>;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
     sel: &TreeSelector<T::Selector>,
     to: &mut P,
   ) -> Result<(), P::Stop> {
-    to.field::<ValueOf<Box<T>>, _>(&Tree::<T>::__VALUE, self.value.as_ref(), sel.want_value())?;
+    let Self {
+      value,
+      kids,
+      next,
+      __meta: _,
+    } = self;
+    to.field::<ValueOf<Box<T>>, _>(&Tree::<T>::__VALUE, value.as_ref(), sel.want_value())?;
     to.field::<ValueOf<Vec<Tree<T>>>, _>(
       Tree::<T>::__KIDS.packed(),
-      self.kids.as_ref(),
+      kids.as_ref(),
       sel.want_kids(),
     )?;
     to.field::<ValueOf<Option<Box<Tree<T>>>>, _>(
       &Tree::<T>::__NEXT,
-      self.next.as_ref(),
+      next.as_ref(),
       sel.want_next(),
     )?;
     Ok(())
@@ -278,6 +289,7 @@ impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for PartialTreeRef<'a, T> {
 
 impl<T: Param<Scope, Groto>> Tree<T> {
   /// `old` is what an earlier body of the message gave.
+  #[deny(unused_variables)]
   fn __read(
     old: Option<Self>,
     r: &mut Reader<'_>,
@@ -287,10 +299,15 @@ impl<T: Param<Scope, Groto>> Tree<T> {
     let mut value = None;
     let mut kids = None;
     let mut next = None;
-    if let Some(old) = old {
-      value = Some(old.value);
-      kids = Some(old.kids);
-      next = Some(old.next);
+    if let Some(Self {
+      value: old_value,
+      kids: old_kids,
+      next: old_next,
+    }) = old
+    {
+      value = Some(old_value);
+      kids = Some(old_kids);
+      next = Some(old_next);
     }
     read_fields::<1, _>(r, cx, field_of::<T>, |field, record| match field {
       TreeIndex::Value => record.value::<SingleOf<Box<T>>, _>(&mut value),

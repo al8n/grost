@@ -87,18 +87,27 @@ fn field_of(key: Key) -> Option<(EventIndex, Form)> {
 impl WriteFields for Event<'_, '_> {
   type Selector = EventSelector;
 
+  #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &EventSelector, to: &mut P) -> Result<(), P::Stop> {
-    to.field::<SingleOf<u32>, _>(&ID, Some(&self.id), sel.want_id())?;
-    to.field::<SingleOf<&str>, _>(&TOPIC, Some(&self.topic), sel.want_topic())?;
-    to.field::<BytesMarker, _>(&DATA, Some(&self.data), sel.want_data())?;
-    to.field::<SingleOf<Vec<&str>>, _>(LABELS.packed(), Some(&self.labels), sel.want_labels())?;
-    to.field::<SingleOf<Option<&str>>, _>(&NOTE, Some(&self.note), sel.want_note())?;
+    let Self {
+      id,
+      topic,
+      data,
+      labels,
+      note,
+    } = self;
+    to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
+    to.field::<SingleOf<&str>, _>(&TOPIC, Some(topic), sel.want_topic())?;
+    to.field::<BytesMarker, _>(&DATA, Some(data), sel.want_data())?;
+    to.field::<SingleOf<Vec<&str>>, _>(LABELS.packed(), Some(labels), sel.want_labels())?;
+    to.field::<SingleOf<Option<&str>>, _>(&NOTE, Some(note), sel.want_note())?;
     Ok(())
   }
 }
 
 impl<'a, 'b> Event<'a, 'b> {
   /// `old` is what an earlier body of the message gave.
+  #[deny(unused_variables)]
   fn __read<'de: 'a + 'b>(
     old: Option<Self>,
     r: &mut Reader<'de>,
@@ -110,12 +119,19 @@ impl<'a, 'b> Event<'a, 'b> {
     let mut data = None;
     let mut labels = None;
     let mut note = None;
-    if let Some(old) = old {
-      id = Some(old.id);
-      topic = Some(old.topic);
-      data = Some(old.data);
-      labels = Some(old.labels);
-      note = Some(old.note);
+    if let Some(Self {
+      id: old_id,
+      topic: old_topic,
+      data: old_data,
+      labels: old_labels,
+      note: old_note,
+    }) = old
+    {
+      id = Some(old_id);
+      topic = Some(old_topic);
+      data = Some(old_data);
+      labels = Some(old_labels);
+      note = Some(old_note);
     }
     read_fields::<1, _>(r, cx, field_of, |field, record| match field {
       EventIndex::Id => record.value::<SingleOf<u32>, _>(&mut id),
