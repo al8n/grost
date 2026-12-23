@@ -44,6 +44,48 @@ pub enum CompleteError {
 #[error("a borrowed message was changed after it was decoded")]
 pub struct Edited;
 
+/// Why nothing was let go of a partial shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum NotNarrowedKind {
+  /// More is wanted than the shape was read through.
+  #[error("more is wanted than the shape was read through")]
+  MoreWanted,
+  /// The shape was changed after it was read.
+  #[error(transparent)]
+  Edited(#[from] Edited),
+}
+
+/// A partial shape that was not [narrowed](crate::narrow::narrow). It gives the shape back, and says
+/// why.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{kind}")]
+pub struct NotNarrowed<T> {
+  shape: T,
+  kind: NotNarrowedKind,
+}
+
+impl<T> NotNarrowed<T> {
+  #[inline]
+  pub(crate) const fn new(shape: T, kind: NotNarrowedKind) -> Self {
+    Self { shape, kind }
+  }
+
+  /// Why it was not narrowed.
+  #[inline]
+  pub const fn kind(&self) -> NotNarrowedKind {
+    self.kind
+  }
+
+  /// The shape. For [`MoreWanted`](NotNarrowedKind::MoreWanted) it is as it was. For
+  /// [`Edited`](NotNarrowedKind::Edited) a list may have let go of something in the elements before the
+  /// one that was changed.
+  #[inline]
+  pub fn into_shape(self) -> T {
+    self.shape
+  }
+}
+
 /// A slice has another length than the list that was to be copied to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[error("a slice of length {found} for a list of length {expected}")]
