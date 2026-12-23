@@ -4,15 +4,21 @@
 //! memory for exactly that many bytes. A message that writes another number of them is a
 //! [`SizeMismatch`](EncodeError::SizeMismatch).
 
-use core::mem::MaybeUninit;
+use core::{convert::Infallible, mem::MaybeUninit};
 
 use buffo::ChunkMut;
 
-use super::{Context, Groto, Out, Reader, WireType};
+use super::{
+  Context, Groto, Out, Reader, WireType,
+  field::{self, Head},
+  stream::{self, StreamIds},
+};
 use crate::{
+  codec::{EachEntry, EachRef, Encode, PartialEncode},
   context::{DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError, NoRoom},
   marker::{ObjectMarker, Wire},
+  selector::{Selector, Want},
   shape::Message,
   window::Tail,
 };
@@ -108,6 +114,234 @@ impl<T: PartialBody<S> + ?Sized, S> Body for Projection<'_, T, S> {
   #[inline]
   fn encode_body(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
     self.message.partial_encode_body(self.selector, out, cx)
+  }
+}
+
+/// A message in one of its shapes, as its fields are written. [`Body`] and [`PartialBody`] come from it,
+/// so a shape that has it needs nothing else to be written.
+pub trait WriteFields {
+  /// The selector of the message.
+  type Selector: Selector;
+
+  /// Hands each field to `to`, in the order of the tags, with what `sel` wants of it.
+  ///
+  /// It runs twice: the first pass adds up the lengths, and the second one writes. So it has to do the
+  /// same each time.
+  ///
+  /// # Errors
+  ///
+  /// The first one of `to`.
+  fn write_fields<P: Pass>(&self, sel: &Self::Selector, to: &mut P) -> Result<(), P::Stop>;
+}
+
+mod sealed {
+  pub trait Sealed {}
+}
+
+/// One pass over the fields of a message: the one that adds up their lengths, or the one that writes
+/// them.
+///
+/// `None` is a field that is not there, and writes nothing. So does a field that is not wanted.
+pub trait Pass: sealed::Sealed {
+  /// Why it goes no further.
+  type Stop;
+
+  /// A field with one value, or a container in one packed record. It is written as `M`.
+  ///
+  /// # Errors
+  ///
+  /// Those of the writer and of the codec of `T`.
+  fn field<M, T>(
+    &mut self,
+    head: &Head,
+    value: Option<&T>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<(), Self::Stop>
+  where
+    M: Wire<Groto>,
+    T: PartialEncode<Groto, M> + ?Sized;
+
+  /// A list or a set that is written as a stream: a record for each element, as `M`.
+  ///
+  /// # Errors
+  ///
+  /// As for [`field`](Self::field).
+  fn list<M, E, L>(
+    &mut self,
+    ids: &StreamIds,
+    list: Option<&L>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<(), Self::Stop>
+  where
+    M: Wire<Groto>,
+    E: PartialEncode<Groto, M> + ?Sized,
+    L: EachRef<E> + ?Sized;
+
+  /// A map that is written as a stream: a record for each entry, with its key as `KM` and its value as
+  /// `VM`.
+  ///
+  /// # Errors
+  ///
+  /// As for [`field`](Self::field).
+  fn map<KM, VM, K, V, C>(
+    &mut self,
+    ids: &StreamIds,
+    map: Option<&C>,
+    want: Want<'_, VM::Selector>,
+  ) -> Result<(), Self::Stop>
+  where
+    KM: Wire<Groto>,
+    VM: Wire<Groto>,
+    K: Encode<Groto, KM>,
+    V: PartialEncode<Groto, VM>,
+    C: EachEntry<K, V> + ?Sized;
+}
+
+impl<T: WriteFields + ?Sized> Body for T {
+  fn body_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
+    self.partial_body_len(&T::Selector::ALL, cx)
+  }
+
+  fn encode_body(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+    self.partial_encode_body(&T::Selector::ALL, out, cx)
+  }
+}
+
+impl<T: WriteFields + ?Sized> PartialBody<T::Selector> for T {
+  fn partial_body_len(&self, sel: &T::Selector, cx: &mut SizeCx<'_, Groto>) -> usize {
+    let mut pass = Measure { len: 0, cx };
+    let Ok(()) = self.write_fields(sel, &mut pass);
+    pass.len
+  }
+
+  fn partial_encode_body(
+    &self,
+    sel: &T::Selector,
+    out: &mut Out<'_>,
+    cx: &mut WriteCx<'_, Groto>,
+  ) -> Result<(), EncodeError> {
+    self.write_fields(sel, &mut Write { out, cx })
+  }
+}
+
+/// The first pass.
+struct Measure<'p, 'c> {
+  len: usize,
+  cx: &'p mut SizeCx<'c, Groto>,
+}
+
+/// The second pass.
+struct Write<'p, 'b, 'c> {
+  out: &'p mut Out<'b>,
+  cx: &'p mut WriteCx<'c, Groto>,
+}
+
+impl sealed::Sealed for Measure<'_, '_> {}
+impl sealed::Sealed for Write<'_, '_, '_> {}
+
+impl Pass for Measure<'_, '_> {
+  type Stop = Infallible;
+
+  #[inline]
+  fn field<M, T>(
+    &mut self,
+    head: &Head,
+    value: Option<&T>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<(), Infallible>
+  where
+    M: Wire<Groto>,
+    T: PartialEncode<Groto, M> + ?Sized,
+  {
+    let len = field::len_through::<M, T>(head, value, want, self.cx);
+    self.len = self.len.saturating_add(len);
+    Ok(())
+  }
+
+  #[inline]
+  fn list<M, E, L>(
+    &mut self,
+    ids: &StreamIds,
+    list: Option<&L>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<(), Infallible>
+  where
+    M: Wire<Groto>,
+    E: PartialEncode<Groto, M> + ?Sized,
+    L: EachRef<E> + ?Sized,
+  {
+    let len = stream::list_len_through::<M, E, L>(ids, list, want, self.cx);
+    self.len = self.len.saturating_add(len);
+    Ok(())
+  }
+
+  #[inline]
+  fn map<KM, VM, K, V, C>(
+    &mut self,
+    ids: &StreamIds,
+    map: Option<&C>,
+    want: Want<'_, VM::Selector>,
+  ) -> Result<(), Infallible>
+  where
+    KM: Wire<Groto>,
+    VM: Wire<Groto>,
+    K: Encode<Groto, KM>,
+    V: PartialEncode<Groto, VM>,
+    C: EachEntry<K, V> + ?Sized,
+  {
+    let len = stream::map_len_through::<KM, VM, K, V, C>(ids, map, want, self.cx);
+    self.len = self.len.saturating_add(len);
+    Ok(())
+  }
+}
+
+impl Pass for Write<'_, '_, '_> {
+  type Stop = EncodeError;
+
+  #[inline]
+  fn field<M, T>(
+    &mut self,
+    head: &Head,
+    value: Option<&T>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<(), EncodeError>
+  where
+    M: Wire<Groto>,
+    T: PartialEncode<Groto, M> + ?Sized,
+  {
+    field::put_through::<M, T>(head, value, want, self.out, self.cx)
+  }
+
+  #[inline]
+  fn list<M, E, L>(
+    &mut self,
+    ids: &StreamIds,
+    list: Option<&L>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<(), EncodeError>
+  where
+    M: Wire<Groto>,
+    E: PartialEncode<Groto, M> + ?Sized,
+    L: EachRef<E> + ?Sized,
+  {
+    stream::write_list_through::<M, E, L>(ids, list, want, self.out, self.cx)
+  }
+
+  #[inline]
+  fn map<KM, VM, K, V, C>(
+    &mut self,
+    ids: &StreamIds,
+    map: Option<&C>,
+    want: Want<'_, VM::Selector>,
+  ) -> Result<(), EncodeError>
+  where
+    KM: Wire<Groto>,
+    VM: Wire<Groto>,
+    K: Encode<Groto, KM>,
+    V: PartialEncode<Groto, VM>,
+    C: EachEntry<K, V> + ?Sized,
+  {
+    stream::write_map_through::<KM, VM, K, V, C>(ids, map, want, self.out, self.cx)
   }
 }
 

@@ -374,6 +374,16 @@ pub trait EachRef<E: ?Sized> {
   fn each<X>(&self, f: impl FnMut(&E) -> Result<(), X>) -> Result<(), X>;
 }
 
+/// Shows each entry of a map by reference, as often as it is asked. A map is written from it where each
+/// entry has a record of its own.
+pub trait EachEntry<K, V> {
+  /// The entries, in the order of the map.
+  fn entries<'m>(&'m self) -> impl Iterator<Item = (&'m K, &'m V)>
+  where
+    K: 'm,
+    V: 'm;
+}
+
 /// How a borrowed list is read: `Vec<R>` collects, and a view of numbers keeps the bytes.
 pub trait ReadList<'a, F: Flavor, M: Wire<F>, R>: Sized {
   /// The whole list, as one value. `one` reads an element, and `null` makes a null one.

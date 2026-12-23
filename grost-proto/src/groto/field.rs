@@ -131,7 +131,7 @@ where
 }
 
 /// How many bytes [`put_through`] writes.
-pub fn len_through<M, T>(
+pub(super) fn len_through<M, T>(
   head: &Head,
   value: Option<&T>,
   want: Want<'_, M::Selector>,
@@ -155,7 +155,7 @@ where
 /// # Errors
 ///
 /// Those of the writer and of the codec of `T`.
-pub fn put_through<M, T>(
+pub(super) fn put_through<M, T>(
   head: &Head,
   value: Option<&T>,
   want: Want<'_, M::Selector>,

@@ -1,7 +1,9 @@
 use std::{collections::BTreeMap, vec::Vec};
 
 use crate::{
-  codec::{Decode, Encode, Grow, Pairs, PartialDecode, PartialEncode, PutEntry, Select, Whole},
+  codec::{
+    Decode, EachEntry, Encode, Grow, Pairs, PartialDecode, PartialEncode, PutEntry, Select, Whole,
+  },
   context::{DecodeCx, Flags, SizeCx, WriteCx},
   error::{CompleteError, DecodeError, DecodeErrorKind, Edited, EncodeError},
   flavor::Flavor,
@@ -69,6 +71,29 @@ written_map!(BTreeMap<K, V>, |map| map.iter());
 written_map!(Vec<(K, V)>, |map| map
   .iter()
   .map(|entry| (&entry.0, &entry.1)));
+
+impl<K, V> EachEntry<K, V> for BTreeMap<K, V> {
+  #[inline]
+  fn entries<'m>(&'m self) -> impl Iterator<Item = (&'m K, &'m V)>
+  where
+    K: 'm,
+    V: 'm,
+  {
+    self.iter()
+  }
+}
+
+/// A borrowed map.
+impl<K, V> EachEntry<K, V> for Vec<(K, V)> {
+  #[inline]
+  fn entries<'m>(&'m self) -> impl Iterator<Item = (&'m K, &'m V)>
+  where
+    K: 'm,
+    V: 'm,
+  {
+    self.iter().map(|entry| (&entry.0, &entry.1))
+  }
+}
 
 impl<K: Selectable<Null = Never>, V: Selectable> Selectable for BTreeMap<K, V> {
   type Selector = V::Selector;

@@ -12,7 +12,7 @@ use super::{
   field::{Head, stream_wire},
 };
 use crate::{
-  codec::{EachRef, Encode, ItemWriter, PartialEncode, Select, Whole},
+  codec::{EachEntry, EachRef, Encode, ItemWriter, PartialEncode, Select, Whole},
   context::{SizeCx, WriteCx},
   error::EncodeError,
   marker::Wire,
@@ -245,7 +245,7 @@ where
 }
 
 /// How many bytes [`write_list_through`] writes.
-pub fn list_len_through<M, E, L>(
+pub(super) fn list_len_through<M, E, L>(
   ids: &StreamIds,
   list: Option<&L>,
   want: Want<'_, M::Selector>,
@@ -270,7 +270,7 @@ where
 /// # Errors
 ///
 /// As for [`write_list`].
-pub fn write_list_through<M, E, L>(
+pub(super) fn write_list_through<M, E, L>(
   ids: &StreamIds,
   list: Option<&L>,
   want: Want<'_, M::Selector>,
@@ -290,24 +290,24 @@ where
 }
 
 /// How many bytes [`write_map_through`] writes.
-pub fn map_len_through<'e, KM, VM, K, V, I>(
+pub(super) fn map_len_through<KM, VM, K, V, C>(
   ids: &StreamIds,
-  entries: Option<I>,
+  map: Option<&C>,
   want: Want<'_, VM::Selector>,
   cx: &mut SizeCx<'_, Groto>,
 ) -> usize
 where
   KM: Wire<Groto>,
   VM: Wire<Groto>,
-  K: Encode<Groto, KM> + 'e,
-  V: PartialEncode<Groto, VM> + 'e,
-  I: Iterator<Item = (&'e K, &'e V)> + Clone,
+  K: Encode<Groto, KM>,
+  V: PartialEncode<Groto, VM>,
+  C: EachEntry<K, V> + ?Sized,
 {
-  match (entries, want) {
+  match (map, want) {
     (None, _) | (_, Want::None) => 0,
-    (Some(entries), Want::All) => map_len::<KM, VM, K, V, _, I>(ids, entries, &Whole, cx),
-    (Some(entries), Want::Part(part)) => {
-      map_len::<KM, VM, K, V, _, I>(ids, entries, &Select(part), cx)
+    (Some(map), Want::All) => map_len::<KM, VM, K, V, _, _>(ids, map.entries(), &Whole, cx),
+    (Some(map), Want::Part(part)) => {
+      map_len::<KM, VM, K, V, _, _>(ids, map.entries(), &Select(part), cx)
     }
   }
 }
@@ -319,9 +319,9 @@ where
 /// # Errors
 ///
 /// As for [`write_map`].
-pub fn write_map_through<'e, KM, VM, K, V, I>(
+pub(super) fn write_map_through<KM, VM, K, V, C>(
   ids: &StreamIds,
-  entries: Option<I>,
+  map: Option<&C>,
   want: Want<'_, VM::Selector>,
   out: &mut Out<'_>,
   cx: &mut WriteCx<'_, Groto>,
@@ -329,15 +329,15 @@ pub fn write_map_through<'e, KM, VM, K, V, I>(
 where
   KM: Wire<Groto>,
   VM: Wire<Groto>,
-  K: Encode<Groto, KM> + 'e,
-  V: PartialEncode<Groto, VM> + 'e,
-  I: Iterator<Item = (&'e K, &'e V)> + Clone,
+  K: Encode<Groto, KM>,
+  V: PartialEncode<Groto, VM>,
+  C: EachEntry<K, V> + ?Sized,
 {
-  match (entries, want) {
+  match (map, want) {
     (None, _) | (_, Want::None) => Ok(()),
-    (Some(entries), Want::All) => write_map::<KM, VM, K, V, _, I>(ids, entries, &Whole, out, cx),
-    (Some(entries), Want::Part(part)) => {
-      write_map::<KM, VM, K, V, _, I>(ids, entries, &Select(part), out, cx)
+    (Some(map), Want::All) => write_map::<KM, VM, K, V, _, _>(ids, map.entries(), &Whole, out, cx),
+    (Some(map), Want::Part(part)) => {
+      write_map::<KM, VM, K, V, _, _>(ids, map.entries(), &Select(part), out, cx)
     }
   }
 }

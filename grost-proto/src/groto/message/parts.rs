@@ -80,99 +80,27 @@ const KIDS: StreamIds = StreamIds::list::<Kid>(2);
 const NAMED: StreamIds = StreamIds::map(3);
 const NEXT: Head = Head::field::<Object>(4);
 
-/// What a shape holds, by reference.
-struct Fields<'n, N> {
-  id: Option<&'n u32>,
-  kids: Option<&'n Vec<Option<N>>>,
-  named: Option<&'n BTreeMap<String, N>>,
-  next: Option<&'n N>,
-}
+impl WriteFields for Node {
+  type Selector = NodeSelector;
 
-impl<N: PartialEncode<Groto, Object>> Fields<'_, N> {
-  fn len(&self, sel: &NodeSelector, cx: &mut SizeCx<'_, Groto>) -> usize {
-    let mut len = len_through::<Number, u32>(&ID, self.id, sel.want_id(), cx);
-    len += list_len_through::<Kid, Option<N>, _>(&KIDS, self.kids, sel.want_kids(), cx);
-    let named = self.named.map(BTreeMap::iter);
-    len +=
-      map_len_through::<StringMarker, Object, String, N, _>(&NAMED, named, sel.want_named(), cx);
-    len + len_through::<Object, N>(&NEXT, self.next, sel.want_next(), cx)
-  }
-
-  fn write(
-    &self,
-    sel: &NodeSelector,
-    out: &mut Out<'_>,
-    cx: &mut WriteCx<'_, Groto>,
-  ) -> Result<(), EncodeError> {
-    put_through::<Number, u32>(&ID, self.id, sel.want_id(), out, cx)?;
-    write_list_through::<Kid, Option<N>, _>(&KIDS, self.kids, sel.want_kids(), out, cx)?;
-    let named = self.named.map(BTreeMap::iter);
-    write_map_through::<StringMarker, Object, String, N, _>(
-      &NAMED,
-      named,
-      sel.want_named(),
-      out,
-      cx,
-    )?;
-    put_through::<Object, N>(&NEXT, self.next, sel.want_next(), out, cx)
+  fn write_fields<P: Pass>(&self, sel: &NodeSelector, to: &mut P) -> Result<(), P::Stop> {
+    to.field::<Number, _>(&ID, Some(&self.id), sel.want_id())?;
+    to.list::<Kid, _, _>(&KIDS, Some(&self.kids), sel.want_kids())?;
+    to.map::<StringMarker, Object, _, _, _>(&NAMED, Some(&self.named), sel.want_named())?;
+    to.field::<Object, _>(&NEXT, self.next.as_ref(), sel.want_next())
   }
 }
 
-impl Node {
-  fn fields(&self) -> Fields<'_, Self> {
-    Fields {
-      id: Some(&self.id),
-      kids: Some(&self.kids),
-      named: Some(&self.named),
-      next: self.next.as_deref(),
-    }
+impl WriteFields for PartialNode {
+  type Selector = NodeSelector;
+
+  fn write_fields<P: Pass>(&self, sel: &NodeSelector, to: &mut P) -> Result<(), P::Stop> {
+    to.field::<Number, _>(&ID, self.id.as_ref(), sel.want_id())?;
+    to.list::<Kid, _, _>(&KIDS, self.kids.as_ref(), sel.want_kids())?;
+    to.map::<StringMarker, Object, _, _, _>(&NAMED, self.named.as_ref(), sel.want_named())?;
+    to.field::<Object, _>(&NEXT, self.next.as_ref(), sel.want_next())
   }
 }
-
-impl PartialNode {
-  fn fields(&self) -> Fields<'_, Self> {
-    Fields {
-      id: self.id.as_ref(),
-      kids: self.kids.as_ref(),
-      named: self.named.as_ref(),
-      next: self.next.as_deref(),
-    }
-  }
-}
-
-macro_rules! bodies {
-  ($($shape:ty),*) => {$(
-    impl Body for $shape {
-      fn body_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
-        self.fields().len(&NodeSelector::ALL, cx)
-      }
-
-      fn encode_body(
-        &self,
-        out: &mut Out<'_>,
-        cx: &mut WriteCx<'_, Groto>,
-      ) -> Result<(), EncodeError> {
-        self.fields().write(&NodeSelector::ALL, out, cx)
-      }
-    }
-
-    impl PartialBody<NodeSelector> for $shape {
-      fn partial_body_len(&self, sel: &NodeSelector, cx: &mut SizeCx<'_, Groto>) -> usize {
-        self.fields().len(sel, cx)
-      }
-
-      fn partial_encode_body(
-        &self,
-        sel: &NodeSelector,
-        out: &mut Out<'_>,
-        cx: &mut WriteCx<'_, Groto>,
-      ) -> Result<(), EncodeError> {
-        self.fields().write(sel, out, cx)
-      }
-    }
-  )*};
-}
-bodies!(Node, PartialNode);
 
 crate::groto_codec! {
   write [] Node as Node;
