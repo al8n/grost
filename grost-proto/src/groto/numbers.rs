@@ -5,11 +5,13 @@
 //! sure that no others mean the same. Otherwise each number is written anew.
 
 use super::{
-  Groto, Out, Reader,
+  Groto, Out, Reader, Record,
   flavor::{Packed, header, size_items, varint_len, write_items},
 };
 use crate::{
-  codec::{Decode, Each, EachRef, Encode, PartialDecode, PartialEncode, Put, ReadList, Whole},
+  codec::{
+    Decode, Each, EachRef, Encode, Grow, PartialDecode, PartialEncode, Put, ReadList, Whole,
+  },
   context::{DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, Edited, EncodeError},
   marker::{ListMarker, Marker, SetMarker, Wire},
@@ -161,6 +163,78 @@ impl<E: NumberItem> EachRef<E> for Numbers<'_, E> {
   }
 }
 
+/// A list whose elements came in records of their own is collected.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
+  fn grow(
+    container: &mut Option<Self>,
+    item: E,
+    at: usize,
+    _: Record<'a>,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<(), DecodeError> {
+    let list = container.get_or_insert_with(Numbers::collected);
+    // A packed record that is added to has cost nothing yet.
+    let count = list.not_collected().saturating_add(1);
+    cx.budget().charge_elements(count, size_of::<E>(), at)?;
+    list.add([item]);
+    Ok(())
+  }
+
+  fn join(
+    mut self,
+    more: Self,
+    at: usize,
+    _: Record<'a>,
+    cx: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    let count = self.not_collected().saturating_add(more.not_collected());
+    cx.budget().charge_elements(count, size_of::<E>(), at)?;
+    self.add(more.iter());
+    Ok(self)
+  }
+}
+
+/// Without a heap the view walks the records of the stream. There is nowhere to add them up with
+/// those of a packed record, so that is
+/// [`MixedDelivery`](DecodeErrorKind::MixedDelivery) under every policy, and so is a second packed
+/// record.
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
+  fn grow(
+    container: &mut Option<Self>,
+    _: E,
+    at: usize,
+    record: Record<'a>,
+    _: &mut DecodeCx<'_, Groto>,
+  ) -> Result<(), DecodeError> {
+    match container {
+      Some(list) => {
+        if list.lengthen(record.stretch()) {
+          Ok(())
+        } else {
+          Err(DecodeError::new(DecodeErrorKind::MixedDelivery, at))
+        }
+      }
+      None => {
+        let (stretch, element) = (record.stretch(), record.element());
+        *container = Some(Numbers::scattered(stretch, element, record.zigzag()));
+        Ok(())
+      }
+    }
+  }
+
+  fn join(
+    self,
+    _: Self,
+    at: usize,
+    _: Record<'a>,
+    _: &mut DecodeCx<'_, Groto>,
+  ) -> Result<Self, DecodeError> {
+    Err(DecodeError::new(DecodeErrorKind::MixedDelivery, at))
+  }
+}
+
 impl<'a, M: Wire<Groto>, E: NumberItem> ReadList<'a, Groto, M, E> for Numbers<'a, E> {
   fn read(
     r: &mut Reader<'a>,
@@ -240,5 +314,7 @@ impl<E> Keep<()> for Numbers<'_, E> {
   }
 }
 
+#[cfg(test)]
+mod of_a_stream;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;

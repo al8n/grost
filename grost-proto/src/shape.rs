@@ -10,7 +10,7 @@
 //! | any other `&T`; `&mut T`; `str`, `[T]` | yes | no: an input holds bytes, and no `T` to point to | no |
 
 use crate::{
-  codec::{Decode, EachRef, PartialDecode, PartialEncode, ReadList},
+  codec::{Decode, EachRef, Grow, PartialDecode, PartialEncode, ReadList},
   context::DecodeCx,
   error::{CompleteError, DecodeError, Edited},
   flavor::Flavor,
@@ -378,7 +378,8 @@ impl<F: Flavor, M: Wire<F>, T, R: PartialEncode<F, M> + IntoOwnedShape<F, T>> Bo
 
 /// What a borrowed list can do. Its elements are `R`, and become `T` when they are copied.
 ///
-/// A set borrows as a list does, so it is written as either.
+/// A set borrows as a list does, so it is written as either. A list that comes as one record for each
+/// element grows one [at a time](Grow), and is written so from [each element](EachRef).
 ///
 /// It only names a set of bounds, and every type that meets them has it.
 pub trait BorrowedList<'a, F: Flavor, M: Wire<F>, T, R>:
@@ -386,6 +387,7 @@ pub trait BorrowedList<'a, F: Flavor, M: Wire<F>, T, R>:
   + PartialEncode<F, SetMarker<M>>
   + IntoOwnedList<F, T>
   + ReadList<'a, F, M, R>
+  + Grow<'a, F, R>
   + EachRef<R>
 {
 }
@@ -398,6 +400,7 @@ where
     + PartialEncode<F, SetMarker<M>>
     + IntoOwnedList<F, T>
     + ReadList<'a, F, M, R>
+    + Grow<'a, F, R>
     + EachRef<R>,
 {
 }

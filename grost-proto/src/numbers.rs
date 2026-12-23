@@ -8,7 +8,12 @@ use core::num::{
   NonZeroU64, NonZeroU128,
 };
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::vec::Vec;
+
 use crate::error::WrongLength;
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+use crate::groto::{NULL_ELEMENT, Reader, WireType};
 
 mod sealed {
   /// How a number stands in the input: its little-endian bytes, or a varint.
@@ -245,6 +250,11 @@ pub(crate) enum Layout {
 ///
 /// `E` is `T`, or `Option<T>` when an element may be null. How the numbers stand is known at run time
 /// alone, so a field has one borrowed type whatever arrives.
+///
+/// A list that came as one record for each element is collected in a vector, when there is a heap.
+/// Without one the view keeps the stretch of the message that holds those records, and walks it: each
+/// access reads the records in front of its element, those of other fields too. Such a list cannot be
+/// added to a packed one.
 #[derive(Debug, Clone)]
 pub struct Numbers<'a, E> {
   count: usize,
@@ -260,6 +270,17 @@ enum Form<'a, E> {
     values: &'a [u8],
   },
   Slice(&'a [E]),
+  /// Numbers that stand in no single stretch of the input, gathered here.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  Collected(Vec<E>),
+  /// The records of a stream, and records of other fields between them. `element` is the identifier
+  /// of one element.
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  Scattered {
+    stretch: &'a [u8],
+    element: u32,
+    zigzag: bool,
+  },
 }
 
 /// The layout, the bitmap and the values of a packed list.
@@ -295,6 +316,69 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
     }
   }
 
+  /// A list whose first element came in a record of its own. `stretch` is that record.
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  #[inline]
+  pub(crate) const fn scattered(stretch: &'a [u8], element: u32, zigzag: bool) -> Self {
+    Self {
+      count: 1,
+      form: Form::Scattered {
+        stretch,
+        element,
+        zigzag,
+      },
+    }
+  }
+
+  /// Takes one element more, which ends `longer`. `false`, and nothing is done, for a view that
+  /// walks no records.
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  #[inline]
+  pub(crate) fn lengthen(&mut self, longer: &'a [u8]) -> bool {
+    match &mut self.form {
+      Form::Scattered { stretch, .. } => {
+        *stretch = longer;
+        self.count += 1;
+        true
+      }
+      _ => false,
+    }
+  }
+
+  /// A list that has no element yet, and will hold its own.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline]
+  pub(crate) const fn collected() -> Self {
+    Self {
+      count: 0,
+      form: Form::Collected(Vec::new()),
+    }
+  }
+
+  /// How many numbers [`add`](Self::add) would have to copy before it adds any: those of a view that
+  /// does not hold them in a vector of its own.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline]
+  pub(crate) const fn not_collected(&self) -> usize {
+    match self.form {
+      Form::Collected(_) => 0,
+      _ => self.count,
+    }
+  }
+
+  /// Adds `more` behind the numbers that are there, all in one vector.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub(crate) fn add(&mut self, more: impl IntoIterator<Item = E>) {
+    if !matches!(self.form, Form::Collected(_)) {
+      let held = self.iter().collect();
+      self.form = Form::Collected(held);
+    }
+    if let Form::Collected(items) = &mut self.form {
+      items.extend(more);
+      self.count = items.len();
+    }
+  }
+
   /// How many bytes a number takes in [`Layout::Fixed`].
   pub(crate) const WIDTH: usize = <RawOf<E> as sealed::Raw>::WIDTH;
 
@@ -307,7 +391,7 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
         validity,
         values,
       } => Some((layout, validity, values)),
-      Form::Slice(_) => None,
+      _ => None,
     }
   }
 
@@ -323,17 +407,19 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
     self.count == 0
   }
 
-  /// Whether [`get`](Self::get) takes constant time. Where each number has a width of its own it
-  /// walks: then use [`iter`](Self::iter).
+  /// Whether [`get`](Self::get) takes constant time. Where each number has a width of its own, and
+  /// where the view walks the records of a stream, it walks: then use [`iter`](Self::iter).
   #[inline]
   pub const fn is_indexed(&self) -> bool {
-    !matches!(
-      self.form,
+    match self.form {
       Form::Packed {
         layout: Layout::Varint { .. },
         ..
-      }
-    )
+      } => false,
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      Form::Scattered { .. } => false,
+      _ => true,
+    }
   }
 
   /// The element at place `i`. `None` past the end.
@@ -353,6 +439,10 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
       }
       Form::Packed { .. } => self.slots().nth(i)?,
       Form::Slice(items) => items.get(i).cloned(),
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      Form::Collected(ref items) => items.get(i).cloned(),
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      Form::Scattered { .. } => self.slots().nth(i)?,
     }
   }
 
@@ -362,11 +452,21 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
     NumbersIter(self.slots())
   }
 
+  /// The form as an iterator walks it. A vector is lent, and not copied.
+  #[inline]
+  fn lent(&self) -> Form<'_, E> {
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if let Form::Collected(items) = &self.form {
+      return Form::Slice(items);
+    }
+    self.form.clone()
+  }
+
   fn slots(&self) -> Slots<'_, E> {
     Slots {
       at: 0,
       count: self.count,
-      rest: self.form.clone(),
+      rest: self.lent(),
     }
   }
 
@@ -393,16 +493,17 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
   pub fn to_vec(&self) -> std::vec::Vec<E> {
-    match self.form {
+    match &self.form {
       Form::Slice(items) => items.to_vec(),
+      Form::Collected(items) => items.clone(),
       Form::Packed { .. } => self.iter().collect(),
     }
   }
 }
 
 impl<'a, T: Plain> Numbers<'a, Option<T>> {
-  /// The bitmap, if something is null, and the values with a zero for each null. `None` for a
-  /// caller's own numbers.
+  /// The bitmap, if something is null, and the values with a zero for each null. `None` for every
+  /// view that is not over one packed list, such as that of a caller's own numbers.
   ///
   /// Bit `i % 8` of byte `i / 8` of the bitmap is 1 when element `i` is there. The function asks for
   /// [`Plain`], because the zero of a null has to be a value: in a list of `NonZeroU32` it is none.
@@ -473,6 +574,15 @@ impl<E: NumberItem> Iterator for Slots<'_, E> {
         item::<E>(*validity, i, raw)
       }
       Form::Slice(items) => items.get(i).cloned(),
+      // `slots` lends the vector as a slice.
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      Form::Collected(items) => items.get(i).cloned(),
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      Form::Scattered {
+        stretch,
+        element,
+        zigzag,
+      } => take_record::<E>(stretch, *element, *zigzag),
     })
   }
 }
@@ -510,6 +620,39 @@ fn take_varint<R: sealed::Raw>(values: &mut &[u8], zigzag: bool) -> Option<R> {
     .rev()
     .fold(0_u64, |n, byte| (n << 7) | u64::from(byte & 0x7f));
   R::narrow(if zigzag { unzigzag(n, R::WIDTH) } else { n })
+}
+
+/// Reads on to the next element of a stream, a null one too, and passes over everything else.
+///
+/// The records were checked when the message was read, so no read fails here.
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+fn take_record<E: NumberItem>(stretch: &mut &[u8], element: u32, zigzag: bool) -> Option<E> {
+  let mut r = Reader::new(*stretch);
+  let found = loop {
+    let key = r.key().ok()??;
+    if key.identifier() == element {
+      break item::<E>(None, 0, take_value::<RawOf<E>>(&mut r, element, zigzag));
+    }
+    // The identifier of a null element has the same tag, and all three bits of its wire type.
+    if key.identifier() == element | WireType::Extended as u32 && key.code() == NULL_ELEMENT {
+      r.skip(key).ok()?;
+      break E::item(None);
+    }
+    r.skip(key).ok()?;
+  };
+  *stretch = r.rest();
+  found
+}
+
+/// The value of one element of a stream, behind its identifier.
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+fn take_value<R: sealed::Raw>(r: &mut Reader<'_>, element: u32, zigzag: bool) -> Option<R> {
+  if WireType::of(element) == WireType::Varint {
+    let n = r.varint64().ok()?;
+    R::narrow(if zigzag { unzigzag(n, R::WIDTH) } else { n })
+  } else {
+    R::read(r.take(R::WIDTH).ok()?)
+  }
 }
 
 /// The two's complement bits, in `width` bytes, of a zigzag-coded number.

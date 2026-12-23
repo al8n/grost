@@ -51,14 +51,24 @@ impl AsRef<Common> for Context {
 pub struct Record<'de> {
   stretch: &'de [u8],
   element: u32,
+  /// Whether a varint element is zigzag-coded.
+  #[cfg_attr(
+    any(feature = "std", feature = "alloc"),
+    allow(dead_code, reason = "only a view that walks the records asks")
+  )]
+  zigzag: bool,
 }
 
 impl<'de> Record<'de> {
   /// `stretch` begins in front of the identifier of the field's first record, and ends behind its last
   /// one.
   #[inline]
-  pub(super) const fn new(stretch: &'de [u8], element: u32) -> Self {
-    Self { stretch, element }
+  pub(super) const fn new(stretch: &'de [u8], element: u32, zigzag: bool) -> Self {
+    Self {
+      stretch,
+      element,
+      zigzag,
+    }
   }
 
   /// Whole records, one behind the other. The first and the last one are the field's own, and records
@@ -72,6 +82,12 @@ impl<'de> Record<'de> {
   #[inline]
   pub const fn element(&self) -> u32 {
     self.element
+  }
+
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  #[inline]
+  pub(super) const fn zigzag(&self) -> bool {
+    self.zigzag
   }
 }
 

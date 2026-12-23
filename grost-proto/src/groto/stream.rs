@@ -26,6 +26,8 @@ pub struct StreamIds {
   packed: Head,
   element: Head,
   null: Head,
+  /// Whether a varint element is zigzag-coded.
+  zigzag: bool,
 }
 
 impl StreamIds {
@@ -39,7 +41,7 @@ impl StreamIds {
   /// As [`Head::field`] does.
   pub const fn list<M: Wire<Groto>>(tag: u32) -> Self {
     match stream_wire(M::WIRE_TYPE) {
-      Some(wire_type) => Self::of(tag, wire_type),
+      Some(wire_type) => Self::of(tag, wire_type, M::ZIGZAG),
       None => panic!("an encoding that lives only inside a packed list has no wire type"),
     }
   }
@@ -50,15 +52,21 @@ impl StreamIds {
   ///
   /// For a tag that is out of range.
   pub const fn map(tag: u32) -> Self {
-    Self::of(tag, WireType::LengthDelimited)
+    Self::of(tag, WireType::LengthDelimited, false)
   }
 
-  const fn of(tag: u32, element: WireType) -> Self {
+  const fn of(tag: u32, element: WireType, zigzag: bool) -> Self {
     Self {
       packed: Head::record(tag, WireType::Packed),
       element: Head::record(tag, element),
       null: Head::null_element(tag),
+      zigzag,
     }
+  }
+
+  #[inline]
+  pub(super) const fn zigzag(&self) -> bool {
+    self.zigzag
   }
 
   /// Of the whole field in one packed record.

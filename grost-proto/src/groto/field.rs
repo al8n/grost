@@ -396,7 +396,7 @@ impl<'de, C> Fill<'de, C> {
       Some(first) => r.since(first),
       None => &[],
     };
-    Record::new(stretch, ids.element().identifier())
+    Record::new(stretch, ids.element().identifier(), ids.zigzag())
   }
 
   /// The container, or `None` when no record of it came.
