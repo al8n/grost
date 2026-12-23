@@ -74,8 +74,7 @@ pub fn enum_decode<E: Enum>(r: &mut Reader<'_>) -> Result<E, DecodeError> {
 /// It gives the enum the shapes of a leaf, [`Number`](crate::numbers::Number) for its lists, and the
 /// codecs under [`EnumMarker<$ty>`](crate::marker::EnumMarker). Its three markers are all that one.
 ///
-/// A schema compiler calls it, from a file that somebody commits. So its grammar changes with a
-/// breaking release alone.
+/// The derive calls it, and the two are released in one step. So it can change in any release.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! enum_leaf {
