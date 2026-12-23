@@ -67,7 +67,7 @@ mod owned {
 
   use super::*;
   use crate::shape::{
-    IntoOwnedShape, Selectable, Shape,
+    IntoOwnedShape, Shape,
     leaf::leaf_partial_decode,
     list::{one_form, vec_lists},
   };
