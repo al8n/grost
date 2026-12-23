@@ -26,3 +26,35 @@ impl Incomplete {
     self.field
   }
 }
+
+/// A borrowed message was changed after it was decoded, so nothing can be let go of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("a borrowed message was changed after it was decoded")]
+pub struct Edited;
+
+/// A slice has another length than the list that was to be copied to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("a slice of length {found} for a list of length {expected}")]
+pub struct WrongLength {
+  expected: usize,
+  found: usize,
+}
+
+impl WrongLength {
+  #[inline]
+  pub(crate) const fn new(expected: usize, found: usize) -> Self {
+    Self { expected, found }
+  }
+
+  /// The length of the list.
+  #[inline]
+  pub const fn expected(&self) -> usize {
+    self.expected
+  }
+
+  /// The length of the slice.
+  #[inline]
+  pub const fn found(&self) -> usize {
+    self.found
+  }
+}

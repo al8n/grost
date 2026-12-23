@@ -3,6 +3,8 @@
 //! A packed list holds its numbers bare. They begin at an address that nothing aligns, so a list
 //! cannot be borrowed as a slice. [`Numbers`] is the view that is borrowed in its place.
 
+use crate::error::WrongLength;
+
 mod sealed {
   /// How a number stands in the input: its little-endian bytes, or a varint.
   pub trait Raw: Copy + 'static {
@@ -67,6 +69,10 @@ raw_bytes!(16, 32);
 ///
 /// [`from_raw`](Self::from_raw) gives the same answer each time for the same raw value. An iterator
 /// over a type that breaks this can be shorter than it says. It never reads wrongly.
+///
+/// All codecs of a number are for one scalar of the schema. A view copies the bytes of a list that
+/// stands as the marker asks, and asks no codec again. So a type with codecs for two scalars would
+/// write the bytes of the one under the name of the other.
 ///
 /// A codec under a marker of a fixed width needs a raw value of that width. A view of such a list
 /// does not compile with another one.
@@ -270,10 +276,7 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
   /// [`WrongLength`] when `out` has another length than the list. Then nothing is copied.
   pub fn copy_to_slice(&self, out: &mut [E]) -> Result<(), WrongLength> {
     if out.len() != self.count {
-      return Err(WrongLength {
-        expected: self.count,
-        found: out.len(),
-      });
+      return Err(WrongLength::new(self.count, out.len()));
     }
     if let Form::Slice(items) = self.form {
       out.clone_from_slice(items);
@@ -309,28 +312,6 @@ impl<'a, T: Plain> Numbers<'a, Option<T>> {
       }
       None => None,
     }
-  }
-}
-
-/// A slice has another length than the list that was to be copied to it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
-#[error("a slice of length {found} for a list of length {expected}")]
-pub struct WrongLength {
-  expected: usize,
-  found: usize,
-}
-
-impl WrongLength {
-  /// The length of the list.
-  #[inline]
-  pub const fn expected(&self) -> usize {
-    self.expected
-  }
-
-  /// The length of the slice.
-  #[inline]
-  pub const fn found(&self) -> usize {
-    self.found
   }
 }
 
