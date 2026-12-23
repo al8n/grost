@@ -423,3 +423,51 @@ jobs:
         run: |
           rustup toolchain install nightly --profile minimal --no-self-update
           cargo +nightly doc --workspace --all-features --no-deps
+
+  # What a read and a write of the family's messages cost, in instructions: each case under callgrind a
+  # thousand times, less the same program doing it no time. It reports, and no number fails it.
+  counts:
+    name: counts (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      # The profile of a release, as it is.
+      RUSTFLAGS: ''
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-counts-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-counts-
+      - name: Install valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Count
+        run: |
+          binary=$(cargo bench -p grost-family --bench counts --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "counts") | .executable' | tail -n 1)
+          count() {
+            valgrind --tool=callgrind --callgrind-out-file=/dev/null "$binary" "$1" "$2" 2>&1 \
+              | sed -n 's/.*Collected : \([0-9]*\).*/\1/p'
+          }
+          {
+            echo "| case | instructions |"
+            echo "|---|---|"
+            for name in $("$binary"); do
+              none=$(count "$name" 0)
+              thousand=$(count "$name" 1000)
+              echo "| $name | $(( (thousand - none) / 1000 )) |"
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"

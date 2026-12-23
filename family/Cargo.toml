@@ -13,5 +13,9 @@ publish = false
 grost-proto = { path = "../grost-proto" }
 vitrina.workspace = true
 
+[[bench]]
+name = "counts"
+harness = false
+
 [lints]
 workspace = true
