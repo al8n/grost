@@ -265,6 +265,10 @@ fn completing_takes_what_grows() {
 type Users = Tree<Option<User>>;
 type PartialUsers = PartialTree<Option<User>>;
 
+/// How many kids the two tests below give a tree. Fewer under Miri, which never hands out the address
+/// of a local again.
+const KIDS: usize = if cfg!(miri) { 100 } else { 1_000 };
+
 /// A tree of `kids` kids, with no value in it or in any of them.
 fn without_values(kids: usize) -> PartialUsers {
   let kid = PartialTree {
@@ -283,16 +287,21 @@ fn without_values(kids: usize) -> PartialUsers {
 /// conversion.
 #[test]
 fn what_completing_a_tree_costs() {
-  let tree = without_values(1_000);
-  let needs = 1_001 * size_of::<Option<User>>();
+  let tree = without_values(KIDS);
+  let needs = (KIDS + 1) * size_of::<Option<User>>();
   let complete =
     |bytes| <Users as OwnedShape>::complete(tree.clone(), &mut Budget::new(memory(bytes)));
-  assert_eq!(complete(needs).expect("enough").kids.len(), 1_000);
+  assert_eq!(complete(needs).expect("enough").kids.len(), KIDS);
   assert!(matches!(
     complete(needs - 1),
     Err(CompleteError::MemoryLimit)
   ));
 
+  // Under the default limits it takes a tree of about a million kids to be refused, and on a 32-bit
+  // target Miri has no addresses for that walk. The refusal above is all that it sees.
+  if cfg!(miri) {
+    return;
+  }
   let too_many = Limits::DEFAULT.element_memory() / size_of::<Option<User>>() + 1;
   let tree = without_values(too_many);
   assert!(matches!(
@@ -308,10 +317,10 @@ fn what_completing_a_tree_costs() {
 /// The same, where the tree is read from bytes: the places in the list of kids, and each missing value.
 #[test]
 fn what_a_field_that_did_not_come_costs() {
-  let body = bytes(&without_values(1_000), &Context::default());
+  let body = bytes(&without_values(KIDS), &Context::default());
 
-  let places = 1_000 * size_of::<Users>();
-  let needs = places + 1_001 * size_of::<Option<User>>();
+  let places = KIDS * size_of::<Users>();
+  let needs = places + (KIDS + 1) * size_of::<Option<User>>();
   let read = |bytes| decode::<Users>(&body, &within(memory(bytes)));
   assert!(read(needs).is_ok());
   let refused = read(needs - 1).expect_err("one byte less");
@@ -320,8 +329,8 @@ fn what_a_field_that_did_not_come_costs() {
     (DecodeErrorKind::MemoryLimit, 0)
   );
 
-  let places = 1_000 * size_of::<TreeRef<'_, Option<User>>>();
-  let needs = places + 1_001 * size_of::<Option<UserRef<'_>>>();
+  let places = KIDS * size_of::<TreeRef<'_, Option<User>>>();
+  let needs = places + (KIDS + 1) * size_of::<Option<UserRef<'_>>>();
   let read = |bytes| decode::<TreeRef<'_, Option<User>>>(&body, &within(memory(bytes))).map(|_| ());
   assert!(read(needs).is_ok());
   let refused = read(needs - 1).expect_err("one byte less");
@@ -331,7 +340,7 @@ fn what_a_field_that_did_not_come_costs() {
   );
 
   // In part a missing value takes nothing.
-  let places = 1_000 * size_of::<PartialUsers>();
+  let places = KIDS * size_of::<PartialUsers>();
   let all = TreeSelector::<UserSelector>::ALL;
   assert!(partial_decode::<PartialUsers, _>(&body, &all, &within(memory(places))).is_ok());
 }
