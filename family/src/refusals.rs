@@ -63,7 +63,7 @@ pub enum EveryShapeOfAPageOfBorrows {}
 /// fn read(_: <BTreeSet<u32> as Shape<Groto>>::Ref<'static>) {}
 /// ```
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail,E0271
 /// use std::collections::BTreeSet;
 /// use grost_family::user::User;
 /// use grost_proto::{groto::Groto, shape::Shape};
