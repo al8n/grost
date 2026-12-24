@@ -159,27 +159,28 @@ fn each_encoding_of_an_element() {
   assert!(view.iter().eq([1, 300]));
 }
 
-/// A number whose raw value is wider than the bytes that its elements stand in.
+/// A number whose raw value is wider than the bytes that its elements stand in. It takes every raw
+/// value: a view that read across the next record would show what it read.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Wide(u32);
+struct Wide(u64);
 
 impl Number for Wide {
   type Raw = u64;
 
   fn from_raw(raw: u64) -> Option<Self> {
-    u32::try_from(raw).ok().map(Self)
+    Some(Self(raw))
   }
 }
 
 impl<'de> Decode<'de, Groto, Fixed> for Wide {
   fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    <u32 as Decode<'de, Groto, Fixed>>::decode(r, cx).map(Self)
+    <u32 as Decode<'de, Groto, Fixed>>::decode(r, cx).map(|value| Self(value.into()))
   }
 }
 
 impl<'de> Decode<'de, Groto, Varints> for Wide {
   fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-    <u32 as Decode<'de, Groto, Varints>>::decode(r, cx).map(Self)
+    <u32 as Decode<'de, Groto, Varints>>::decode(r, cx).map(|value| Self(value.into()))
   }
 }
 
