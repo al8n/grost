@@ -232,12 +232,11 @@ impl<'b> Window<'b> {
     let Self { memory, pos } = self;
     // SAFETY: Two contracts hold here.
     //
-    // packvec's, for `as_uninit_slice_mut`: "The caller **must not** read from the referenced memory
-    // and **must not** write **uninitialized** bytes to the slice either. This is because `BufMut`
-    // implementation that created the `UninitSlice` knows which parts are initialized."
+    // packvec's, for `as_uninit_slice_mut`: "The caller **must not** read a byte that may still be
+    // uninitialized, and **must not** write **uninitialized** bytes to the slice either. A byte that
+    // the caller has written may be read back."
     // - Nothing is written here.
-    // - The first `pos` bytes will be read, by whoever gets the result. The reason above allows that
-    //   for these bytes: this module knows that they are initialised, because it wrote each of them
+    // - The first `pos` bytes will be read, by whoever gets the result. This module wrote each of them
     //   (the invariant of `Window`).
     // - Nothing behind `pos` leaves this function.
     //
