@@ -7,6 +7,13 @@
 //!
 //! The two are independent, and any combination of them builds. With neither, the crate has no heap
 //! and exports everything that needs none.
+//!
+//! # Texts and bytes
+//!
+//! A text is a `packvec::Utf8Bytes` and bytes are a `packvec::Bytes` unless a type says otherwise. A
+//! short one stands in the handle itself, up to 30 bytes on a 64-bit target. `String`, `Box<str>`,
+//! `Rc<str>`, `Arc<str>` and `Cow<'_, str>` are texts too, and `Vec<u8>` is bytes under the label
+//! `bytes`.
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(docsrs, allow(unused_attributes))]

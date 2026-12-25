@@ -1,0 +1,231 @@
+//! packvec's handles: what a text and a string of bytes are in a message, unless its type chooses others.
+//!
+//! A short value stands in the handle itself, and a longer one in one block. Each of the four is written
+//! over every allocator, and read over the default one.
+
+use packvec::{Allocator, InlineSize, Utf8Vec, Utf8VecMut};
+
+use crate::{
+  codec::{Encode, PartialEncode},
+  context::{SizeCx, WriteCx},
+  error::{CompleteError, Edited, EncodeError},
+  groto::{Groto, Out, WireType},
+  limits::Budget,
+  marker::{BytesMarker, StringMarker},
+  shape::{Encodable, Keep, Never, OwnedShape, Selectable},
+};
+
+/// What a handle is under every flavor, a leaf, and how groto writes it: as the `$lent` that it holds.
+macro_rules! written {
+  ($($ty:ty: $lent:ty, $marker:ty;)*) => {$(
+    impl<S: InlineSize, A: Allocator> Selectable for $ty {
+      type Selector = ();
+      type Null = Never;
+    }
+
+    /// It is there or it is not, so its partial shapes are itself.
+    impl<S: InlineSize, A: Allocator> OwnedShape for $ty {
+      type Partial = Self;
+      type PartialValue = Self;
+
+      #[inline]
+      fn into_partial(self) -> Self {
+        self
+      }
+
+      #[inline]
+      fn into_partial_value(self) -> Option<Self> {
+        Some(self)
+      }
+
+      #[inline]
+      fn complete(partial: Self, _: &mut Budget) -> Result<Self, CompleteError> {
+        Ok(partial)
+      }
+
+      #[inline]
+      fn complete_value(partial: Self, _: &mut Budget) -> Result<Self, CompleteError> {
+        Ok(partial)
+      }
+    }
+
+    impl<S: InlineSize, A: Allocator> Keep<()> for $ty {
+      #[inline]
+      fn keep(&mut self, _: &()) -> Result<(), Edited> {
+        Ok(())
+      }
+    }
+
+    impl<S: InlineSize, A: Allocator> Encode<Groto, $marker> for $ty {
+      #[inline]
+      fn encoded_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
+        <$lent as Encode<Groto, $marker>>::encoded_len(self, cx)
+      }
+
+      #[inline]
+      fn encode(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+        <$lent as Encode<Groto, $marker>>::encode(self, out, cx)
+      }
+    }
+
+    impl<S: InlineSize, A: Allocator> PartialEncode<Groto, $marker> for $ty {
+      #[inline]
+      fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, Groto>) -> usize {
+        <$lent as Encode<Groto, $marker>>::encoded_len(self, cx)
+      }
+
+      #[inline]
+      fn partial_encode(
+        &self,
+        _: &(),
+        out: &mut Out<'_>,
+        cx: &mut WriteCx<'_, Groto>,
+      ) -> Result<(), EncodeError> {
+        <$lent as Encode<Groto, $marker>>::encode(self, out, cx)
+      }
+    }
+
+    impl<S: InlineSize, A: Allocator> Encodable<Groto> for $ty {
+      type Value = $marker;
+      type Single = $marker;
+      type Element = $marker;
+      const STREAM_ELEMENT: Option<WireType> = None;
+    }
+  )*};
+}
+written! {
+  Utf8Vec<S, A>: str, StringMarker;
+  Utf8VecMut<S, A>: str, StringMarker;
+  packvec::Vec<u8, S, A>: [u8], BytesMarker;
+  packvec::VecMut<u8, S, A>: [u8], BytesMarker;
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod owned {
+  use std::alloc::Global;
+
+  use packvec::{TryReserveError, WritableSize};
+
+  use super::*;
+  use crate::{
+    codec::{Decode, PartialDecode},
+    context::DecodeCx,
+    error::{DecodeError, DecodeErrorKind, Rejected},
+    groto::Reader,
+    shape::{
+      IntoOwnedShape, Shape,
+      list::{one_form, vec_lists},
+    },
+  };
+
+  /// The most that a copy of `len` bytes takes from an allocator, by a handle that holds up to `inline`
+  /// of them itself: the bytes, and a `Block` beside them. packvec promises no number, so a test
+  /// compares this one with what an allocator is asked for.
+  const fn taken<Block>(len: usize, inline: usize) -> usize {
+    if len <= inline {
+      0
+    } else {
+      len.saturating_add(size_of::<Block>())
+    }
+  }
+
+  /// Beside the bytes of an immutable handle: what its clones share.
+  type Shared<A> = ([usize; 5], A);
+
+  /// Beside the bytes of a mutable handle: where its window on them stands.
+  type Window<A> = ([usize; 6], A);
+
+  /// Why a handle took no copy of what stands at `at`.
+  #[cold]
+  fn refused(error: TryReserveError, at: usize) -> DecodeError {
+    let kind = match error {
+      TryReserveError::Bounded(_) => {
+        DecodeErrorKind::Rejected(Rejected::new("longer than its type holds"))
+      }
+      TryReserveError::CapacityOverflow | TryReserveError::AllocError => {
+        DecodeErrorKind::OutOfMemory
+      }
+    };
+    DecodeError::new(kind, at)
+  }
+
+  /// How a handle of the budget `S` is read: from any input, and as a copy. It borrows as a `$lent`,
+  /// and keeps a `$block` beside bytes that do not stand in it.
+  macro_rules! read {
+    ($($ty:ty, [$($size:tt)*]: $lent:ty, $marker:ty, $copy:ident, $block:ident;)*) => {$(
+      impl<'de, S: $($size)*> Decode<'de, Groto, $marker> for $ty {
+        fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+          let at = r.offset();
+          let lent = <&'de $lent as Decode<'de, Groto, $marker>>::decode(r, cx)?;
+          let taken = taken::<$block<Global>>(lent.len(), Self::INLINE_CAPACITY);
+          cx.budget().charge_elements(taken, 1, at)?;
+          Self::$copy(lent, Global).map_err(|error| refused(error, at))
+        }
+      }
+
+      impl<'de, S: $($size)*> PartialDecode<'de, Groto, $marker> for $ty {
+        #[inline]
+        fn partial_decode(
+          r: &mut Reader<'de>,
+          _: &(),
+          cx: &mut DecodeCx<'_, Groto>,
+        ) -> Result<Self, DecodeError> {
+          <Self as Decode<'de, Groto, $marker>>::decode(r, cx)
+        }
+      }
+
+      impl<S: $($size)*> IntoOwnedShape<Groto, $ty> for &$lent {
+        fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<$ty, DecodeError> {
+          cx.charge_copy(taken::<$block<Global>>(self.len(), <$ty>::INLINE_CAPACITY), 1)?;
+          <$ty>::$copy(self, Global).map_err(|error| refused(error, 0))
+        }
+      }
+
+      impl<S: $($size)*> Shape<Groto> for $ty {
+        type Ref<'a>
+          = &'a $lent
+        where
+          Self: 'a;
+        type PartialRef<'a>
+          = &'a $lent
+        where
+          Self: 'a;
+        type PartialRefValue<'a>
+          = &'a $lent
+        where
+          Self: 'a;
+        vec_lists!();
+        one_form!(Groto);
+
+        #[inline]
+        fn decode_ref<'a>(
+          r: &mut Reader<'a>,
+          cx: &mut DecodeCx<'_, Groto>,
+        ) -> Result<&'a $lent, DecodeError>
+        where
+          Self: 'a,
+        {
+          <&'a $lent as Decode<'a, Groto, $marker>>::decode(r, cx)
+        }
+
+        #[inline]
+        fn decode_partial_ref<'a>(
+          r: &mut Reader<'a>,
+          _: &(),
+          cx: &mut DecodeCx<'_, Groto>,
+        ) -> Result<&'a $lent, DecodeError>
+        where
+          Self: 'a,
+        {
+          <&'a $lent as Decode<'a, Groto, $marker>>::decode(r, cx)
+        }
+      }
+    )*};
+  }
+  read! {
+    Utf8Vec<S>, [InlineSize]: str, StringMarker, try_copy_from_str_in, Shared;
+    Utf8VecMut<S>, [WritableSize<u8>]: str, StringMarker, try_copy_from_str_in, Window;
+    packvec::Vec<u8, S>, [InlineSize]: [u8], BytesMarker, try_copy_from_slice_in, Shared;
+    packvec::VecMut<u8, S>, [WritableSize<u8>]: [u8], BytesMarker, try_copy_from_slice_in, Window;
+  }
+}

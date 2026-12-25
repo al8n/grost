@@ -13,18 +13,24 @@ use core::{
 use std::sync::Arc;
 use std::{borrow::Cow, boxed::Box, rc::Rc, string::String, vec, vec::Vec};
 
+#[cfg(target_pointer_width = "32")]
+use packvec::typenum::U4 as Word;
+#[cfg(target_pointer_width = "64")]
+use packvec::typenum::U8 as Word;
+use packvec::{Bytes, BytesMut, Utf8Bytes, Utf8BytesMut, Utf8BytesN, Utf8Vec};
+
 use crate::{
   codec::{Decode, Encode},
   context::DecodeCx,
   enumeration::Enum,
-  error::{DecodeErrorKind, Rejected},
+  error::{DecodeError, DecodeErrorKind, Rejected},
   groto::{
     Context, Groto, Reader,
     encoding::{Fixed8, Fixed16, Fixed32, Fixed64, Fixed128, Fixed256, Varint},
   },
-  marker::{BytesMarker, Leaf, ListMarker, NullMarker, ScalarMarker},
+  marker::{BytesMarker, Leaf, ListMarker, NullMarker, ScalarMarker, StringMarker},
   numbers::Numbers,
-  shape::{Encodable, Shape},
+  shape::{Encodable, IntoOwnedShape, Shape},
   testing::{Single, borrow, read, read_within, refused, same, written, written_part},
 };
 
@@ -318,6 +324,68 @@ fn texts_and_bytes_that_are_refused() {
     read::<BytesMarker, Vec<u8>>(&long),
     Err((IntegerOverflow, 0))
   );
+}
+
+#[test]
+fn the_handles_of_packvec() {
+  same(Utf8Bytes::new(), &[0x00]);
+  same(Utf8Bytes::copy_from_str("é"), &[0x02, 0xc3, 0xa9]);
+  same(Utf8BytesN::<24>::new(), &[0x00]);
+  same(Utf8BytesN::<24>::copy_from_str("é"), &[0x02, 0xc3, 0xa9]);
+  same(Utf8BytesMut::new(), &[0x00]);
+  same(Utf8BytesMut::copy_from_str("é"), &[0x02, 0xc3, 0xa9]);
+  same(Bytes::copy_from_slice(&[0xde, 0xad]), &[0x02, 0xde, 0xad]);
+  same(
+    BytesMut::try_copy_from_slice(&[0xde, 0xad]).unwrap(),
+    &[0x02, 0xde, 0xad],
+  );
+  same(
+    vec![Some(Utf8Bytes::new()), None],
+    &[0x04, 0x05, 0x01, 0x00, 0x00],
+  );
+  same(
+    vec![Bytes::new(), Bytes::copy_from_slice(&[0])],
+    &[0x04, 0x02, 0x00, 0x01, 0x00],
+  );
+
+  assert_eq!(refused::<Utf8Bytes>(&[0x01, 0xff]), (InvalidUtf8, 1));
+  assert_eq!(refused::<Utf8Bytes>(&[0x03, 0x61]), (UnexpectedEnd, 1));
+}
+
+/// A handle of one word holds what stands in it, and no more.
+#[test]
+fn too_long_for_its_type() {
+  type Text = Utf8Vec<Word>;
+  type Octets = packvec::Vec<u8, Word>;
+  let room = Text::INLINE_CAPACITY;
+  assert_eq!(Octets::INLINE_CAPACITY, room);
+  let too_long = DecodeErrorKind::Rejected(Rejected::new("longer than its type holds"));
+
+  let fits = "a".repeat(room);
+  let bytes = written::<StringMarker, str>(&fits);
+  let text = read::<StringMarker, Text>(&bytes).unwrap();
+  assert_eq!(text.as_str(), fits);
+  let octets = read::<BytesMarker, Octets>(&bytes).unwrap();
+  assert_eq!(octets.as_slice(), fits.as_bytes());
+
+  let over = "a".repeat(room + 1);
+  let bytes = written::<StringMarker, str>(&over);
+  assert_eq!(
+    read::<StringMarker, Text>(&bytes).err(),
+    Some((too_long, 0))
+  );
+  assert_eq!(
+    read::<BytesMarker, Octets>(&bytes).err(),
+    Some((too_long, 0))
+  );
+
+  let context = Context::default();
+  let cx = &mut DecodeCx::new(&context);
+  let refused = Some(DecodeError::new(too_long, 0));
+  let copy: Result<Text, _> = over.as_str().to_owned_shape(cx);
+  assert_eq!(copy.err(), refused);
+  let copy: Result<Octets, _> = over.as_bytes().to_owned_shape(cx);
+  assert_eq!(copy.err(), refused);
 }
 
 /// The same three bytes, as bytes and as a list of numbers.

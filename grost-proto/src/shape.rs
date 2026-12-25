@@ -351,8 +351,8 @@ pub trait Shape<F: Flavor>:
     Self: 'a;
 }
 
-/// From a borrowed value to an owned one. It names its target, because `&str` becomes a `String` or
-/// another text.
+/// From a borrowed value to an owned one. It names its target, because `&str` becomes a
+/// `packvec::Utf8Bytes`, a `String` or another text.
 pub trait IntoOwnedShape<F: Flavor, T> {
   /// Copies what is borrowed.
   ///

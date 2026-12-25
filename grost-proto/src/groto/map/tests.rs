@@ -6,6 +6,8 @@ use std::{
   vec::Vec,
 };
 
+use packvec::Utf8Bytes;
+
 use DecodeErrorKind::{
   DuplicateElement, DuplicateKey, IntegerOverflow, InvalidBool, InvalidUtf8, LengthMismatch,
   MemoryLimit, NoNullInBitmap, NonZeroNullSlot, NullsInEmptyContainer, UnexpectedEnd,
@@ -72,6 +74,13 @@ fn a_set_in_the_order_of_its_writer() {
 fn maps() {
   same(
     BTreeMap::from([(text("a"), Some(1_u32)), (text("b"), None)]),
+    &[0x0e, 0x05, 1, b'a', 1, b'b', 0x01, 1, 0, 0, 0, 0, 0, 0, 0],
+  );
+  same(
+    BTreeMap::from([
+      (Utf8Bytes::copy_from_str("a"), Some(1_u32)),
+      (Utf8Bytes::copy_from_str("b"), None),
+    ]),
     &[0x0e, 0x05, 1, b'a', 1, b'b', 0x01, 1, 0, 0, 0, 0, 0, 0, 0],
   );
   same::<BTreeMap<String, u32>>(BTreeMap::new(), &[0x01, 0x00]);

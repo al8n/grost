@@ -261,6 +261,13 @@ impl Keep<()> for &str {
   }
 }
 
+impl Keep<()> for &[u8] {
+  #[inline]
+  fn keep(&mut self, _: &()) -> Result<(), Edited> {
+    Ok(())
+  }
+}
+
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod owned {
   #[cfg(target_has_atomic = "ptr")]

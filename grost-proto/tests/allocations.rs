@@ -4,6 +4,7 @@
 
 use std::{
   alloc::{GlobalAlloc, Layout, System},
+  any::type_name,
   cell::Cell,
   collections::{BTreeMap, BTreeSet},
   hint::black_box,
@@ -16,8 +17,12 @@ use grost_proto::{
   error::{CompleteError, DecodeError, DecodeErrorKind, Edited, Incomplete},
   groto::{Body, Context, Groto, Out, Reader, encoding::Fixed32, selector::decode},
   limits::{Budget, Limits},
-  marker::{MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker, Wire},
+  marker::{BytesMarker, MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker, Wire},
   shape::{Encodable, Keep, Never, OwnedShape, Selectable, Shape},
+};
+use packvec::{
+  Bytes, BytesMut, Utf8Bytes, Utf8BytesMut, Utf8Vec, Utf8VecMut, WritableSize,
+  typenum::{U0, U16, U24, U32, U64},
 };
 
 struct Counting;
@@ -29,6 +34,12 @@ thread_local! {
   /// How often this thread has allocated, and how many bytes. The test harness has threads of its
   /// own. A constant that needs no drop is there without an allocation.
   static ALLOCATED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+  /// Whether this thread gets no memory.
+  static REFUSED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn refusing() -> bool {
+  REFUSED.try_with(Cell::get).unwrap_or(false)
 }
 
 fn count(bytes: usize) {
@@ -39,21 +50,31 @@ fn count(bytes: usize) {
   });
 }
 
-// SAFETY: every call goes to `System` as it came, and counting touches no memory but the counter.
+// SAFETY: every call goes to `System` as it came, or is answered by a null, which says that there is no
+// memory and leaves a block that was to grow as it is. Counting touches no memory but the counter.
 unsafe impl GlobalAlloc for Counting {
   unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+    if refusing() {
+      return std::ptr::null_mut();
+    }
     count(layout.size());
     // SAFETY: the caller keeps the contract of `alloc`, which is the same.
     unsafe { System.alloc(layout) }
   }
 
   unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+    if refusing() {
+      return std::ptr::null_mut();
+    }
     count(layout.size());
     // SAFETY: the caller keeps the contract of `alloc_zeroed`, which is the same.
     unsafe { System.alloc_zeroed(layout) }
   }
 
   unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+    if refusing() {
+      return std::ptr::null_mut();
+    }
     count(size);
     // SAFETY: the caller keeps the contract of `realloc`, which is the same.
     unsafe { System.realloc(block, layout, size) }
@@ -535,6 +556,74 @@ where
   );
   let context = within(2 * taken);
   assert!(read(&context).is_ok(), "{what}: it takes {taken}");
+}
+
+/// A handle of `T` allocates nothing for a value of up to `inline` bytes, which stands in it, and pays
+/// for what it takes for a longer one.
+#[track_caller]
+fn a_handle_pays<M, T>(inline: usize)
+where
+  M: Wire<Groto>,
+  T: for<'de> Decode<'de, Groto, M>,
+{
+  for len in 0..=200 {
+    // A text and a string of bytes are the same on the wire.
+    let bytes = written::<BytesMarker, _>(&vec![b'a'; len]);
+    let what = format!("{}, {len} bytes", type_name::<T>());
+    if len > inline {
+      pays_for_what_it_takes::<M, T>(&bytes, &what);
+      continue;
+    }
+    let context = within(0);
+    let (value, allocated) =
+      counted(|| T::decode(&mut Reader::new(&bytes), &mut DecodeCx::new(&context)));
+    assert!(value.is_ok(), "{what}");
+    assert_eq!(allocated, (0, 0), "{what}");
+  }
+}
+
+fn handles_pay<S: WritableSize<u8>>() {
+  a_handle_pays::<StringMarker, Utf8Vec<S>>(Utf8Vec::<S>::INLINE_CAPACITY);
+  a_handle_pays::<StringMarker, Utf8VecMut<S>>(Utf8VecMut::<S>::INLINE_CAPACITY);
+  a_handle_pays::<BytesMarker, packvec::Vec<u8, S>>(packvec::Vec::<u8, S>::INLINE_CAPACITY);
+  a_handle_pays::<BytesMarker, packvec::VecMut<u8, S>>(packvec::VecMut::<u8, S>::INLINE_CAPACITY);
+}
+
+#[test]
+fn what_a_handle_pays() {
+  handles_pay::<U0>();
+  handles_pay::<U16>();
+  handles_pay::<U24>();
+  handles_pay::<U32>();
+  handles_pay::<U64>();
+}
+
+/// Reading a `T` of 100 bytes from an allocator that gives nothing is an error, and no end of the process.
+#[track_caller]
+fn copy_is_refused<M, T>()
+where
+  M: Wire<Groto>,
+  T: for<'de> Decode<'de, Groto, M>,
+{
+  let bytes = written::<BytesMarker, _>(&vec![b'a'; 100]);
+  let context = Context::default();
+  REFUSED.set(true);
+  let error = T::decode(&mut Reader::new(&bytes), &mut DecodeCx::new(&context)).err();
+  REFUSED.set(false);
+  assert_eq!(
+    error,
+    Some(DecodeError::new(DecodeErrorKind::OutOfMemory, 0)),
+    "{}",
+    type_name::<T>()
+  );
+}
+
+#[test]
+fn a_refused_copy() {
+  copy_is_refused::<StringMarker, Utf8Bytes>();
+  copy_is_refused::<StringMarker, Utf8BytesMut>();
+  copy_is_refused::<BytesMarker, Bytes>();
+  copy_is_refused::<BytesMarker, BytesMut>();
 }
 
 /// The numbers that `tree::memory` says are what std's nodes take.
