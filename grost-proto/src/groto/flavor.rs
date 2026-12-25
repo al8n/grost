@@ -2,6 +2,7 @@ use core::borrow::Borrow;
 
 use super::{Out, Reader, WireType, map};
 use crate::{
+  alloc::Allocator,
   codec::{Elements, Encode, Entries, ItemWriter},
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
@@ -166,7 +167,7 @@ impl Flavor for Groto {
   type Context = Context;
   type Reader<'de> = Reader<'de>;
   type Writer<'b> = Out<'b>;
-  type NumberList<'a, E: NumberItem + 'a> = Numbers<'a, E>;
+  type NumberList<'a, E: NumberItem + 'a, A: Allocator> = Numbers<'a, E, A>;
   type Record<'de> = Record<'de>;
 
   const NAME: &'static str = "groto";
@@ -221,16 +222,16 @@ impl Flavor for Groto {
   }
 
   #[inline]
-  fn read_list<'de, M, S>(
+  fn read_list<'de, M, S, A>(
     r: &mut Reader<'de>,
     sink: &mut S,
-    cx: &mut DecodeCx<'_, Self>,
+    cx: &mut DecodeCx<'_, Self, A>,
   ) -> Result<(), DecodeError>
   where
     M: Wire<Self>,
-    S: Elements<'de, Self>,
+    S: Elements<'de, Self, A>,
   {
-    Packed::open::<M>(r)?.read::<M, S>(sink, cx)
+    Packed::open::<M>(r)?.read::<M, S, A>(sink, cx)
   }
 
   #[inline]
@@ -265,17 +266,17 @@ impl Flavor for Groto {
   }
 
   #[inline]
-  fn read_map<'de, KM, VM, S>(
+  fn read_map<'de, KM, VM, S, A>(
     r: &mut Reader<'de>,
     sink: &mut S,
-    cx: &mut DecodeCx<'_, Self>,
+    cx: &mut DecodeCx<'_, Self, A>,
   ) -> Result<(), DecodeError>
   where
     KM: Wire<Self>,
     VM: Wire<Self>,
-    S: Entries<'de, Self>,
+    S: Entries<'de, Self, A>,
   {
-    map::read::<KM, VM, S>(r, sink, cx)
+    map::read::<KM, VM, S, A>(r, sink, cx)
   }
 }
 
@@ -460,14 +461,14 @@ impl<'de> Packed<'de> {
   }
 
   /// Gives each element to `sink`.
-  pub(super) fn read<M, S>(
+  pub(super) fn read<M, S, A>(
     self,
     sink: &mut S,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<(), DecodeError>
   where
     M: Wire<Groto>,
-    S: Elements<'de, Groto>,
+    S: Elements<'de, Groto, A>,
   {
     let Self {
       count,

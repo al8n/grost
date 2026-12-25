@@ -2,11 +2,14 @@
 //!
 //! The derive calls it, and the two are released in one step. So it can change in any release.
 
+use core::fmt;
+
 use super::{
   Groto, Key, NULL_ELEMENT, Out, Reader, Record, SingleOf, ValueOf, WireType, identifier,
   read_entry, stream::StreamIds,
 };
 use crate::{
+  alloc::Global,
   codec::{Decode, Grow, ItemWriter, PartialDecode, PartialEncode, Select, Whole},
   context::{DecodeCx, DuplicateFieldPolicy, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
@@ -305,11 +308,11 @@ pub fn null_element<I>(
 ///
 /// Those of the reader, and of `read`.
 #[inline]
-pub fn read_fields<'de, const WORDS: usize, I: Place>(
+pub fn read_fields<'de, const WORDS: usize, I: Place, A>(
   r: &mut Reader<'de>,
-  cx: &mut DecodeCx<'_, Groto>,
+  cx: &mut DecodeCx<'_, Groto, A>,
   field_of: impl Fn(Key) -> Option<(I, Form)>,
-  mut read: impl FnMut(I, Incoming<'_, 'de, '_>) -> Result<Taken, DecodeError>,
+  mut read: impl FnMut(I, Incoming<'_, 'de, '_, A>) -> Result<Taken, DecodeError>,
 ) -> Result<(), DecodeError> {
   const {
     assert!(
@@ -373,8 +376,7 @@ pub struct Taken(());
 /// | nothing | it is taken | it is taken |
 /// | a packed record | `Refuse`: `DuplicateField`. `LastWins`: it takes the place. `ProtobufMerge`: it is added | `Refuse`: `MixedDelivery`. `LastWins`: the container starts again with it. `ProtobufMerge`: it is added |
 /// | elements | `Refuse`: `MixedDelivery`. `LastWins`: it takes the place. `ProtobufMerge`: it is added | it is added |
-#[derive(Debug)]
-pub struct Incoming<'r, 'de, 'c> {
+pub struct Incoming<'r, 'de, 'c, A = Global> {
   key: Key,
   form: Form,
   place: u32,
@@ -384,10 +386,21 @@ pub struct Incoming<'r, 'de, 'c> {
   start: &'r Reader<'de>,
   before: &'r Reader<'de>,
   r: &'r mut Reader<'de>,
-  cx: &'r mut DecodeCx<'c, Groto>,
+  cx: &'r mut DecodeCx<'c, Groto, A>,
 }
 
-impl<'de> Incoming<'_, 'de, '_> {
+/// Which record it is, and of which field.
+impl<A> fmt::Debug for Incoming<'_, '_, '_, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Incoming")
+      .field("key", &self.key)
+      .field("form", &self.form)
+      .field("place", &self.place)
+      .finish_non_exhaustive()
+  }
+}
+
+impl<'de, A> Incoming<'_, 'de, '_, A> {
   /// One value, written as `M`.
   ///
   /// # Errors
@@ -398,7 +411,7 @@ impl<'de> Incoming<'_, 'de, '_> {
   pub fn value<M, T>(mut self, slot: &mut Option<T>) -> Result<Taken, DecodeError>
   where
     M: Wire<Groto>,
-    T: Decode<'de, Groto, M>,
+    T: Decode<'de, Groto, M, A>,
   {
     self.one(slot, M::MERGES, T::decode, T::merge)
   }
@@ -415,7 +428,7 @@ impl<'de> Incoming<'_, 'de, '_> {
   ) -> Result<Taken, DecodeError>
   where
     M: Wire<Groto>,
-    T: PartialDecode<'de, Groto, M>,
+    T: PartialDecode<'de, Groto, M, A>,
   {
     let read = want.through(|part| {
       self.one(
@@ -437,7 +450,7 @@ impl<'de> Incoming<'_, 'de, '_> {
   /// As for [`value`](Self::value).
   pub fn value_ref<T>(mut self, slot: &mut Option<T::Ref<'de>>) -> Result<Taken, DecodeError>
   where
-    T: Shape<Groto> + 'de,
+    T: Shape<Groto, A> + 'de,
   {
     self.one_lent(slot, <SingleOf<T>>::MERGES, T::decode_ref)
   }
@@ -454,7 +467,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     want: Want<'_, T::Selector>,
   ) -> Result<Taken, DecodeError>
   where
-    T: Shape<Groto> + 'de,
+    T: Shape<Groto, A> + 'de,
   {
     let read = want.through(|part| {
       self.one_lent(slot, <ValueOf<T>>::MERGES, |r, cx| {
@@ -480,8 +493,8 @@ impl<'de> Incoming<'_, 'de, '_> {
   where
     MC: Wire<Groto>,
     M: Wire<Groto>,
-    C: Decode<'de, Groto, MC> + Grow<'de, Groto, E>,
-    E: Decode<'de, Groto, M>,
+    C: Decode<'de, Groto, MC, A> + Grow<'de, Groto, E, A>,
+    E: Decode<'de, Groto, M, A>,
   {
     self.container(ids, slot, C::decode, E::decode, E::null)
   }
@@ -500,8 +513,8 @@ impl<'de> Incoming<'_, 'de, '_> {
   where
     MC: Wire<Groto, Selector = M::Selector>,
     M: Wire<Groto>,
-    C: PartialDecode<'de, Groto, MC> + Grow<'de, Groto, E>,
-    E: PartialDecode<'de, Groto, M>,
+    C: PartialDecode<'de, Groto, MC, A> + Grow<'de, Groto, E, A>,
+    E: PartialDecode<'de, Groto, M, A>,
   {
     let read = want.through(|part| {
       self.container(
@@ -526,9 +539,9 @@ impl<'de> Incoming<'_, 'de, '_> {
     slot: &mut Option<C::Ref<'de>>,
   ) -> Result<Taken, DecodeError>
   where
-    C: Shape<Groto> + 'de,
-    E: Shape<Groto> + 'de,
-    C::Ref<'de>: Grow<'de, Groto, E::Ref<'de>>,
+    C: Shape<Groto, A> + 'de,
+    E: Shape<Groto, A> + 'de,
+    C::Ref<'de>: Grow<'de, Groto, E::Ref<'de>, A>,
   {
     self.container(ids, slot, C::decode_ref, E::decode_ref, E::null_ref)
   }
@@ -546,9 +559,9 @@ impl<'de> Incoming<'_, 'de, '_> {
     want: Want<'_, E::Selector>,
   ) -> Result<Taken, DecodeError>
   where
-    C: Shape<Groto> + Selectable<Selector = <E as Selectable>::Selector> + 'de,
-    E: Shape<Groto> + 'de,
-    C::PartialRefValue<'de>: Grow<'de, Groto, E::PartialRef<'de>>,
+    C: Shape<Groto, A> + Selectable<Selector = <E as Selectable>::Selector> + 'de,
+    E: Shape<Groto, A> + 'de,
+    C::PartialRefValue<'de>: Grow<'de, Groto, E::PartialRef<'de>, A>,
   {
     let read = want.through(|part| {
       self.container(
@@ -577,12 +590,12 @@ impl<'de> Incoming<'_, 'de, '_> {
     MC: Wire<Groto>,
     KM: Wire<Groto>,
     VM: Wire<Groto>,
-    C: Decode<'de, Groto, MC> + Grow<'de, Groto, (K, V)>,
-    K: Decode<'de, Groto, KM>,
-    V: Decode<'de, Groto, VM>,
+    C: Decode<'de, Groto, MC, A> + Grow<'de, Groto, (K, V), A>,
+    K: Decode<'de, Groto, KM, A>,
+    V: Decode<'de, Groto, VM, A>,
   {
-    let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
-      read_entry::<KM, VM, K, V>(r, cx, K::decode, V::decode, V::null)
+    let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| {
+      read_entry::<KM, VM, K, V, _>(r, cx, K::decode, V::decode, V::null)
     };
     self.container(ids, slot, C::decode, entry, no_entry_is_null)
   }
@@ -603,18 +616,18 @@ impl<'de> Incoming<'_, 'de, '_> {
     MC: Wire<Groto, Selector = VM::Selector>,
     KM: Wire<Groto>,
     VM: Wire<Groto>,
-    C: PartialDecode<'de, Groto, MC> + Grow<'de, Groto, (K, V)>,
-    K: Decode<'de, Groto, KM>,
-    V: PartialDecode<'de, Groto, VM>,
+    C: PartialDecode<'de, Groto, MC, A> + Grow<'de, Groto, (K, V), A>,
+    K: Decode<'de, Groto, KM, A>,
+    V: PartialDecode<'de, Groto, VM, A>,
   {
     let read = want.through(|part| {
-      let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
+      let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| {
         let value =
-          |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| V::partial_decode(r, part, cx);
-        read_entry::<KM, VM, K, V>(r, cx, K::decode, value, V::null)
+          |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| V::partial_decode(r, part, cx);
+        read_entry::<KM, VM, K, V, _>(r, cx, K::decode, value, V::null)
       };
       let whole =
-        |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| C::partial_decode(r, part, cx);
+        |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| C::partial_decode(r, part, cx);
       self.container(ids, slot, whole, entry, no_entry_is_null)
     });
     read.unwrap_or_else(|| self.skip())
@@ -631,13 +644,19 @@ impl<'de> Incoming<'_, 'de, '_> {
     slot: &mut Option<C::Ref<'de>>,
   ) -> Result<Taken, DecodeError>
   where
-    C: Shape<Groto> + 'de,
-    K: Shape<Groto> + 'de,
-    V: Shape<Groto> + 'de,
-    C::Ref<'de>: Grow<'de, Groto, (K::Ref<'de>, V::Ref<'de>)>,
+    C: Shape<Groto, A> + 'de,
+    K: Shape<Groto, A> + 'de,
+    V: Shape<Groto, A> + 'de,
+    C::Ref<'de>: Grow<'de, Groto, (K::Ref<'de>, V::Ref<'de>), A>,
   {
-    let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
-      read_entry::<SingleOf<K>, SingleOf<V>, _, _>(r, cx, K::decode_ref, V::decode_ref, V::null_ref)
+    let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| {
+      read_entry::<SingleOf<K>, SingleOf<V>, _, _, _>(
+        r,
+        cx,
+        K::decode_ref,
+        V::decode_ref,
+        V::null_ref,
+      )
     };
     self.container(ids, slot, C::decode_ref, entry, no_entry_is_null)
   }
@@ -655,14 +674,14 @@ impl<'de> Incoming<'_, 'de, '_> {
     want: Want<'_, V::Selector>,
   ) -> Result<Taken, DecodeError>
   where
-    C: Shape<Groto> + Selectable<Selector = <V as Selectable>::Selector> + 'de,
-    K: Shape<Groto> + 'de,
-    V: Shape<Groto> + 'de,
-    C::PartialRefValue<'de>: Grow<'de, Groto, (K::Ref<'de>, V::PartialRef<'de>)>,
+    C: Shape<Groto, A> + Selectable<Selector = <V as Selectable>::Selector> + 'de,
+    K: Shape<Groto, A> + 'de,
+    V: Shape<Groto, A> + 'de,
+    C::PartialRefValue<'de>: Grow<'de, Groto, (K::Ref<'de>, V::PartialRef<'de>), A>,
   {
     let read = want.through(|part| {
-      let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| {
-        read_entry::<SingleOf<K>, SingleOf<V>, _, _>(
+      let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| {
+        read_entry::<SingleOf<K>, SingleOf<V>, _, _, _>(
           r,
           cx,
           K::decode_ref,
@@ -671,7 +690,7 @@ impl<'de> Incoming<'_, 'de, '_> {
         )
       };
       let whole =
-        |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>| C::decode_partial_ref(r, part, cx);
+        |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| C::decode_partial_ref(r, part, cx);
       self.container(ids, slot, whole, entry, no_entry_is_null)
     });
     read.unwrap_or_else(|| self.skip())
@@ -694,8 +713,8 @@ impl<'de> Incoming<'_, 'de, '_> {
     &mut self,
     slot: &mut Option<T>,
     merges: bool,
-    decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
-    merge: impl FnOnce(T, &mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
+    decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<T, DecodeError>,
+    merge: impl FnOnce(T, &mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<T, DecodeError>,
   ) -> Result<Taken, DecodeError> {
     let at = self.before.offset();
     one_value(self.form, at)?;
@@ -718,7 +737,7 @@ impl<'de> Incoming<'_, 'de, '_> {
     &mut self,
     slot: &mut Option<T>,
     merges: bool,
-    decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<T, DecodeError>,
+    decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<T, DecodeError>,
   ) -> Result<Taken, DecodeError> {
     let at = self.before.offset();
     one_value(self.form, at)?;
@@ -740,12 +759,12 @@ impl<'de> Incoming<'_, 'de, '_> {
     &mut self,
     ids: &StreamIds,
     slot: &mut Option<C>,
-    whole: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<C, DecodeError>,
-    one: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
-    null: impl FnOnce(usize, &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError>,
+    whole: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<C, DecodeError>,
+    one: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<E, DecodeError>,
+    null: impl FnOnce(usize, &mut DecodeCx<'_, Groto, A>) -> Result<Option<E>, DecodeError>,
   ) -> Result<Taken, DecodeError>
   where
-    C: Grow<'de, Groto, E>,
+    C: Grow<'de, Groto, E, A>,
   {
     let at = self.before.offset();
     let refused = |kind| DecodeError::new(kind, at);
@@ -800,7 +819,10 @@ impl<'de> Incoming<'_, 'de, '_> {
 }
 
 /// The ids of a map know no null, so nobody asks for one.
-fn no_entry_is_null<E>(_: usize, _: &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError> {
+fn no_entry_is_null<E, A>(
+  _: usize,
+  _: &mut DecodeCx<'_, Groto, A>,
+) -> Result<Option<E>, DecodeError> {
   Ok(None)
 }
 
@@ -812,15 +834,15 @@ fn no_entry_is_null<E>(_: usize, _: &mut DecodeCx<'_, Groto>) -> Result<Option<E
 /// [`MissingField`](DecodeErrorKind::MissingField) with `name` at `at`, and those of [`Decode::null`].
 #[allow(single_use_lifetimes, reason = "a bound cannot say `Decode<'_, ..>`")]
 #[inline]
-pub fn finish_field<'de, M, T>(
+pub fn finish_field<'de, M, T, A>(
   came: Option<T>,
   name: &'static str,
   at: usize,
-  cx: &mut DecodeCx<'_, Groto>,
+  cx: &mut DecodeCx<'_, Groto, A>,
 ) -> Result<T, DecodeError>
 where
   M: Wire<Groto>,
-  T: Decode<'de, Groto, M>,
+  T: Decode<'de, Groto, M, A>,
 {
   let value = match came {
     Some(value) => Some(value),
@@ -835,11 +857,11 @@ where
 ///
 /// As for [`finish_field`].
 #[inline]
-pub fn finish_field_ref<'a, T: Shape<Groto> + 'a>(
+pub fn finish_field_ref<'a, T: Shape<Groto, A> + 'a, A>(
   came: Option<T::Ref<'a>>,
   name: &'static str,
   at: usize,
-  cx: &mut DecodeCx<'_, Groto>,
+  cx: &mut DecodeCx<'_, Groto, A>,
 ) -> Result<T::Ref<'a>, DecodeError> {
   let value = match came {
     Some(value) => Some(value),
@@ -853,7 +875,7 @@ const fn missing(name: &'static str, at: usize) -> DecodeError {
 }
 
 #[inline]
-fn policy(cx: &DecodeCx<'_, Groto>) -> DuplicateFieldPolicy {
+fn policy<A>(cx: &DecodeCx<'_, Groto, A>) -> DuplicateFieldPolicy {
   cx.context().common().duplicates()
 }
 

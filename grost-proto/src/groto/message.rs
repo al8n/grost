@@ -14,6 +14,7 @@ use super::{
   stream::{self, StreamIds},
 };
 use crate::{
+  alloc::Global,
   codec::{EachEntry, EachRef, Encode, PartialEncode},
   context::{DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError, NoRoom},
@@ -42,13 +43,14 @@ pub trait Body {
 }
 
 /// A message that an entry point can read.
-pub trait DecodeBody<'de>: Sized {
+pub trait DecodeBody<'de, A = Global>: Sized {
   /// Reads all records. The body ends where the reader does.
   ///
   /// # Errors
   ///
   /// One for each rule of the format that the input breaks, and one for each limit that it exceeds.
-  fn decode_body(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError>;
+  fn decode_body(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>)
+  -> Result<Self, DecodeError>;
 
   /// Reads the records of one more body of the same message into this one, which is complete by
   /// itself. A message inside another one is read so when it comes twice under
@@ -64,7 +66,7 @@ pub trait DecodeBody<'de>: Sized {
   fn merge_body(
     self,
     r: &mut Reader<'de>,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<Self, DecodeError> {
     let _ = cx;
     Err(two_bodies(r))
@@ -348,7 +350,7 @@ impl Pass for Write<'_, '_, '_> {
 }
 
 /// A part of a message that an entry point can read. `S` is the message's selector.
-pub trait PartialDecodeBody<'de, S>: Sized {
+pub trait PartialDecodeBody<'de, S, A = Global>: Sized {
   /// Reads all records, and keeps what `sel` wants. Nothing is missing in a part: a field that did not
   /// come is one that is not there. A field that is not wanted is passed over, and nothing in it is
   /// looked at but its frame.
@@ -359,7 +361,7 @@ pub trait PartialDecodeBody<'de, S>: Sized {
   fn partial_decode_body(
     r: &mut Reader<'de>,
     sel: &S,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<Self, DecodeError>;
 
   /// As [`DecodeBody::merge_body`], through the selector that this part was read through.
@@ -371,7 +373,7 @@ pub trait PartialDecodeBody<'de, S>: Sized {
     self,
     r: &mut Reader<'de>,
     sel: &S,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<Self, DecodeError> {
     let _ = (sel, cx);
     Err(two_bodies(r))
@@ -646,7 +648,7 @@ macro_rules! groto_codec {
   };
 }
 
-impl DecodeCx<'_, Groto> {
+impl<A> DecodeCx<'_, Groto, A> {
   /// Reads a message that stands inside another one: its length, and then `body` over as many bytes,
   /// deeper by the levels that a `T` [counts](crate::limits::Limits::with_depth). They are given back
   /// when `body` returns.

@@ -145,7 +145,7 @@ where
 {
   let context = Context::default();
   let mut r = Reader::new(input);
-  let read = read_entry::<KM, VM, K, V>(
+  let read = read_entry::<KM, VM, K, V, _>(
     &mut r,
     &mut DecodeCx::new(&context),
     <K as Decode<'a, Groto, KM>>::decode,

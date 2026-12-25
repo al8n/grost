@@ -142,7 +142,7 @@ fn number(
 ) -> Result<Option<u32>, DecodeError> {
   let context = Context::default().with_common(Common::default().with_duplicates(policy));
   let mut slot = first;
-  read_fields::<2, _>(
+  read_fields::<2, _, _>(
     &mut Reader::new(body),
     &mut DecodeCx::new(&context),
     |key| {
@@ -181,7 +181,7 @@ fn a_field_that_comes_twice() {
 fn a_field_that_is_not_wanted() {
   let read = |body: &[u8]| {
     let mut slot = None::<u32>;
-    read_fields::<1, _>(
+    read_fields::<1, _, _>(
       &mut Reader::new(body),
       &mut DecodeCx::new(&Context::default()),
       |key| leaf_form::<Number>(key).map(|form| (At::<0>, form)),
@@ -190,7 +190,7 @@ fn a_field_that_is_not_wanted() {
     .map(|()| slot)
   };
   let skip = |body: &[u8]| {
-    read_fields::<1, _>(
+    read_fields::<1, _, _>(
       &mut Reader::new(body),
       &mut DecodeCx::new(&Context::default()),
       |key| leaf_form::<Number>(key).map(|form| (At::<0>, form)),

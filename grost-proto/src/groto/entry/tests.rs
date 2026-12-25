@@ -22,7 +22,7 @@ where
 {
   let context = Context::default();
   let mut r = Reader::new(bytes);
-  let entry = read_entry::<Single<K>, Single<V>, K, V>(
+  let entry = read_entry::<Single<K>, Single<V>, K, V, _>(
     &mut r,
     &mut DecodeCx::new(&context),
     K::decode,

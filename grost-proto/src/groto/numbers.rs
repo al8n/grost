@@ -303,7 +303,7 @@ fn check<'de, M: Wire<Groto>, E: NumberItem>(
   }
   list
     .clone()
-    .read::<M, _>(&mut Each::new(null, one, Nowhere), cx)?;
+    .read::<M, _, _>(&mut Each::new(null, one, Nowhere), cx)?;
   Ok(list)
 }
 

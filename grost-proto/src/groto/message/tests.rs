@@ -335,13 +335,13 @@ impl<const N: usize> Wide<N> {
       0x12 => Some((WideIndex::Filler, Form::Value)),
       _ => None,
     };
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       WideIndex::Next => record.value::<NullMarker<ObjectMarker<Self>>, _>(&mut next),
       WideIndex::Filler => record.value::<BytesMarker, _>(&mut filler),
     })?;
     Ok(Self {
-      next: finish_field::<NullMarker<ObjectMarker<Self>>, _>(next, "Wide.next", at, cx)?,
-      filler: finish_field::<BytesMarker, _>(filler, "Wide.filler", at, cx)?,
+      next: finish_field::<NullMarker<ObjectMarker<Self>>, _, _>(next, "Wide.next", at, cx)?,
+      filler: finish_field::<BytesMarker, _, _>(filler, "Wide.filler", at, cx)?,
     })
   }
 }

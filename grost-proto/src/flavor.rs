@@ -3,6 +3,7 @@
 use core::fmt::Debug;
 
 use crate::{
+  alloc::Allocator,
   codec::{Elements, Encode, Entries, ItemWriter},
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, EncodeError},
@@ -24,7 +25,7 @@ pub trait Flavor: 'static + Copy + Default + Debug {
   /// What an encoder writes to.
   type Writer<'b>;
   /// How a list of numbers borrows: a view of the input, or `Vec<E>` in a flavor that has none.
-  type NumberList<'a, E: NumberItem + 'a>;
+  type NumberList<'a, E: NumberItem + 'a, A: Allocator>;
   /// Where the records of a field stand, when its container comes as one record for each element. A
   /// flavor that has no such thing writes [`Infallible`](core::convert::Infallible).
   type Record<'de>;
@@ -84,14 +85,14 @@ pub trait Flavor: 'static + Copy + Default + Debug {
   /// # Errors
   ///
   /// Those of `sink`, and one for each rule of the layout that the input breaks.
-  fn read_list<'de, M, S>(
+  fn read_list<'de, M, S, A>(
     r: &mut Self::Reader<'de>,
     sink: &mut S,
-    cx: &mut DecodeCx<'_, Self>,
+    cx: &mut DecodeCx<'_, Self, A>,
   ) -> Result<(), DecodeError>
   where
     M: Wire<Self>,
-    S: Elements<'de, Self>;
+    S: Elements<'de, Self, A>;
 
   /// How many bytes [`write_map`](Self::write_map) writes.
   fn map_len<'e, KM, VM, K, V, W, I>(entries: I, how: &W, cx: &mut SizeCx<'_, Self>) -> usize
@@ -130,13 +131,13 @@ pub trait Flavor: 'static + Copy + Default + Debug {
   /// # Errors
   ///
   /// Those of `sink`, and one for each rule of the layout that the input breaks.
-  fn read_map<'de, KM, VM, S>(
+  fn read_map<'de, KM, VM, S, A>(
     r: &mut Self::Reader<'de>,
     sink: &mut S,
-    cx: &mut DecodeCx<'_, Self>,
+    cx: &mut DecodeCx<'_, Self, A>,
   ) -> Result<(), DecodeError>
   where
     KM: Wire<Self>,
     VM: Wire<Self>,
-    S: Entries<'de, Self>;
+    S: Entries<'de, Self, A>;
 }

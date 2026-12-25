@@ -11,12 +11,17 @@ use core::{
   },
 };
 
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+use core::marker::PhantomData;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::vec::Vec;
 
-use crate::error::WrongLength;
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 use crate::groto::{NULL_ELEMENT, Reader, WireType};
+use crate::{
+  alloc::{Allocator, Global},
+  error::WrongLength,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{error::DecodeError, limits::Budget};
 
@@ -262,13 +267,13 @@ pub(crate) enum Layout {
 /// access reads the records in front of its element, those of other fields too. Such a list cannot be
 /// added to a packed one.
 #[derive(Clone)]
-pub struct Numbers<'a, E> {
+pub struct Numbers<'a, E, A: Allocator = Global> {
   count: usize,
-  form: Form<'a, E>,
+  form: Form<'a, E, A>,
 }
 
 #[derive(Clone)]
-enum Form<'a, E> {
+enum Form<'a, E, A: Allocator = Global> {
   /// The values, with a zero for each null, and the bitmap if something is null.
   Packed {
     layout: Layout,
@@ -278,7 +283,7 @@ enum Form<'a, E> {
   Slice(&'a [E]),
   /// Numbers that stand in no single stretch of the input, gathered here.
   #[cfg(any(feature = "std", feature = "alloc"))]
-  Collected(Vec<E>),
+  Collected(Vec<E, A>),
   /// The records of a stream, and records of other fields between them. `element` is the identifier
   /// of one element.
   #[cfg(not(any(feature = "std", feature = "alloc")))]
@@ -286,6 +291,8 @@ enum Form<'a, E> {
     stretch: &'a [u8],
     element: u32,
     zigzag: bool,
+    /// Without a heap nothing else here names the allocator.
+    alloc: PhantomData<A>,
   },
 }
 
@@ -339,6 +346,7 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
         stretch,
         element,
         zigzag,
+        alloc: PhantomData,
       },
     }
   }
@@ -605,6 +613,7 @@ impl<E: NumberItem> Iterator for Slots<'_, E> {
         stretch,
         element,
         zigzag,
+        ..
       } => take_record::<E>(stretch, *element, *zigzag),
     })
   }

@@ -606,7 +606,7 @@ pub enum ASetOfNoPlaces {}
 ///   MineSelector [] MineIndex 1 { a want_a set_a: () = A 0 }
 /// }
 /// fn read(r: &mut Reader<'_>, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
-///   read_fields::<1, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
+///   read_fields::<1, _, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
 /// }
 /// ```
 ///
@@ -621,7 +621,7 @@ pub enum ASetOfNoPlaces {}
 ///   MineSelector [] MineIndex 1 { a want_a set_a: () = A 0 }
 /// }
 /// fn read(r: &mut Reader<'_>, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
-///   read_fields::<1, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, _| Ok(()))
+///   read_fields::<1, _, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, _| Ok(()))
 /// }
 /// ```
 pub enum ARecordThatNobodyReads {}
@@ -687,7 +687,7 @@ pub enum AContainerThatForgetsItsFirstRecord {}
 /// }
 /// let context = Context::default();
 /// let (r, cx) = (&mut Reader::new(&[]), &mut DecodeCx::<Groto>::new(&context));
-/// read_fields::<2, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
+/// read_fields::<2, _, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
 ///   .unwrap();
 /// ```
 ///
@@ -703,7 +703,7 @@ pub enum AContainerThatForgetsItsFirstRecord {}
 /// }
 /// let context = Context::default();
 /// let (r, cx) = (&mut Reader::new(&[]), &mut DecodeCx::<Groto>::new(&context));
-/// read_fields::<1, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
+/// read_fields::<1, _, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
 ///   .unwrap();
 /// ```
 pub enum APlaceWithoutABit {}
