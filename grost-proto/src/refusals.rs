@@ -720,3 +720,98 @@ pub enum APlaceWithoutABit {}
 /// assert_eq!(TAGS.len(), 3);
 /// ```
 pub enum TagsThatDoNotAscend {}
+
+/// A `String` in somebody's allocator. std has none there, and packvec's text is one under any.
+///
+/// ```
+/// use grost_proto::{alloc::Allocator, codec::Decode, groto::Groto, marker::StringMarker};
+/// fn read<'de, T: Decode<'de, Groto, StringMarker, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<packvec::Utf8Bytes<A>, A>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{alloc::Allocator, codec::Decode, groto::Groto, marker::StringMarker};
+/// fn read<'de, T: Decode<'de, Groto, StringMarker, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<String, A>();
+/// }
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum AStringInAnArena {}
+
+/// A tree in somebody's allocator, in one of its shapes. A list of entries is a map under any.
+///
+/// ```
+/// use grost_proto::{alloc::Allocator, groto::Groto, shape::Shape};
+/// fn shapes<T: Shape<Groto, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   shapes::<Vec<u32, A>, A>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{alloc::Allocator, groto::Groto, shape::Shape};
+/// use std::collections::BTreeSet;
+/// fn shapes<T: Shape<Groto, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   shapes::<BTreeSet<u32>, A>();
+/// }
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum ATreeInAnArena {}
+
+/// A list that names no allocator, of texts that name one. Whatever holds a type over an allocator
+/// is read under the same one.
+///
+/// ```
+/// use grost_proto::{alloc::Allocator, codec::Decode, groto::Groto, marker::{ListMarker, StringMarker}};
+/// use packvec::Utf8Bytes;
+/// fn read<'de, T: Decode<'de, Groto, ListMarker<StringMarker>>>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<Vec<Utf8Bytes>>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{alloc::Allocator, codec::Decode, groto::Groto, marker::{ListMarker, StringMarker}};
+/// use packvec::Utf8Bytes;
+/// fn read<'de, T: Decode<'de, Groto, ListMarker<StringMarker>>>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<Vec<Utf8Bytes<A>>>();
+/// }
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum AHolderThatNamesNoAllocator {}
+
+/// What was read into an arena, when the arena is gone. A box of the default allocator stands for
+/// one here.
+///
+/// ```
+/// use grost_proto::{codec::Decode, context::DecodeCx, groto::{Context, Groto, Reader}, marker::BytesMarker};
+/// use std::alloc::Global;
+/// let context = Context::default();
+/// let arena = Box::new(Global);
+/// let read = <Vec<u8, &Box<Global>> as Decode<'_, Groto, BytesMarker, _>>::decode(
+///   &mut Reader::new(&[1, 7]),
+///   &mut DecodeCx::new_in(&context, &arena),
+/// );
+/// assert_eq!(read.unwrap(), [7]);
+/// drop(arena);
+/// ```
+///
+/// ```compile_fail,E0505
+/// use grost_proto::{codec::Decode, context::DecodeCx, groto::{Context, Groto, Reader}, marker::BytesMarker};
+/// use std::alloc::Global;
+/// let context = Context::default();
+/// let arena = Box::new(Global);
+/// let read = <Vec<u8, &Box<Global>> as Decode<'_, Groto, BytesMarker, _>>::decode(
+///   &mut Reader::new(&[1, 7]),
+///   &mut DecodeCx::new_in(&context, &arena),
+/// );
+/// drop(arena);
+/// assert_eq!(read.unwrap(), [7]);
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum AnArenaThatIsGone {}

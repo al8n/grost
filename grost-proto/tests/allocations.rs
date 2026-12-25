@@ -5,6 +5,7 @@
 use std::{
   alloc::{GlobalAlloc, Layout, System},
   any::type_name,
+  borrow::Cow,
   cell::Cell,
   collections::{BTreeMap, BTreeSet},
   hint::black_box,
@@ -629,8 +630,13 @@ where
 fn a_refused_copy() {
   copy_is_refused::<StringMarker, Utf8Bytes>();
   copy_is_refused::<StringMarker, Utf8BytesMut>();
+  copy_is_refused::<StringMarker, String>();
+  copy_is_refused::<StringMarker, Cow<'static, str>>();
+  copy_is_refused::<StringMarker, Box<str>>();
   copy_is_refused::<BytesMarker, Bytes>();
   copy_is_refused::<BytesMarker, BytesMut>();
+  copy_is_refused::<BytesMarker, Vec<u8>>();
+  copy_is_refused::<BytesMarker, Cow<'static, [u8]>>();
 }
 
 /// The numbers that `tree::memory` says are what std's nodes take.
