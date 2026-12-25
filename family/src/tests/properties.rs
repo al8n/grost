@@ -148,13 +148,13 @@ fn a_part_looks_at_what_it_selects() {
 mod later {
   grost_proto::message_selector! {
     /// What is wanted of it.
-    tagged pub LaterSelector [] LaterIndex 1 {
-      id want_id set_id: () = Id 0,
-      text want_text set_text: () = Text 1,
-      marks want_marks set_marks: () = Marks 2,
-      replies want_replies set_replies: LaterSelector = Replies 3,
-      quoted want_quoted set_quoted: LaterSelector = Quoted 4,
-      later want_later set_later: () = Later 5,
+    tagged pub LaterSelector [; A] LaterIndex 1 {
+      id want_id set_id set_id_in: () = Id 0,
+      text want_text set_text set_text_in: () = Text 1,
+      marks want_marks set_marks set_marks_in: () = Marks 2,
+      replies want_replies set_replies set_replies_in: LaterSelector<A> = Replies 3,
+      quoted want_quoted set_quoted set_quoted_in: LaterSelector<A> = Quoted 4,
+      later want_later set_later set_later_in: () = Later 5,
     }
   }
 }
@@ -181,7 +181,7 @@ fn narrowed() {
   };
 
   let mut want = ThreadSelector::NONE;
-  want.set_owner(UserSelector::of(&[UserIndex::Id]));
+  want.set_owner(UserSelector::of(&[UserIndex::Id])).unwrap();
   let narrowed = narrow(read(), &ThreadSelector::ALL, &want).expect("less is wanted");
   let direct: PartialThread = partial_decode(&body, &want, &context).unwrap();
   assert_eq!(bytes(&narrowed, &context), bytes(&direct, &context));

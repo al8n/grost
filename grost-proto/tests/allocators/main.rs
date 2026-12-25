@@ -6,20 +6,22 @@ use core::{mem::MaybeUninit, num::NonZeroU32};
 use std::rc::Rc;
 
 use grost_proto::{
-  alloc::{Allocator, Global},
+  alloc::{AllocError, Allocator, Global},
   codec::{Decode, Encode},
   context::{Common, DecodeCx, DuplicateFieldPolicy, SizeCx, WriteCx},
   enum_leaf,
   enumeration::Enum,
   error::{CompleteError, DecodeError, DecodeErrorKind, EncodeError},
   groto::{
-    Body, Context, DecodeBody, Groto, Out, PartialDecodeBody, Reader, SingleOf, append, append_in,
-    decode, decode_in, encode, encode_in, encode_to_in, encoded_len, encoding::Fixed128,
-    partial_decode, partial_decode_in, to_vec,
+    Body, Context, DecodeBody, Groto, Out, PartialDecodeBody, Projection, Reader, SingleOf, append,
+    append_in, decode, decode_in, encode, encode_in, encode_to_in, encoded_len, encoding::Fixed128,
+    partial_decode, partial_decode_in, selector, to_vec,
   },
   limits::{Budget, Limits},
   marker::{BytesMarker, ListMarker, MapMarker, ScalarMarker, SetMarker, StringMarker, Wire},
+  narrow::narrow,
   numbers::Numbers,
+  selector::{InPlace, Selector, Want},
   shape::{Complete, Encodable, IntoOwnedShape, Keep},
 };
 use packvec::{
@@ -40,9 +42,23 @@ mod message;
 
 use heap::{Arena, Lane, Wide, heap_granting, without_heap};
 use message::{
-  PartialPrice, PartialPriceRef, PartialTrade, PartialTradeRef, Price, PriceRef, PriceSelector,
-  Trade, TradeIndex, TradeRef, TradeSelector,
+  PartialPrice, PartialPriceRef, PartialTrade, PartialTradeRef, Price, PriceIndex, PriceRef,
+  PriceSelector, Trade, TradeIndex, TradeRef, TradeSelector,
 };
+
+/// `{id, legs: {id}, parent: {legs: {id}}, price: {amount}}`.
+const SEL_KNOWN: &[u8] = &[0x95, 0x0a, 0x0e, 0x02, 0x11, 0x01, 0x02, 0x02];
+
+/// `SEL_KNOWN` with unknown place 10 and unknown place 11 carrying an own selector.
+const SEL_WITH_UNKNOWN: &[u8] = &[
+  0x95, 0x6a, 0x2e, 0x02, 0x11, 0x01, 0x02, 0x02, 0x45, 0x01, 0x02,
+];
+
+/// Expected unknown report for `SEL_WITH_UNKNOWN`.
+const SEL_REPORT: &[u8] = &[0x81, 0x60, 0x02, 0x45, 0x01, 0x02];
+
+/// `{id, legs, parent, price}` — strictly wider than `SEL_KNOWN`.
+const SEL_WIDER: &[u8] = &[0x8a, 0x05];
 
 /// Under Miri one length of forty is looked at.
 const STEP: usize = if cfg!(miri) { 40 } else { 1 };
@@ -250,6 +266,89 @@ fn nobody_asks_global() {
   assert!(lengths.asked() > 0 && lengths.is_even());
   assert!(buf_arena.asked() > 0 && buf_arena.is_even());
 
+  // Selectors and their reports take memory from the caller's allocator, and `is_subset_of`,
+  // `merge` and `narrow` ask nobody.
+  let (sel_arena, val_arena) = (Arena::new(), Arena::new());
+  let mut global_sel = TradeSelector::NONE;
+  global_sel
+    .set_legs(TradeSelector::of(&[TradeIndex::Id]))
+    .expect("box");
+  let mut sel_slot = [MaybeUninit::uninit(); 32];
+  let expected_part = {
+    let (plain, _) = selector::decode::<TradeSelector>(SEL_KNOWN, &context).expect("selector");
+    bytes(&Projection::new(&trade(), &plain))
+  };
+  without_heap(|| {
+    let (sel, unknown) =
+      selector::decode_in::<TradeSelector<&Arena>, _>(SEL_WITH_UNKNOWN, &context, &sel_arena)
+        .expect("selector");
+    assert_eq!(unknown.as_bytes(), SEL_REPORT);
+    assert_eq!(
+      selector::encode(&sel, &mut sel_slot).expect("room"),
+      SEL_KNOWN
+    );
+    let mut sel_buf = Vec::new_in(&sel_arena);
+    selector::append(&sel, &mut sel_buf).expect("memory");
+    assert_eq!(sel_buf.as_slice(), SEL_KNOWN);
+
+    let part: PartialTrade<&Arena> =
+      partial_decode_in(&body, &sel, &context, &val_arena).expect("part");
+    let lent_part: PartialTradeRef<'_, &Arena> =
+      partial_decode_in(&body, &sel, &context, &val_arena).expect("lent part");
+    let stored: Trade<&Arena> = decode_in(&body, &context, &val_arena).expect("trade");
+    let proj = Projection::new(&stored, &sel);
+    assert_eq!(
+      encode_in(&proj, &mut slot, &context, &sel_arena).expect("room"),
+      expected_part.as_slice()
+    );
+    assert_eq!(
+      encode_in(&part, &mut slot, &context, &sel_arena).expect("room"),
+      expected_part.as_slice()
+    );
+    assert_eq!(
+      encode_in(&lent_part, &mut slot, &context, &sel_arena).expect("room"),
+      expected_part.as_slice()
+    );
+    let mut proj_buf = Vec::new_in(&sel_arena);
+    append_in(&proj, &mut proj_buf, &context, &sel_arena).expect("memory");
+    assert_eq!(proj_buf.as_slice(), expected_part.as_slice());
+
+    let (wider, _) =
+      selector::decode_in::<TradeSelector<&Arena>, _>(SEL_WIDER, &context, &sel_arena)
+        .expect("wider");
+    let full: PartialTrade<&Arena> =
+      partial_decode_in(&body, &wider, &context, &val_arena).expect("full");
+    let full_global: PartialTrade<&Arena> =
+      partial_decode_in(&body, &TradeSelector::ALL, &context, &val_arena).expect("full");
+
+    let mut built = TradeSelector::<&Arena>::none();
+    let mut child = TradeSelector::<&Arena>::none();
+    child.insert(TradeIndex::Id);
+    built.set_legs_in(child, &sel_arena).expect("box");
+    built
+      .set_price_in(PriceSelector::of(&[PriceIndex::Amount]), &sel_arena)
+      .expect("in place");
+
+    let before = sel_arena.asked();
+    assert!(sel.is_subset_of(&wider));
+    assert!(!wider.is_subset_of(&sel));
+    assert!(sel.is_subset_of(&<TradeSelector<&Arena> as Selector>::ALL));
+    let narrowed = narrow(full, &wider, &sel).expect("narrowed");
+    assert_eq!(
+      encode_in(&narrowed, &mut slot, &context, &val_arena).expect("room"),
+      expected_part.as_slice()
+    );
+    // Narrowing with a `Global` selector that holds a box must not clone it either.
+    let narrowed_global = narrow(full_global, &TradeSelector::ALL, &global_sel).expect("narrowed");
+    assert!(narrowed_global.legs.is_some() && narrowed_global.id.is_none());
+    let mut merged = built;
+    merged.merge(sel);
+    assert_eq!(sel_arena.asked(), before);
+    assert!(merged.is_subset_of(&wider));
+  });
+  assert!(sel_arena.asked() > 0 && sel_arena.is_even());
+  assert!(val_arena.asked() > 0 && val_arena.is_even());
+
   without_heap(|| {
     for end in (0..body.len()).step_by(STEP) {
       let cut = &body[..end];
@@ -401,6 +500,12 @@ impl From<EncodeError> for Refused {
   }
 }
 
+impl From<AllocError> for Refused {
+  fn from(_: AllocError) -> Self {
+    Self::NoMemory
+  }
+}
+
 /// Does `$go` with an allocator that grants its first `n` requests, for each `n` until that is
 /// enough, and then `$is` says whether it made what it should. Before that it has to say each time
 /// that there is no memory. The allocator is an arena, which gets everything back each time while
@@ -544,6 +649,180 @@ fn every_refusal() {
     },
     |made| made.as_slice() == body
   );
+  refusals!(
+    "a selector and its report",
+    |alloc| selector::decode_in::<TradeSelector<_>, _>(SEL_WITH_UNKNOWN, &context, alloc)?,
+    |made| {
+      let (sel, unknown) = made;
+      let mut out = [MaybeUninit::uninit(); 32];
+      selector::encode(&sel, &mut out).is_ok_and(|b| b == SEL_KNOWN)
+        && unknown.as_bytes() == SEL_REPORT
+    }
+  );
+  refusals!(
+    "a selector setter",
+    |alloc| {
+      let mut sel = TradeSelector::none();
+      let mut child = TradeSelector::none();
+      child.insert(TradeIndex::Id);
+      sel.set_legs_in(child, alloc)?;
+      let mut inner = TradeSelector::none();
+      let mut leaf = TradeSelector::none();
+      leaf.insert(TradeIndex::Id);
+      inner.set_legs_in(leaf, alloc)?;
+      sel.set_parent_in(inner, alloc)?;
+      sel.insert(TradeIndex::Id);
+      sel.set_price_in(PriceSelector::of(&[PriceIndex::Amount]), alloc)?;
+      sel
+    },
+    |made| {
+      let mut out = [MaybeUninit::uninit(); 32];
+      selector::encode(&made, &mut out).is_ok_and(|b| b == SEL_KNOWN)
+    }
+  );
+  let (plain_sel, _) = selector::decode::<TradeSelector>(SEL_KNOWN, &context).expect("selector");
+  refusals!(
+    "a selector buffer",
+    |alloc| {
+      let mut buffer = Vec::new_in(alloc);
+      selector::append(&plain_sel, &mut buffer)?;
+      buffer
+    },
+    |made| made.as_slice() == SEL_KNOWN
+  );
+}
+
+/// A value stored in one allocator, projected, partially decoded and narrowed through a selector
+/// in another allocator (such as a call arena).
+#[test]
+fn a_selector_in_the_call() {
+  let context = Context::default();
+  let body = bytes(&trade());
+  let (plain_sel, plain_unknown) =
+    selector::decode::<TradeSelector>(SEL_WITH_UNKNOWN, &context).expect("selector");
+  assert_eq!(plain_unknown.as_bytes(), SEL_REPORT);
+  let expected = bytes(&Projection::new(&trade(), &plain_sel));
+
+  // What a server keeps lies in one allocator (`Lane`), and the call's selector in its own arena.
+  let lane = Lane::open();
+  let stored: Trade<Lane> = decode_in(&body, &context, lane.clone()).expect("stored trade");
+  let stored_part: PartialTrade<Lane> =
+    partial_decode_in(&body, &TradeSelector::ALL, &context, lane.clone()).expect("stored part");
+  let stored_ref: TradeRef<'_, Lane> =
+    decode_in(&body, &context, lane.clone()).expect("stored ref");
+  let stored_ref_part: PartialTradeRef<'_, Lane> =
+    partial_decode_in(&body, &TradeSelector::ALL, &context, lane.clone()).expect("stored ref part");
+
+  let (call, empty) = (Arena::new(), Arena::granting(0));
+  let mut slot = vec![MaybeUninit::uninit(); body.len()];
+  without_heap(|| {
+    let (sel, unknown) =
+      selector::decode_in::<TradeSelector<&Arena>, _>(SEL_WITH_UNKNOWN, &context, &call)
+        .expect("call selector");
+    assert_eq!(unknown.as_bytes(), SEL_REPORT);
+    assert_eq!(
+      sel.want_price(),
+      Want::Part(&PriceSelector::of(&[PriceIndex::Amount]))
+    );
+
+    // Project every stored shape through the call's selector.
+    assert_eq!(
+      encode_in(&Projection::new(&stored, &sel), &mut slot, &context, &call).expect("room"),
+      expected.as_slice()
+    );
+    assert_eq!(
+      encode_in(
+        &Projection::new(&stored_part, &sel),
+        &mut slot,
+        &context,
+        &call,
+      )
+      .expect("room"),
+      expected.as_slice()
+    );
+    assert_eq!(
+      encode_in(
+        &Projection::new(&stored_ref, &sel),
+        &mut slot,
+        &context,
+        &call,
+      )
+      .expect("room"),
+      expected.as_slice()
+    );
+    assert_eq!(
+      encode_in(
+        &Projection::new(&stored_ref_part, &sel),
+        &mut slot,
+        &context,
+        &call,
+      )
+      .expect("room"),
+      expected.as_slice()
+    );
+
+    // Partially decode into `Lane` through the call's selector (both owned and borrowed).
+    let read_part: PartialTrade<Lane> =
+      partial_decode_in(&body, &sel, &context, lane.clone()).expect("part");
+    assert_eq!(
+      encode_in(&read_part, &mut slot, &context, &call).expect("room"),
+      expected.as_slice()
+    );
+    let read_lent: PartialTradeRef<'_, Lane> =
+      partial_decode_in(&body, &sel, &context, lane.clone()).expect("lent part");
+    assert_eq!(
+      encode_in(&read_lent, &mut slot, &context, &call).expect("room"),
+      expected.as_slice()
+    );
+
+    // Narrow stored parts from `Selector::ALL` (in `&call`) to `&sel` (in `&call`) without
+    // allocating in either allocator.
+    let all_in_call = <TradeSelector<&Arena> as Selector>::ALL;
+    let before = call.asked();
+    let narrowed_part = narrow(stored_part, &all_in_call, &sel).expect("narrowed");
+    let narrowed_ref = narrow(stored_ref_part, &all_in_call, &sel).expect("narrowed ref");
+    assert_eq!(call.asked(), before);
+    assert_eq!(
+      encode_in(&narrowed_part, &mut slot, &context, &call).expect("room"),
+      expected.as_slice()
+    );
+    assert_eq!(
+      encode_in(&narrowed_ref, &mut slot, &context, &call).expect("room"),
+      expected.as_slice()
+    );
+
+    // `PriceSelector` stands in place and asks no allocator; a refused boxed setter leaves the
+    // selector unchanged.
+    assert_eq!(size_of::<PriceSelector>(), 1);
+    assert_eq!(size_of::<InPlace<PriceSelector>>(), 1);
+    let mut in_empty = TradeSelector::<&Arena>::none();
+    in_empty
+      .set_price_in(PriceSelector::of(&[PriceIndex::Amount]), &empty)
+      .expect("in place");
+    let before_refusal = in_empty.clone();
+    assert_eq!(empty.asked(), 0);
+    let mut leg_part = TradeSelector::<&Arena>::none();
+    leg_part.insert(TradeIndex::Id);
+    assert!(in_empty.set_legs_in(leg_part, &empty).is_err());
+    assert_eq!(empty.asked(), 1);
+    assert_eq!(in_empty, before_refusal);
+  });
+  assert!(call.asked() > 0 && call.is_even());
+  assert!(empty.is_even());
+
+  // `TradeSelector::ALL` infers `Global` without a type annotation, and `partial_decode_in` into
+  // an arena takes it.
+  let sel = TradeSelector::ALL;
+  let stored_arena = Arena::new();
+  {
+    let owned: PartialTrade<&Arena> =
+      partial_decode_in(&body, &sel, &context, &stored_arena).expect("owned part");
+    let lent: PartialTradeRef<'_, &Arena> =
+      partial_decode_in(&body, &sel, &context, &stored_arena).expect("lent part");
+    assert_eq!(bytes(&owned), body);
+    assert_eq!(bytes(&lent), body);
+  }
+  assert!(stored_arena.asked() > 0 && stored_arena.is_even());
 }
 
 /// An enum of a user's.

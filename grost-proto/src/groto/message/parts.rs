@@ -29,11 +29,11 @@ use crate::{
 
 crate::message_selector! {
   /// What is wanted of a [`Node`].
-  tagged NodeSelector [] NodeIndex 1 {
-    id want_id set_id: () = Id 0,
-    kids want_kids set_kids: NodeSelector = Kids 1,
-    named want_named set_named: NodeSelector = Named 2,
-    next want_next set_next: NodeSelector = Next 3,
+  tagged NodeSelector [; A] NodeIndex 1 {
+    id want_id set_id set_id_in: () = Id 0,
+    kids want_kids set_kids set_kids_in: NodeSelector<A> = Kids 1,
+    named want_named set_named set_named_in: NodeSelector<A> = Named 2,
+    next want_next set_next set_next_in: NodeSelector<A> = Next 3,
   }
 }
 
@@ -77,9 +77,11 @@ const KIDS: StreamIds = StreamIds::list::<Kid>(2);
 const NAMED: StreamIds = StreamIds::map(3);
 const NEXT: Head = Head::field::<Object>(4);
 
-impl WriteFields for Node {
+impl Whole for Node {
   type Selector = NodeSelector;
+}
 
+impl WriteFields<NodeSelector> for Node {
   fn write_fields<P: Pass>(&self, sel: &NodeSelector, to: &mut P) -> Result<(), P::Stop> {
     to.field::<Number, _>(&ID, Some(&self.id), sel.want_id())?;
     to.list::<Kid, _, _>(&KIDS, Some(&self.kids), sel.want_kids())?;
@@ -88,9 +90,11 @@ impl WriteFields for Node {
   }
 }
 
-impl WriteFields for PartialNode {
+impl Whole for PartialNode {
   type Selector = NodeSelector;
+}
 
+impl WriteFields<NodeSelector> for PartialNode {
   fn write_fields<P: Pass>(&self, sel: &NodeSelector, to: &mut P) -> Result<(), P::Stop> {
     to.field::<Number, _>(&ID, self.id.as_ref(), sel.want_id())?;
     to.list::<Kid, _, _>(&KIDS, self.kids.as_ref(), sel.want_kids())?;

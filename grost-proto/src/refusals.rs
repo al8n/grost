@@ -815,3 +815,46 @@ pub enum AHolderThatNamesNoAllocator {}
 /// ```
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub enum AnArenaThatIsGone {}
+
+/// A selector over another allocator has no setter that asks the default one. Its constants and
+/// `set_*` stand on `Global` alone, so `MineSelector::ALL` names no allocator, and `set_*_in`
+/// takes the allocator of the selector.
+///
+/// ```
+/// use grost_proto::selector::Selector;
+/// use std::alloc::Global;
+/// grost_proto::message_selector! {
+///   /// Of a message that holds another of its kind.
+///   pub MineSelector [; A] MineIndex 1 {
+///     id want_id set_id set_id_in: () = Id 0,
+///     next want_next set_next set_next_in: MineSelector<A> = Next 1,
+///   }
+/// }
+/// let all = MineSelector::ALL;
+/// let mut default_sel = MineSelector::NONE;
+/// default_sel.set_next(MineSelector::of(&[MineIndex::Id])).unwrap();
+/// assert!(default_sel.is_subset_of(&all));
+///
+/// let arena = Box::new(Global);
+/// let mut in_arena = MineSelector::<&Box<Global>>::none();
+/// let mut part = MineSelector::<&Box<Global>>::none();
+/// part.insert(MineIndex::Id);
+/// in_arena.set_next_in(part, &arena).unwrap();
+/// ```
+///
+/// ```compile_fail,E0599
+/// use std::alloc::Global;
+/// grost_proto::message_selector! {
+///   /// Of a message that holds another of its kind.
+///   pub MineSelector [; A] MineIndex 1 {
+///     id want_id set_id set_id_in: () = Id 0,
+///     next want_next set_next set_next_in: MineSelector<A> = Next 1,
+///   }
+/// }
+/// let arena = Box::new(Global);
+/// let mut in_arena = MineSelector::<&Box<Global>>::none();
+/// let part = MineSelector::<&Box<Global>>::none();
+/// let _ = in_arena.set_next(part);
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum ASetterForAnotherAllocator {}

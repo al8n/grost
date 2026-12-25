@@ -11,7 +11,7 @@ use grost_proto::{
   error::DecodeError,
   groto::{
     Body, Context, Groto, Projection, decode, encoded_len, partial_decode,
-    selector::{self, WireSelector},
+    selector::{self, ReadSelector},
     to_vec,
   },
   shape::IntoOwnedShape,
@@ -70,7 +70,7 @@ fn said<T: Body>(read: &Result<T, DecodeError>, context: &Context) -> String {
   }
 }
 
-fn sel<S: WireSelector>(digits: &str) -> S {
+fn sel<S: ReadSelector>(digits: &str) -> S {
   let bytes = hex(digits);
   let (sel, unknown) = selector::decode::<S>(&bytes, &Context::default()).expect("a selector");
   assert!(unknown.is_none(), "{digits} names what nobody here knows");
@@ -273,7 +273,7 @@ fn thread_by_nick() -> Thread {
 #[test]
 fn whole_messages() {
   #[track_caller]
-  fn same_bytes<T: Body, S: WireSelector>(value: &T, body: &str, shapes: Shapes<S>) {
+  fn same_bytes<T: Body, S: ReadSelector>(value: &T, body: &str, shapes: Shapes<S>) {
     let context = Context::default();
     let body = hex(body);
     assert_eq!(digits(&bytes(value, &context)), digits(&body));
@@ -350,7 +350,7 @@ fn whole_messages() {
 #[test]
 fn parts_of_messages() {
   #[track_caller]
-  fn part<S: WireSelector>(body: &str, selector: &str, want: &str, shapes: Shapes<S>) {
+  fn part<S: ReadSelector>(body: &str, selector: &str, want: &str, shapes: Shapes<S>) {
     let [whole, lent, part, lent_part] = shapes(&hex(body), &sel(selector), &Context::default());
     let (body, want) = (digits(&hex(body)), digits(&hex(want)));
     assert_eq!([whole, lent], [body.clone(), body]);
@@ -401,7 +401,7 @@ fn parts_of_messages() {
 #[test]
 fn from_a_newer_caller() {
   #[track_caller]
-  fn newer<S: WireSelector>(body: &str, asked: [&str; 2], want: &str, shapes: Shapes<S>) {
+  fn newer<S: ReadSelector>(body: &str, asked: [&str; 2], want: &str, shapes: Shapes<S>) {
     let context = Context::default();
     let [selector, report] = asked.map(hex);
     let (sel, unknown) = selector::decode::<S>(&selector, &context).expect("a selector");
@@ -442,7 +442,7 @@ fn from_a_newer_caller() {
 #[test]
 fn what_comes_twice() {
   #[track_caller]
-  fn twice<S: WireSelector>(body: &str, want: [[&str; 2]; 3], shapes: Shapes<S>) {
+  fn twice<S: ReadSelector>(body: &str, want: [[&str; 2]; 3], shapes: Shapes<S>) {
     for (policy, [owned, lent]) in [Refuse, LastWins, ProtobufMerge].into_iter().zip(want) {
       let said = shapes(&hex(body), &S::ALL, &under(policy));
       let want = |want: &str| {

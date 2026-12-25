@@ -64,7 +64,7 @@ const OUTER: PartialOuter = PartialOuter {
 
 fn inner(part: InnerSelector) -> OuterSelector {
   let mut sel = OuterSelector::NONE;
-  sel.set_inner(part);
+  sel.set_inner(part).unwrap();
   sel
 }
 

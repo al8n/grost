@@ -727,12 +727,12 @@ fn a_message_in_a_vector_is_one_allocation() {
 
 grost_proto::message_selector! {
   /// Of a message whose fourth and fifth fields hold others of its kind.
-  tagged CommentSelector [] CommentIndex 1 {
-    id want_id set_id: () = Id 0,
-    text want_text set_text: () = Text 1,
-    marks want_marks set_marks: () = Marks 2,
-    replies want_replies set_replies: CommentSelector = Replies 3,
-    quoted want_quoted set_quoted: CommentSelector = Quoted 4,
+  tagged CommentSelector [; A] CommentIndex 1 {
+    id want_id set_id set_id_in: () = Id 0,
+    text want_text set_text set_text_in: () = Text 1,
+    marks want_marks set_marks set_marks_in: () = Marks 2,
+    replies want_replies set_replies set_replies_in: CommentSelector<A> = Replies 3,
+    quoted want_quoted set_quoted set_quoted_in: CommentSelector<A> = Quoted 4,
   }
 }
 
