@@ -73,8 +73,11 @@ impl Limits {
   /// Each room is counted before it is made, so a message can be refused though its elements alone
   /// would fit. A list whose length nobody knew ahead makes a room twice as large when one is full.
   /// A `BTreeMap` and a `BTreeSet` allocate whole nodes, and are counted by the most that so many
-  /// entries can fill, which can be a little more than twice what they take. While a list moves into
-  /// a new room the old one is there too, and is not counted.
+  /// entries can fill, which can be a little more than twice what they take. A `HashMap`, a
+  /// `HashSet`, an `IndexMap` and an `IndexSet` are counted by the hash table buckets and entry
+  /// storage they allocate. A `SmallVec` takes nothing from the limit while its elements stay
+  /// inline, and is counted by its heap buffer once it spills. While a list moves into a new room
+  /// the old one is there too, and is not counted.
   ///
   /// So an allocator that takes nothing back before all is over, such as an arena, gives more than
   /// is counted. For a list that came in one record, a text, a box and a copy it gives as much.
@@ -182,6 +185,13 @@ impl<A> Budget<A> {
   #[inline]
   pub const fn allocator(&self) -> &A {
     &self.alloc
+  }
+
+  /// How many bytes remain in the element memory budget.
+  #[cfg(feature = "smallvec_1")]
+  #[inline]
+  pub(crate) const fn remaining_memory(&self) -> usize {
+    self.element_memory
   }
 
   /// Takes the memory of `count` elements of `size` bytes each. Call it before you make room for

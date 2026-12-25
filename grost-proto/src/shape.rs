@@ -28,8 +28,12 @@ use crate::{
 
 mod argument;
 mod array;
+#[cfg(feature = "arrayvec_0_7")]
+mod arrayvec;
 #[cfg(feature = "std")]
 mod hash;
+#[cfg(feature = "indexmap_2")]
+mod indexmap;
 pub(crate) mod leaf;
 pub(crate) mod list;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -41,12 +45,19 @@ pub(crate) mod pointer;
 mod set;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub(crate) mod slice_ptr;
-#[cfg(feature = "std")]
+#[cfg(feature = "smallvec_1")]
+mod smallvec;
+#[cfg(any(
+  feature = "std",
+  all(feature = "indexmap_2", any(feature = "std", feature = "alloc"))
+))]
 pub(crate) mod table;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub(crate) mod tree;
+#[cfg(all(feature = "triomphe_0_1", target_has_atomic = "ptr"))]
+mod triomphe;
 
 pub use argument::{Arg, CompleteArg, EncodeParam, OwnedArg, Param};
 

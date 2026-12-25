@@ -70,11 +70,19 @@ macro_rules! points_to {
     }
   };
 }
+#[cfg(all(feature = "triomphe_0_1", target_has_atomic = "ptr"))]
+pub(crate) use points_to;
 points_to!([] & T);
 points_to!([] &mut T);
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub(crate) use owned::Counted;
+#[cfg(all(
+  feature = "triomphe_0_1",
+  any(feature = "std", feature = "alloc"),
+  target_has_atomic = "ptr"
+))]
+pub(crate) use owned::borrows_behind_a_box;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod owned {
@@ -365,6 +373,8 @@ mod owned {
       }
     };
   }
+  #[cfg(all(feature = "triomphe_0_1", target_has_atomic = "ptr"))]
+  pub(crate) use borrows_behind_a_box;
   borrows_behind_a_box!([, A: Allocator + Clone] Box<T, A>, A, []);
 
   /// `Rc` and `Arc` cannot give away what they point to, so `T` and its partial shapes have to be

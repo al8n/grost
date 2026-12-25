@@ -69,10 +69,7 @@ pub(crate) const fn buckets(cap: usize, elem_size: usize) -> Option<usize> {
 }
 
 /// How many entries a table of `buckets` buckets holds before growing.
-#[allow(
-  dead_code,
-  reason = "used by indexmap table accounting when that feature is enabled"
-)]
+#[cfg(all(feature = "indexmap_2", any(feature = "std", feature = "alloc")))]
 pub(crate) const fn bucket_capacity(buckets: usize) -> usize {
   if buckets == 0 {
     0
@@ -118,6 +115,7 @@ pub(crate) const fn memory<T>(count: usize) -> Option<usize> {
 
 /// What the table takes more when one new entry comes to `len` others in a table of `capacity`.
 /// Returns `Some(0)` when there is room already, and `None` on overflow.
+#[cfg(feature = "std")]
 pub(crate) const fn growth<T>(capacity: usize, len: usize) -> Option<usize> {
   if len < capacity {
     return Some(0);
@@ -129,6 +127,54 @@ pub(crate) const fn growth<T>(capacity: usize, len: usize) -> Option<usize> {
     return None;
   };
   let Some(new) = memory::<T>(next) else {
+    return None;
+  };
+  Some(new.saturating_sub(old))
+}
+
+/// As large as `indexmap`'s private `Bucket<K, V>`.
+#[cfg(all(feature = "indexmap_2", any(feature = "std", feature = "alloc")))]
+#[allow(dead_code, reason = "only its size is asked for")]
+struct IndexBucket<K, V> {
+  hash: usize,
+  key: K,
+  value: V,
+}
+
+/// How many bytes an `IndexMap<K, V, S>` takes for `count` entries after `try_reserve_exact`:
+/// its `HashTable<usize>` of indices and its dense `Vec` of buckets.
+#[cfg(all(feature = "indexmap_2", any(feature = "std", feature = "alloc")))]
+pub(crate) const fn index_memory<K, V>(count: usize) -> Option<usize> {
+  if count == 0 {
+    return Some(0);
+  }
+  let Some(indices) = memory::<usize>(count) else {
+    return None;
+  };
+  let Some(entries) = count.checked_mul(size_of::<IndexBucket<K, V>>()) else {
+    return None;
+  };
+  indices.checked_add(entries)
+}
+
+/// What an `IndexMap<K, V, S>` takes more on `try_reserve(1)` when `len == capacity`.
+/// `indexmap` syncs its entry buffer's capacity up to its index table's capacity.
+#[cfg(all(feature = "indexmap_2", any(feature = "std", feature = "alloc")))]
+pub(crate) const fn index_growth<K, V>(capacity: usize, len: usize) -> Option<usize> {
+  if len < capacity {
+    return Some(0);
+  }
+  let Some(next) = len.checked_add(1) else {
+    return None;
+  };
+  let Some(next_buckets) = buckets(next, size_of::<usize>()) else {
+    return None;
+  };
+  let new_cap = bucket_capacity(next_buckets);
+  let Some(old) = index_memory::<K, V>(capacity) else {
+    return None;
+  };
+  let Some(new) = index_memory::<K, V>(new_cap) else {
     return None;
   };
   Some(new.saturating_sub(old))
