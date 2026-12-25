@@ -1471,17 +1471,53 @@ fn packvec_list_in_allocators() {
     |made| written::<NullU32>(&made, &mut again) == null_bytes
   );
 
-  refusals!(
-    "packvec::Vec<Utf8Bytes, U32>",
-    |alloc| {
-      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
-      <packvec::Vec<Utf8Bytes<_>, U32, _> as Decode<'_, Groto, Texts, _>>::decode(
-        &mut Reader::new(text_bytes),
-        cx,
-      )?
-    },
-    |made| written::<Texts>(&made, &mut again) == text_bytes
-  );
+  // `packvec::Vec<T, S, A>` requires `T: Send + Sync`, so `Utf8Bytes<A>` needs a `Send + Sync`
+  // allocator (`Global` and `&Global`; `Arena` is single-threaded).
+  for &(label, use_ref) in &[
+    ("packvec::Vec<Utf8Bytes<Global>, U32>", false),
+    ("packvec::Vec<Utf8Bytes<&Global>, U32>", true),
+  ] {
+    let requests = (0..)
+      .take_while(|&n| {
+        let checked = if use_ref {
+          let (made, _) = heap_granting(n, || -> Result<_, Refused> {
+            let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &Global);
+            Ok(
+              <packvec::Vec<Utf8Bytes<&Global>, U32, &Global> as Decode<
+                '_,
+                Groto,
+                Texts,
+                &Global,
+              >>::decode(&mut Reader::new(text_bytes), cx)?,
+            )
+          });
+          made.map(|made| written::<Texts>(&made, &mut again) == text_bytes)
+        } else {
+          let (made, _) = heap_granting(n, || -> Result<_, Refused> {
+            let cx = &mut DecodeCx::<Groto, _>::new_in(&context, Global);
+            Ok(<packvec::Vec<Utf8Bytes<Global>, U32, Global> as Decode<
+              '_,
+              Groto,
+              Texts,
+              Global,
+            >>::decode(&mut Reader::new(text_bytes), cx)?)
+          });
+          made.map(|made| written::<Texts>(&made, &mut again) == text_bytes)
+        };
+        match checked {
+          Ok(is) => {
+            assert!(is, "{label}, granting {n}");
+            false
+          }
+          Err(refused) => {
+            assert_eq!(refused, Refused::NoMemory, "{label}, granting {n}");
+            true
+          }
+        }
+      })
+      .count();
+    assert!(requests > 0, "{label} takes no memory");
+  }
 
   // Zero-sized elements have no buffer tail, so `try_from_shared_vec` allocates the header block
   // itself; refusing that allocation returns `OutOfMemory` rather than aborting.
@@ -1571,15 +1607,7 @@ fn packvec_list_in_allocators() {
             .filter(|_| key.tag() == 3)
             .map(|form| (At::<0>, form))
         },
-        |_, mut record| {
-          record.container(
-            &ids,
-            &mut slot,
-            <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::decode,
-            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::decode,
-            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::null,
-          )
-        },
+        |_, record| record.list::<FixedU32, SingleOf<u32>, _, _>(&ids, &mut slot),
       )?;
       slot.expect("streamed")
     },
@@ -1605,15 +1633,7 @@ fn packvec_list_in_allocators() {
             .filter(|_| key.tag() == 3)
             .map(|form| (At::<0>, form))
         },
-        |_, mut record| {
-          record.container(
-            &ids,
-            &mut slot,
-            <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::decode,
-            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::decode,
-            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::null,
-          )
-        },
+        |_, record| record.list::<FixedU32, SingleOf<u32>, _, _>(&ids, &mut slot),
       )?;
       slot.expect("joined")
     },
@@ -1633,17 +1653,47 @@ fn packvec_list_in_allocators() {
     },
     |made| made.as_slice() == numbers.as_slice()
   );
-  refusals!(
-    "packvec::Vec from Vec",
-    |alloc| {
-      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
-      IntoOwnedShape::<Groto, packvec::Vec<Utf8Bytes<_>, U32, _>, _>::to_owned_shape(
-        &lent_texts,
-        cx,
-      )?
-    },
-    |made| written::<Texts>(&made, &mut again) == text_bytes
-  );
+  for &(label, use_ref) in &[
+    ("packvec::Vec<Utf8Bytes<Global>> from Vec", false),
+    ("packvec::Vec<Utf8Bytes<&Global>> from Vec", true),
+  ] {
+    let requests = (0..)
+      .take_while(|&n| {
+        let checked = if use_ref {
+          let (made, _) = heap_granting(n, || -> Result<_, Refused> {
+            let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &Global);
+            Ok(IntoOwnedShape::<
+              Groto,
+              packvec::Vec<Utf8Bytes<&Global>, U32, &Global>,
+              &Global,
+            >::to_owned_shape(&lent_texts, cx)?)
+          });
+          made.map(|made| written::<Texts>(&made, &mut again) == text_bytes)
+        } else {
+          let (made, _) = heap_granting(n, || -> Result<_, Refused> {
+            let cx = &mut DecodeCx::<Groto, _>::new_in(&context, Global);
+            Ok(IntoOwnedShape::<
+              Groto,
+              packvec::Vec<Utf8Bytes<Global>, U32, Global>,
+              Global,
+            >::to_owned_shape(&lent_texts, cx)?)
+          });
+          made.map(|made| written::<Texts>(&made, &mut again) == text_bytes)
+        };
+        match checked {
+          Ok(is) => {
+            assert!(is, "{label}, granting {n}");
+            false
+          }
+          Err(refused) => {
+            assert_eq!(refused, Refused::NoMemory, "{label}, granting {n}");
+            true
+          }
+        }
+      })
+      .count();
+    assert!(requests > 0, "{label} takes no memory");
+  }
 
   // `Budget` refuses `MemoryLimit` before asking the allocator, and `without_heap` passes.
   let arena = Arena::new();
@@ -1806,15 +1856,7 @@ fn bytes_crate_under_global_refusals() {
             .filter(|_| key.tag() == 3)
             .map(|form| (At::<0>, form))
         },
-        |_, mut record| {
-          record.container(
-            &ids,
-            &mut slot,
-            <ByteBuf as Decode<'_, Groto, FixedU8>>::decode,
-            <u8 as Decode<'_, Groto, SingleOf<u8>>>::decode,
-            <u8 as Decode<'_, Groto, SingleOf<u8>>>::null,
-          )
-        },
+        |_, record| record.list::<FixedU8, SingleOf<u8>, _, _>(&ids, &mut slot),
       )?;
       slot.expect("streamed")
     },
@@ -1840,15 +1882,7 @@ fn bytes_crate_under_global_refusals() {
             .filter(|_| key.tag() == 3)
             .map(|form| (At::<0>, form))
         },
-        |_, mut record| {
-          record.container(
-            &ids,
-            &mut slot,
-            <ByteBuf as Decode<'_, Groto, FixedU8>>::decode,
-            <u8 as Decode<'_, Groto, SingleOf<u8>>>::decode,
-            <u8 as Decode<'_, Groto, SingleOf<u8>>>::null,
-          )
-        },
+        |_, record| record.list::<FixedU8, SingleOf<u8>, _, _>(&ids, &mut slot),
       )?;
       slot.expect("joined")
     },
