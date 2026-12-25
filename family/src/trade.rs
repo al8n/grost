@@ -191,7 +191,7 @@ impl<A: Allocator + Clone> Message for Trade<A> {
   }
 }
 
-impl<A: Allocator> OwnedShape for Trade<A> {
+impl<A: Allocator + Clone> OwnedShape for Trade<A> {
   type Partial = PartialTrade<A>;
   type PartialValue = PartialTrade<A>;
 }

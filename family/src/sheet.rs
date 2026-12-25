@@ -179,7 +179,7 @@ impl<T: Arg<Scope>, A: Allocator + Clone> Message for Sheet<T, A> {
   }
 }
 
-impl<T: OwnedArg<Scope>, A: Allocator> OwnedShape for Sheet<T, A> {
+impl<T: OwnedArg<Scope>, A: Allocator + Clone> OwnedShape for Sheet<T, A> {
   type Partial = PartialSheet<T, A>;
   type PartialValue = PartialSheet<T, A>;
 }

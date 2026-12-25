@@ -122,7 +122,11 @@ fn default_allocator_inference() {
   );
 
   let fill_body = bytes(&sample_fill(), &context);
-  let fill: Fill = Fill::decode(&fill_body, &context).unwrap();
+  assert_eq!(
+    Fill::decode(&fill_body, &context).unwrap().note.as_str(),
+    LONG
+  );
+  let fill = Fill::decode(&fill_body, &context).unwrap();
   assert_eq!(fill, sample_fill());
   assert_eq!(
     fill.clone().into_partial().unwrap().complete().unwrap(),
@@ -134,7 +138,8 @@ fn default_allocator_inference() {
   );
 
   let trade_body = bytes(&sample_trade(), &context);
-  let trade: Trade = Trade::decode(&trade_body, &context).unwrap();
+  assert_eq!(Trade::decode(&trade_body, &context).unwrap().id, 42);
+  let trade = Trade::decode(&trade_body, &context).unwrap();
   assert_eq!(trade, sample_trade());
   assert_eq!(
     trade.clone().into_partial().unwrap().complete().unwrap(),
@@ -146,7 +151,8 @@ fn default_allocator_inference() {
   );
 
   let bookmark_body = bytes(&sample_bookmark(), &context);
-  let bookmark: Bookmark = Bookmark::decode(&bookmark_body, &context).unwrap();
+  assert_eq!(Bookmark::decode(&bookmark_body, &context).unwrap().id, 7);
+  let bookmark = Bookmark::decode(&bookmark_body, &context).unwrap();
   assert_eq!(bookmark, sample_bookmark());
   assert_eq!(
     bookmark.clone().into_partial().unwrap().complete().unwrap(),
@@ -164,7 +170,13 @@ fn default_allocator_inference() {
     feed: vec![5_u32],
   };
   let sheet_body = bytes(&sheet_value, &context);
-  let sheet: Sheet<u32> = Sheet::decode(&sheet_body, &context).unwrap();
+  assert_eq!(
+    Sheet::<u32, _>::decode(&sheet_body, &context)
+      .unwrap()
+      .first,
+    4
+  );
+  let sheet = Sheet::<u32>::decode(&sheet_body, &context).unwrap();
   assert_eq!(sheet, sheet_value);
   assert_eq!(
     sheet.clone().into_partial().unwrap().complete().unwrap(),
