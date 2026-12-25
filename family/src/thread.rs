@@ -20,7 +20,7 @@ use grost_proto::{
   },
   limits::Budget,
   narrow::{complete_field, keep_field},
-  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
+  shape::{Complete, IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
 use packvec::Utf8Bytes;
 
@@ -160,36 +160,41 @@ impl Message for Thread {
 impl OwnedShape for Thread {
   type Partial = PartialThread;
   type PartialValue = PartialThread;
+}
 
-  fn into_partial(self) -> Self::Partial {
-    PartialThread {
-      id: OwnedShape::into_partial_value(self.id),
-      owner: OwnedShape::into_partial_value(self.owner),
-      users: OwnedShape::into_partial_value(self.users),
-      comments: OwnedShape::into_partial_value(self.comments),
-      by_name: OwnedShape::into_partial_value(self.by_name),
-      maybe: OwnedShape::into_partial_value(self.maybe),
-      by_nick: OwnedShape::into_partial_value(self.by_nick),
-    }
+impl Complete for Thread {
+  fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+    Ok(PartialThread {
+      id: Complete::into_partial_value(self.id, budget)?,
+      owner: Complete::into_partial_value(self.owner, budget)?,
+      users: Complete::into_partial_value(self.users, budget)?,
+      comments: Complete::into_partial_value(self.comments, budget)?,
+      by_name: Complete::into_partial_value(self.by_name, budget)?,
+      maybe: Complete::into_partial_value(self.maybe, budget)?,
+      by_nick: Complete::into_partial_value(self.by_nick, budget)?,
+    })
   }
 
-  fn into_partial_value(self) -> Option<Self::PartialValue> {
-    Some(self.into_partial())
+  fn into_partial_value(
+    self,
+    budget: &mut Budget,
+  ) -> Result<Option<Self::PartialValue>, CompleteError> {
+    Complete::into_partial(self, budget).map(Some)
   }
 
   fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
     Ok(Self {
-      id: complete_field::<u32>(partial.id, "Thread.id", budget)?,
-      owner: complete_field::<User>(partial.owner, "Thread.owner", budget)?,
-      users: complete_field::<Vec<User>>(partial.users, "Thread.users", budget)?,
-      comments: complete_field::<Vec<Comment>>(partial.comments, "Thread.comments", budget)?,
-      by_name: complete_field::<BTreeMap<Utf8Bytes, User>>(
+      id: complete_field::<u32, _>(partial.id, "Thread.id", budget)?,
+      owner: complete_field::<User, _>(partial.owner, "Thread.owner", budget)?,
+      users: complete_field::<Vec<User>, _>(partial.users, "Thread.users", budget)?,
+      comments: complete_field::<Vec<Comment>, _>(partial.comments, "Thread.comments", budget)?,
+      by_name: complete_field::<BTreeMap<Utf8Bytes, User>, _>(
         partial.by_name,
         "Thread.by_name",
         budget,
       )?,
-      maybe: complete_field::<Option<Vec<Option<User>>>>(partial.maybe, "Thread.maybe", budget)?,
-      by_nick: complete_field::<Option<BTreeMap<Utf8Bytes, User>>>(
+      maybe: complete_field::<Option<Vec<Option<User>>>, _>(partial.maybe, "Thread.maybe", budget)?,
+      by_nick: complete_field::<Option<BTreeMap<Utf8Bytes, User>>, _>(
         partial.by_nick,
         "Thread.by_nick",
         budget,
@@ -466,7 +471,7 @@ impl Thread {
       maybe = old_maybe;
       by_nick = old_by_nick;
     }
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       ThreadIndex::Id => record.value::<SingleOf<u32>, _>(&mut id),
       ThreadIndex::Owner => record.value::<SingleOf<User>, _>(&mut owner),
       ThreadIndex::Users => {
@@ -490,11 +495,11 @@ impl Thread {
         ),
     })?;
     Ok(Self {
-      id: finish_field::<SingleOf<u32>, _>(id, "Thread.id", at, cx)?,
-      owner: finish_field::<SingleOf<User>, _>(owner, "Thread.owner", at, cx)?,
-      users: finish_field::<SingleOf<Vec<User>>, _>(users, "Thread.users", at, cx)?,
-      comments: finish_field::<SingleOf<Vec<Comment>>, _>(comments, "Thread.comments", at, cx)?,
-      by_name: finish_field::<SingleOf<BTreeMap<Utf8Bytes, User>>, _>(
+      id: finish_field::<SingleOf<u32>, _, _>(id, "Thread.id", at, cx)?,
+      owner: finish_field::<SingleOf<User>, _, _>(owner, "Thread.owner", at, cx)?,
+      users: finish_field::<SingleOf<Vec<User>>, _, _>(users, "Thread.users", at, cx)?,
+      comments: finish_field::<SingleOf<Vec<Comment>>, _, _>(comments, "Thread.comments", at, cx)?,
+      by_name: finish_field::<SingleOf<BTreeMap<Utf8Bytes, User>>, _, _>(
         by_name,
         "Thread.by_name",
         at,
@@ -536,7 +541,7 @@ impl<'de> PartialDecodeBody<'de, ThreadSelector> for PartialThread {
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| {
       match field {
       ThreadIndex::Id => record.value_through::<ValueOf<u32>, _>(&mut self.id, sel.want_id()),
       ThreadIndex::Owner => {
@@ -587,7 +592,7 @@ impl<'a> DecodeBody<'a> for ThreadRef<'a> {
     let mut by_name = None;
     let mut maybe = None;
     let mut by_nick = None;
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       ThreadIndex::Id => record.value_ref::<u32>(&mut id),
       ThreadIndex::Owner => record.value_ref::<User>(&mut owner),
       ThreadIndex::Users => record.list_ref::<Vec<User>, User>(&USERS, &mut users),
@@ -601,11 +606,11 @@ impl<'a> DecodeBody<'a> for ThreadRef<'a> {
       }
     })?;
     Ok(Self {
-      id: finish_field_ref::<u32>(id, "Thread.id", at, cx)?,
-      owner: finish_field_ref::<User>(owner, "Thread.owner", at, cx)?,
-      users: finish_field_ref::<Vec<User>>(users, "Thread.users", at, cx)?,
-      comments: finish_field_ref::<Vec<Comment>>(comments, "Thread.comments", at, cx)?,
-      by_name: finish_field_ref::<BTreeMap<Utf8Bytes, User>>(by_name, "Thread.by_name", at, cx)?,
+      id: finish_field_ref::<u32, _>(id, "Thread.id", at, cx)?,
+      owner: finish_field_ref::<User, _>(owner, "Thread.owner", at, cx)?,
+      users: finish_field_ref::<Vec<User>, _>(users, "Thread.users", at, cx)?,
+      comments: finish_field_ref::<Vec<Comment>, _>(comments, "Thread.comments", at, cx)?,
+      by_name: finish_field_ref::<BTreeMap<Utf8Bytes, User>, _>(by_name, "Thread.by_name", at, cx)?,
       maybe,
       by_nick,
       __meta: Meta::new(),
@@ -630,7 +635,7 @@ impl<'a> PartialDecodeBody<'a, ThreadSelector> for PartialThreadRef<'a> {
       __meta: Meta::new(),
     };
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       ThreadIndex::Id => record.value_ref_through::<u32>(&mut part.id, sel.want_id()),
       ThreadIndex::Owner => record.value_ref_through::<User>(&mut part.owner, sel.want_owner()),
       ThreadIndex::Users => {

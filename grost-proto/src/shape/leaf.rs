@@ -31,15 +31,23 @@ macro_rules! __owned_leaf {
     impl $crate::shape::OwnedShape for $ty {
       type Partial = Self;
       type PartialValue = Self;
+    }
 
+    impl $crate::shape::Complete for $ty {
       #[inline]
-      fn into_partial(self) -> Self {
-        self
+      fn into_partial(
+        self,
+        _: &mut $crate::limits::Budget,
+      ) -> ::core::result::Result<Self, $crate::error::CompleteError> {
+        ::core::result::Result::Ok(self)
       }
 
       #[inline]
-      fn into_partial_value(self) -> ::core::option::Option<Self> {
-        ::core::option::Option::Some(self)
+      fn into_partial_value(
+        self,
+        _: &mut $crate::limits::Budget,
+      ) -> ::core::result::Result<::core::option::Option<Self>, $crate::error::CompleteError> {
+        ::core::result::Result::Ok(::core::option::Option::Some(self))
       }
 
       #[inline]
@@ -147,12 +155,19 @@ macro_rules! __number_shape {
       type Ref<'a> = $ty;
       type PartialRef<'a> = $ty;
       type PartialRefValue<'a> = $ty;
-      type ListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<'a, $ty>;
-      type NullListRef<'a> =
-        <$f as $crate::flavor::Flavor>::NumberList<'a, ::core::option::Option<$ty>>;
-      type PartialListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<'a, $ty>;
-      type NullPartialListRef<'a> =
-        <$f as $crate::flavor::Flavor>::NumberList<'a, ::core::option::Option<$ty>>;
+      type ListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<'a, $ty, $crate::alloc::Global>;
+      type NullListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<
+        'a,
+        ::core::option::Option<$ty>,
+        $crate::alloc::Global,
+      >;
+      type PartialListRef<'a> =
+        <$f as $crate::flavor::Flavor>::NumberList<'a, $ty, $crate::alloc::Global>;
+      type NullPartialListRef<'a> = <$f as $crate::flavor::Flavor>::NumberList<
+        'a,
+        ::core::option::Option<$ty>,
+        $crate::alloc::Global,
+      >;
 
       #[inline]
       fn decode_ref<'a>(

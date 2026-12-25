@@ -78,7 +78,7 @@ mod owned {
     context::DecodeCx,
     error::{CompleteError, DecodeError, Edited},
     limits::Budget,
-    shape::{IntoOwnedShape, Keep, OwnedShape, Shape, list::vec_lists},
+    shape::{Complete, IntoOwnedShape, Keep, OwnedShape, Shape, list::vec_lists},
   };
 
   /// What a `Box` allocates.
@@ -101,7 +101,9 @@ mod owned {
   impl<T: OwnedShape> OwnedShape for Box<T> {
     type Partial = Box<T::Partial>;
     type PartialValue = Box<T::PartialValue>;
+  }
 
+  impl<T: Complete> Complete for Box<T> {
     fn absent(budget: &mut Budget) -> Result<Option<Self>, CompleteError> {
       let Some(value) = T::absent(budget)? else {
         return Ok(None);
@@ -110,12 +112,21 @@ mod owned {
       Ok(Some(Box::new(value)))
     }
 
-    fn into_partial(self) -> Self::Partial {
-      Box::new(T::into_partial(*self))
+    fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+      budget.charge_growth::<T, T::Partial>(1)?;
+      T::into_partial(*self, budget).map(Box::new)
     }
 
-    fn into_partial_value(self) -> Option<Self::PartialValue> {
-      T::into_partial_value(*self).map(Box::new)
+    fn into_partial_value(
+      self,
+      budget: &mut Budget,
+    ) -> Result<Option<Self::PartialValue>, CompleteError> {
+      // A null makes no box, so the value is asked first.
+      let Some(value) = T::into_partial_value(*self, budget)? else {
+        return Ok(None);
+      };
+      budget.charge_growth::<T, T::PartialValue>(1)?;
+      Ok(Some(Box::new(value)))
     }
 
     fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
@@ -150,7 +161,14 @@ mod owned {
       {
         type Partial = $ptr<T::Partial>;
         type PartialValue = $ptr<T::PartialValue>;
+      }
 
+      impl<T> Complete for $ptr<T>
+      where
+        T: Complete + Clone,
+        T::Partial: Clone,
+        T::PartialValue: Clone,
+      {
         fn absent(budget: &mut Budget) -> Result<Option<Self>, CompleteError> {
           let Some(value) = T::absent(budget)? else {
             return Ok(None);
@@ -159,12 +177,20 @@ mod owned {
           Ok(Some($ptr::new(value)))
         }
 
-        fn into_partial(self) -> Self::Partial {
-          $ptr::new(T::into_partial($ptr::unwrap_or_clone(self)))
+        fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+          budget.charge_growth::<Counted<T>, Counted<T::Partial>>(1)?;
+          T::into_partial($ptr::unwrap_or_clone(self), budget).map($ptr::new)
         }
 
-        fn into_partial_value(self) -> Option<Self::PartialValue> {
-          T::into_partial_value($ptr::unwrap_or_clone(self)).map($ptr::new)
+        fn into_partial_value(
+          self,
+          budget: &mut Budget,
+        ) -> Result<Option<Self::PartialValue>, CompleteError> {
+          let Some(value) = T::into_partial_value($ptr::unwrap_or_clone(self), budget)? else {
+            return Ok(None);
+          };
+          budget.charge_growth::<Counted<T>, Counted<T::PartialValue>>(1)?;
+          Ok(Some($ptr::new(value)))
         }
 
         fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {

@@ -75,7 +75,7 @@ mod owned {
     context::DecodeCx,
     error::{CompleteError, DecodeError, Edited},
     limits::Budget,
-    shape::{IntoOwnedList, IntoOwnedShape, Keep, OwnedShape, Shape},
+    shape::{Complete, IntoOwnedList, IntoOwnedShape, Keep, OwnedShape, Shape},
   };
 
   /// The four lists of every type that is not a number: each is a `Vec` of borrows.
@@ -201,34 +201,49 @@ mod owned {
     }
   }
 
-  /// An empty list is written, so a missing one is an error, and `absent` keeps its body.
+  /// The elements of `list`, each made into another one by `f`. Somebody has paid for what they grow
+  /// by.
+  fn mapped<T, U>(
+    list: Vec<T>,
+    f: impl FnMut(T) -> Result<U, CompleteError>,
+  ) -> Result<Vec<U>, CompleteError> {
+    let count = list.len();
+    let items = list.into_iter().map(f);
+    if size_of::<U>() <= size_of::<T>() && align_of::<U>() == align_of::<T>() {
+      // They stay in the memory of the list, which an allocator lets them do where the alignments are
+      // equal.
+      return items.collect();
+    }
+    // A `Vec` that grew by itself could take twice what was charged.
+    let mut list = Vec::with_capacity(count);
+    for item in items {
+      list.push(item?);
+    }
+    Ok(list)
+  }
+
   impl<T: OwnedShape> OwnedShape for Vec<T> {
     type Partial = Vec<T::Partial>;
     type PartialValue = Vec<T::Partial>;
+  }
 
-    fn into_partial(self) -> Self::Partial {
-      self.into_iter().map(T::into_partial).collect()
+  /// An empty list is written, so a missing one is an error, and `absent` keeps its body.
+  impl<T: Complete> Complete for Vec<T> {
+    fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+      budget.charge_growth::<T, T::Partial>(self.len())?;
+      mapped(self, |item| item.into_partial(budget))
     }
 
-    fn into_partial_value(self) -> Option<Self::PartialValue> {
-      Some(self.into_partial())
+    fn into_partial_value(
+      self,
+      budget: &mut Budget,
+    ) -> Result<Option<Self::PartialValue>, CompleteError> {
+      Complete::into_partial(self, budget).map(Some)
     }
 
     fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
       budget.charge_growth::<T::Partial, T>(partial.len())?;
-      let count = partial.len();
-      let items = partial.into_iter().map(|item| T::complete(item, budget));
-      if size_of::<T>() <= size_of::<T::Partial>() && align_of::<T>() == align_of::<T::Partial>() {
-        // The list stays in the memory of the partial one, which an allocator lets it do where the
-        // alignments are equal.
-        return items.collect();
-      }
-      // A `Vec` that grew by itself could take twice what was charged.
-      let mut list = Vec::with_capacity(count);
-      for item in items {
-        list.push(item?);
-      }
-      Ok(list)
+      mapped(partial, |item| T::complete(item, budget))
     }
 
     fn complete_value(
@@ -288,7 +303,7 @@ mod owned {
       cx: &mut DecodeCx<'_, F>,
     ) -> Result<Self, DecodeError> {
       let mut items = Vec::new();
-      F::read_list::<M, _>(r, &mut Each::new(null, one, &mut items), cx)?;
+      F::read_list::<M, _, _>(r, &mut Each::new(null, one, &mut items), cx)?;
       Ok(items)
     }
   }

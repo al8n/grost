@@ -12,7 +12,7 @@ use crate::{
   groto::{Groto, Out, WireType},
   limits::Budget,
   marker::{BytesMarker, StringMarker},
-  shape::{Encodable, Keep, Never, OwnedShape, Selectable},
+  shape::{Complete, Encodable, Keep, Never, OwnedShape, Selectable},
 };
 
 /// What a handle is under every flavor, a leaf, and how groto writes it: as the `$lent` that it holds.
@@ -27,24 +27,27 @@ macro_rules! written {
     impl<S: InlineSize, A: Allocator> OwnedShape for $ty {
       type Partial = Self;
       type PartialValue = Self;
+    }
 
+    /// It takes no memory, so it is the same in every build. `A` is the allocator of the handle itself.
+    impl<S: InlineSize, A: Allocator> Complete<A> for $ty {
       #[inline]
-      fn into_partial(self) -> Self {
-        self
+      fn into_partial(self, _: &mut Budget<A>) -> Result<Self, CompleteError> {
+        Ok(self)
       }
 
       #[inline]
-      fn into_partial_value(self) -> Option<Self> {
-        Some(self)
+      fn into_partial_value(self, _: &mut Budget<A>) -> Result<Option<Self>, CompleteError> {
+        Ok(Some(self))
       }
 
       #[inline]
-      fn complete(partial: Self, _: &mut Budget) -> Result<Self, CompleteError> {
+      fn complete(partial: Self, _: &mut Budget<A>) -> Result<Self, CompleteError> {
         Ok(partial)
       }
 
       #[inline]
-      fn complete_value(partial: Self, _: &mut Budget) -> Result<Self, CompleteError> {
+      fn complete_value(partial: Self, _: &mut Budget<A>) -> Result<Self, CompleteError> {
         Ok(partial)
       }
     }

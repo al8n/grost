@@ -9,7 +9,7 @@ use grost_proto::{
   limits::{Budget, Limits},
   marker::{ListMarker, ObjectMarker},
   narrow::narrow,
-  shape::{EncodeParam, Message, OwnedShape, Param},
+  shape::{Complete, EncodeParam, Message, Param},
 };
 
 use super::*;
@@ -201,13 +201,13 @@ fn narrowed() {
 /// From a part back to the whole.
 #[test]
 fn complete() {
-  let mut part = PartialThread::from(thread_of_ada());
+  let mut part = PartialThread::try_from(thread_of_ada()).expect("no limit");
   assert_eq!(part.clone().complete().expect("complete"), thread_of_ada());
   assert_eq!(
     Thread::try_from(part.clone()).expect("complete"),
     thread_of_ada()
   );
-  let whole = <Thread as OwnedShape>::complete(part.clone(), &mut Budget::default());
+  let whole = <Thread as Complete>::complete(part.clone(), &mut Budget::default());
   assert_eq!(whole.expect("complete"), thread_of_ada());
 
   part.owner.as_mut().expect("an owner").admin = None;
@@ -221,9 +221,12 @@ fn complete() {
 #[test]
 fn completing_takes_what_grows() {
   #[track_caller]
-  fn free<T: OwnedShape + Clone + PartialEq + Debug>(whole: T) {
-    let mut budget = Budget::new(memory(0));
-    let back = T::complete(whole.clone().into_partial(), &mut budget);
+  fn free<T: Complete + Clone + PartialEq + Debug>(whole: T) {
+    // A part can be larger than its whole, so the way there may take what it needs.
+    let part = whole
+      .clone()
+      .into_partial(&mut Budget::new(memory(usize::MAX)));
+    let back = T::complete(part.expect("no limit"), &mut Budget::new(memory(0)));
     assert_eq!(back.expect("nothing grows"), whole);
   }
   free(ada());
@@ -257,8 +260,8 @@ fn completing_takes_what_grows() {
     kids: vec![],
     next: None,
   };
-  let back =
-    <Tree<Option<u32>> as OwnedShape>::complete(tree.into_partial(), &mut Budget::new(memory(0)));
+  let part = tree.into_partial().expect("no limit");
+  let back = <Tree<Option<u32>> as Complete>::complete(part, &mut Budget::new(memory(0)));
   assert!(matches!(back, Err(CompleteError::MemoryLimit)), "{back:?}");
 }
 
@@ -290,7 +293,7 @@ fn what_completing_a_tree_costs() {
   let tree = without_values(KIDS);
   let needs = (KIDS + 1) * size_of::<Option<User>>();
   let complete =
-    |bytes| <Users as OwnedShape>::complete(tree.clone(), &mut Budget::new(memory(bytes)));
+    |bytes| <Users as Complete>::complete(tree.clone(), &mut Budget::new(memory(bytes)));
   assert_eq!(complete(needs).expect("enough").kids.len(), KIDS);
   assert!(matches!(
     complete(needs - 1),
@@ -479,7 +482,8 @@ fn one_bound() {
     assert_eq!(bytes(&owned, &context), body);
     let owned: PartialPage<T> = lent_part.to_owned_shape(cx).unwrap();
     assert_eq!(bytes(&owned, &context), body);
-    let back = <Page<T> as OwnedShape>::complete(whole.into_partial(), &mut Budget::default());
+    let part = whole.into_partial().expect("no limit");
+    let back = <Page<T> as Complete>::complete(part, &mut Budget::default());
     assert_eq!(bytes(&back.expect("complete"), &context), body);
   }
 

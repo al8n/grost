@@ -1,5 +1,5 @@
-/// Writes the ways between a whole message and a part of it: `From` and `TryFrom`, `complete()` for the
-/// part, and its `Default`, which is nothing of the message.
+/// Writes the ways between a whole message and a part of it: `TryFrom` both ways, `into_partial()` for
+/// the whole, `complete()` for the part, and the part's `Default`, which is nothing of the message.
 ///
 /// ```ignore
 /// grost_proto::message_parts! {
@@ -7,17 +7,19 @@
 /// }
 /// ```
 ///
-/// `[T: OwnedArg<Scope>]` stands there for a message with a type parameter.
+/// `[T: CompleteArg<Scope>]` stands there for a message with a type parameter.
 ///
 /// The derive calls it, and the two are released in one step. So it can change in any release.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! message_parts {
   ([$($generics:tt)*] $whole:ty, $part:ty { $($field:ident),* $(,)? }) => {
-    impl<$($generics)*> ::core::convert::From<$whole> for $part {
+    impl<$($generics)*> ::core::convert::TryFrom<$whole> for $part {
+      type Error = $crate::error::CompleteError;
+
       #[inline]
-      fn from(whole: $whole) -> Self {
-        $crate::shape::OwnedShape::into_partial(whole)
+      fn try_from(whole: $whole) -> ::core::result::Result<Self, Self::Error> {
+        $crate::narrow::into_part(whole)
       }
     }
 
@@ -38,18 +40,33 @@ macro_rules! message_parts {
       }
     }
 
+    impl<$($generics)*> $whole {
+      /// A part that has all of this message.
+      ///
+      /// It has no limit: the message is there already. With one, call `Complete::into_partial` on the
+      /// whole type.
+      ///
+      /// # Errors
+      ///
+      /// As for that function.
+      #[inline]
+      pub fn into_partial(self) -> ::core::result::Result<$part, $crate::error::CompleteError> {
+        $crate::narrow::into_part(self)
+      }
+    }
+
     impl<$($generics)*> $part {
       /// The whole message, where no field is missing that may not be null.
       ///
       /// What it takes more than this part is held to the default limits, once for all that stands in
-      /// it. With limits of your own, or with one budget for many values, call `OwnedShape::complete` on
+      /// it. With limits of your own, or with one budget for many values, call `Complete::complete` on
       /// the whole type.
       ///
       /// # Errors
       ///
       /// As for that function.
       pub fn complete(self) -> ::core::result::Result<$whole, $crate::error::CompleteError> {
-        <$whole as $crate::shape::OwnedShape>::complete(
+        <$whole as $crate::shape::Complete>::complete(
           self,
           &mut ::core::default::Default::default(),
         )

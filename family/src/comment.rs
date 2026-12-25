@@ -16,7 +16,7 @@ use grost_proto::{
   limits::Budget,
   narrow::{complete_field, keep_field},
   numbers::Numbers,
-  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
+  shape::{Complete, IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
 use packvec::Utf8Bytes;
 
@@ -129,28 +129,33 @@ impl Message for Comment {
 impl OwnedShape for Comment {
   type Partial = PartialComment;
   type PartialValue = PartialComment;
+}
 
-  fn into_partial(self) -> Self::Partial {
-    PartialComment {
-      id: OwnedShape::into_partial_value(self.id),
-      text: OwnedShape::into_partial_value(self.text),
-      marks: OwnedShape::into_partial_value(self.marks),
-      replies: OwnedShape::into_partial_value(self.replies),
-      quoted: OwnedShape::into_partial_value(self.quoted),
-    }
+impl Complete for Comment {
+  fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+    Ok(PartialComment {
+      id: Complete::into_partial_value(self.id, budget)?,
+      text: Complete::into_partial_value(self.text, budget)?,
+      marks: Complete::into_partial_value(self.marks, budget)?,
+      replies: Complete::into_partial_value(self.replies, budget)?,
+      quoted: Complete::into_partial_value(self.quoted, budget)?,
+    })
   }
 
-  fn into_partial_value(self) -> Option<Self::PartialValue> {
-    Some(self.into_partial())
+  fn into_partial_value(
+    self,
+    budget: &mut Budget,
+  ) -> Result<Option<Self::PartialValue>, CompleteError> {
+    Complete::into_partial(self, budget).map(Some)
   }
 
   fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
     Ok(Self {
-      id: complete_field::<u32>(partial.id, "Comment.id", budget)?,
-      text: complete_field::<Utf8Bytes>(partial.text, "Comment.text", budget)?,
-      marks: complete_field::<Vec<u32>>(partial.marks, "Comment.marks", budget)?,
-      replies: complete_field::<Vec<Comment>>(partial.replies, "Comment.replies", budget)?,
-      quoted: complete_field::<Option<Box<Comment>>>(partial.quoted, "Comment.quoted", budget)?,
+      id: complete_field::<u32, _>(partial.id, "Comment.id", budget)?,
+      text: complete_field::<Utf8Bytes, _>(partial.text, "Comment.text", budget)?,
+      marks: complete_field::<Vec<u32>, _>(partial.marks, "Comment.marks", budget)?,
+      replies: complete_field::<Vec<Comment>, _>(partial.replies, "Comment.replies", budget)?,
+      quoted: complete_field::<Option<Box<Comment>>, _>(partial.quoted, "Comment.quoted", budget)?,
     })
   }
 
@@ -349,7 +354,7 @@ impl Comment {
       replies = Some(old_replies);
       quoted = Some(old_quoted);
     }
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       CommentIndex::Id => record.value::<SingleOf<u32>, _>(&mut id),
       CommentIndex::Text => record.value::<SingleOf<Utf8Bytes>, _>(&mut text),
       CommentIndex::Marks => {
@@ -361,11 +366,16 @@ impl Comment {
       CommentIndex::Quoted => record.value::<SingleOf<Option<Box<Comment>>>, _>(&mut quoted),
     })?;
     Ok(Self {
-      id: finish_field::<SingleOf<u32>, _>(id, "Comment.id", at, cx)?,
-      text: finish_field::<SingleOf<Utf8Bytes>, _>(text, "Comment.text", at, cx)?,
-      marks: finish_field::<SingleOf<Vec<u32>>, _>(marks, "Comment.marks", at, cx)?,
-      replies: finish_field::<SingleOf<Vec<Comment>>, _>(replies, "Comment.replies", at, cx)?,
-      quoted: finish_field::<SingleOf<Option<Box<Comment>>>, _>(quoted, "Comment.quoted", at, cx)?,
+      id: finish_field::<SingleOf<u32>, _, _>(id, "Comment.id", at, cx)?,
+      text: finish_field::<SingleOf<Utf8Bytes>, _, _>(text, "Comment.text", at, cx)?,
+      marks: finish_field::<SingleOf<Vec<u32>>, _, _>(marks, "Comment.marks", at, cx)?,
+      replies: finish_field::<SingleOf<Vec<Comment>>, _, _>(replies, "Comment.replies", at, cx)?,
+      quoted: finish_field::<SingleOf<Option<Box<Comment>>>, _, _>(
+        quoted,
+        "Comment.quoted",
+        at,
+        cx,
+      )?,
     })
   }
 }
@@ -400,7 +410,7 @@ impl<'de> PartialDecodeBody<'de, CommentSelector> for PartialComment {
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       CommentIndex::Id => record.value_through::<ValueOf<u32>, _>(&mut self.id, sel.want_id()),
       CommentIndex::Text => {
         record.value_through::<ValueOf<Utf8Bytes>, _>(&mut self.text, sel.want_text())
@@ -431,7 +441,7 @@ impl<'a> DecodeBody<'a> for CommentRef<'a> {
     let mut marks = None;
     let mut replies = None;
     let mut quoted = None;
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       CommentIndex::Id => record.value_ref::<u32>(&mut id),
       CommentIndex::Text => record.value_ref::<Utf8Bytes>(&mut text),
       CommentIndex::Marks => record.list_ref::<Vec<u32>, u32>(&MARKS, &mut marks),
@@ -439,11 +449,11 @@ impl<'a> DecodeBody<'a> for CommentRef<'a> {
       CommentIndex::Quoted => record.value_ref::<Option<Box<Comment>>>(&mut quoted),
     })?;
     Ok(Self {
-      id: finish_field_ref::<u32>(id, "Comment.id", at, cx)?,
-      text: finish_field_ref::<Utf8Bytes>(text, "Comment.text", at, cx)?,
-      marks: finish_field_ref::<Vec<u32>>(marks, "Comment.marks", at, cx)?,
-      replies: finish_field_ref::<Vec<Comment>>(replies, "Comment.replies", at, cx)?,
-      quoted: finish_field_ref::<Option<Box<Comment>>>(quoted, "Comment.quoted", at, cx)?,
+      id: finish_field_ref::<u32, _>(id, "Comment.id", at, cx)?,
+      text: finish_field_ref::<Utf8Bytes, _>(text, "Comment.text", at, cx)?,
+      marks: finish_field_ref::<Vec<u32>, _>(marks, "Comment.marks", at, cx)?,
+      replies: finish_field_ref::<Vec<Comment>, _>(replies, "Comment.replies", at, cx)?,
+      quoted: finish_field_ref::<Option<Box<Comment>>, _>(quoted, "Comment.quoted", at, cx)?,
       __meta: Meta::new(),
     })
   }
@@ -464,7 +474,7 @@ impl<'a> PartialDecodeBody<'a, CommentSelector> for PartialCommentRef<'a> {
       __meta: Meta::new(),
     };
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       CommentIndex::Id => record.value_ref_through::<u32>(&mut part.id, sel.want_id()),
       CommentIndex::Text => record.value_ref_through::<Utf8Bytes>(&mut part.text, sel.want_text()),
       CommentIndex::Marks => {

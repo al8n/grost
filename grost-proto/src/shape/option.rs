@@ -5,7 +5,7 @@ use crate::{
   flavor::Flavor,
   limits::Budget,
   marker::{NullMarker, Wire},
-  shape::{Encodable, IntoOwnedShape, Keep, Maybe, Never, OwnedShape, Selectable},
+  shape::{Complete, Encodable, IntoOwnedShape, Keep, Maybe, Never, OwnedShape, Selectable},
 };
 
 /// Only where `T` has no null: the format has one, so `Some(None)` would come back as `None`.
@@ -17,17 +17,25 @@ impl<T: Selectable<Null = Never>> Selectable for Option<T> {
 impl<T: OwnedShape + Selectable<Null = Never>> OwnedShape for Option<T> {
   type Partial = Option<T::Partial>;
   type PartialValue = T::PartialValue;
+}
 
+impl<T: Complete + Selectable<Null = Never>> Complete for Option<T> {
   fn absent(_: &mut Budget) -> Result<Option<Self>, CompleteError> {
     Ok(Some(None))
   }
 
-  fn into_partial(self) -> Self::Partial {
-    self.map(T::into_partial)
+  fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+    self.map(|value| value.into_partial(budget)).transpose()
   }
 
-  fn into_partial_value(self) -> Option<Self::PartialValue> {
-    self.and_then(T::into_partial_value)
+  fn into_partial_value(
+    self,
+    budget: &mut Budget,
+  ) -> Result<Option<Self::PartialValue>, CompleteError> {
+    match self {
+      Some(value) => value.into_partial_value(budget),
+      None => Ok(None),
+    }
   }
 
   fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {

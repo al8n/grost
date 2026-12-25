@@ -18,7 +18,7 @@ use grost_proto::{
   groto::{Body, Context, Groto, Out, Reader, encoding::Fixed32, selector::decode},
   limits::{Budget, Limits},
   marker::{BytesMarker, MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker, Wire},
-  shape::{Encodable, Keep, Never, OwnedShape, Selectable, Shape},
+  shape::{Complete, Encodable, Keep, Never, OwnedShape, Selectable, Shape},
 };
 use packvec::{
   Bytes, BytesMut, Utf8Bytes, Utf8BytesMut, Utf8Vec, Utf8VecMut, WritableSize,
@@ -252,13 +252,15 @@ impl Keep<()> for PartialRow {
 impl OwnedShape for Row {
   type Partial = PartialRow;
   type PartialValue = PartialRow;
+}
 
-  fn into_partial(self) -> PartialRow {
-    PartialRow { id: Some(self.id) }
+impl Complete for Row {
+  fn into_partial(self, _: &mut Budget) -> Result<PartialRow, CompleteError> {
+    Ok(PartialRow { id: Some(self.id) })
   }
 
-  fn into_partial_value(self) -> Option<PartialRow> {
-    Some(self.into_partial())
+  fn into_partial_value(self, budget: &mut Budget) -> Result<Option<PartialRow>, CompleteError> {
+    self.into_partial(budget).map(Some)
   }
 
   fn complete(partial: PartialRow, budget: &mut Budget) -> Result<Self, CompleteError> {
@@ -302,15 +304,17 @@ impl Keep<()> for PartialLack {
 impl OwnedShape for Lack {
   type Partial = PartialLack;
   type PartialValue = PartialLack;
+}
 
-  fn into_partial(self) -> PartialLack {
-    PartialLack {
-      a: self.a.into_partial_value(),
-    }
+impl Complete for Lack {
+  fn into_partial(self, budget: &mut Budget) -> Result<PartialLack, CompleteError> {
+    Ok(PartialLack {
+      a: self.a.into_partial_value(budget)?,
+    })
   }
 
-  fn into_partial_value(self) -> Option<PartialLack> {
-    Some(self.into_partial())
+  fn into_partial_value(self, budget: &mut Budget) -> Result<Option<PartialLack>, CompleteError> {
+    self.into_partial(budget).map(Some)
   }
 
   fn complete(partial: PartialLack, budget: &mut Budget) -> Result<Self, CompleteError> {
@@ -330,7 +334,7 @@ impl OwnedShape for Lack {
 #[track_caller]
 fn completing_costs<T>(partial: &T::Partial, whole: &T, cost: usize)
 where
-  T: OwnedShape<Partial: Clone> + PartialEq + std::fmt::Debug,
+  T: Complete<Partial: Clone> + PartialEq + std::fmt::Debug,
 {
   let mut all = budget(cost);
   assert_eq!(T::complete(partial.clone(), &mut all).as_ref(), Ok(whole));
@@ -418,15 +422,17 @@ impl Keep<()> for PartialSix {
 impl OwnedShape for Six {
   type Partial = PartialSix;
   type PartialValue = PartialSix;
+}
 
-  fn into_partial(self) -> PartialSix {
-    PartialSix {
+impl Complete for Six {
+  fn into_partial(self, _: &mut Budget) -> Result<PartialSix, CompleteError> {
+    Ok(PartialSix {
       numbers: self.numbers.map(Some),
-    }
+    })
   }
 
-  fn into_partial_value(self) -> Option<PartialSix> {
-    Some(self.into_partial())
+  fn into_partial_value(self, budget: &mut Budget) -> Result<Option<PartialSix>, CompleteError> {
+    self.into_partial(budget).map(Some)
   }
 
   fn complete(partial: PartialSix, _: &mut Budget) -> Result<Self, CompleteError> {
@@ -459,7 +465,8 @@ fn where_a_list_is_completed() {
     numbers: [1, 2, 3, 4, 5, 6],
     cache: 0,
   };
-  let list = vec![six.clone().into_partial(); COUNT];
+  let part = six.clone().into_partial(&mut budget(0)).unwrap();
+  let list = vec![part; COUNT];
   let (whole, allocated) = counted(|| <Vec<Six>>::complete(list, &mut budget(0)));
   assert_eq!(whole.unwrap(), vec![six; COUNT]);
   assert_eq!(allocated, (1, COUNT * size_of::<Six>()));

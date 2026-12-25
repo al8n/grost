@@ -10,7 +10,7 @@ use crate::{
   limits::Budget,
   marker::{KeyMarker, MapMarker, Wire},
   shape::{
-    Encodable, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
+    Complete, Encodable, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
     list::{add, one_form, vec_lists},
     tree,
   },
@@ -103,30 +103,39 @@ impl<K: Selectable<Null = Never>, V: Selectable> Selectable for BTreeMap<K, V> {
 impl<K: OwnedShape + Selectable<Null = Never> + Ord, V: OwnedShape> OwnedShape for BTreeMap<K, V> {
   type Partial = BTreeMap<K, V::Partial>;
   type PartialValue = BTreeMap<K, V::Partial>;
+}
 
-  fn into_partial(self) -> Self::Partial {
-    self
-      .into_iter()
-      .map(|(key, value)| (key, value.into_partial()))
-      .collect()
+/// The entries of `map`, each value made into another one by `f`. What the new nodes take more than
+/// the old ones did is paid for first.
+fn mapped<K: Ord, V, W>(
+  map: BTreeMap<K, V>,
+  budget: &mut Budget,
+  mut f: impl FnMut(V, &mut Budget) -> Result<W, CompleteError>,
+) -> Result<BTreeMap<K, W>, CompleteError> {
+  let count = map.len();
+  budget.charge_growth_of(tree::memory::<K, V>(count), tree::memory::<K, W>(count))?;
+  // `collect` would gather all entries in a vector first, for which nobody has paid.
+  let mut mapped = BTreeMap::new();
+  for (key, value) in map {
+    mapped.insert(key, f(value, budget)?);
+  }
+  Ok(mapped)
+}
+
+impl<K: Complete + Selectable<Null = Never> + Ord, V: Complete> Complete for BTreeMap<K, V> {
+  fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+    mapped(self, budget, V::into_partial)
   }
 
-  fn into_partial_value(self) -> Option<Self::PartialValue> {
-    Some(self.into_partial())
+  fn into_partial_value(
+    self,
+    budget: &mut Budget,
+  ) -> Result<Option<Self::PartialValue>, CompleteError> {
+    Complete::into_partial(self, budget).map(Some)
   }
 
   fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
-    let count = partial.len();
-    budget.charge_growth_of(
-      tree::memory::<K, V::Partial>(count),
-      tree::memory::<K, V>(count),
-    )?;
-    // `collect` would gather all entries in a vector first, for which nobody has paid.
-    let mut map = BTreeMap::new();
-    for (key, value) in partial {
-      map.insert(key, V::complete(value, budget)?);
-    }
-    Ok(map)
+    mapped(partial, budget, V::complete)
   }
 
   fn complete_value(
@@ -254,7 +263,7 @@ where
     let mut map = BTreeMap::new();
     let put = Unique::new(&mut map, cx);
     let mut sink = Pairs::new(K::decode, V::null, V::decode, put);
-    F::read_map::<KM, VM, _>(r, &mut sink, cx)?;
+    F::read_map::<KM, VM, _, _>(r, &mut sink, cx)?;
     Ok(map)
   }
 
@@ -281,7 +290,7 @@ where
     let mut map = BTreeMap::new();
     let put = Unique::new(&mut map, cx);
     let value = |r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>| V::partial_decode(r, sel, cx);
-    F::read_map::<KM, VM, _>(r, &mut Pairs::new(K::decode, V::null, value, put), cx)?;
+    F::read_map::<KM, VM, _, _>(r, &mut Pairs::new(K::decode, V::null, value, put), cx)?;
     Ok(map)
   }
 
@@ -308,7 +317,7 @@ where
   fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
     let mut entries = Vec::new();
     let mut sink = Pairs::new(K::decode, V::null, V::decode, &mut entries);
-    F::read_map::<KM, VM, _>(r, &mut sink, cx)?;
+    F::read_map::<KM, VM, _, _>(r, &mut sink, cx)?;
     Ok(entries)
   }
 
@@ -335,7 +344,7 @@ where
     let mut entries = Vec::new();
     let value = |r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>| V::partial_decode(r, sel, cx);
     let mut sink = Pairs::new(K::decode, V::null, value, &mut entries);
-    F::read_map::<KM, VM, _>(r, &mut sink, cx)?;
+    F::read_map::<KM, VM, _, _>(r, &mut sink, cx)?;
     Ok(entries)
   }
 
@@ -452,7 +461,9 @@ where
       V::decode_ref_element,
       &mut entries,
     );
-    F::read_map::<<K as Encodable<F>>::Element, <V as Encodable<F>>::Element, _>(r, &mut sink, cx)?;
+    F::read_map::<<K as Encodable<F>>::Element, <V as Encodable<F>>::Element, _, _>(
+      r, &mut sink, cx,
+    )?;
     Ok(entries)
   }
 
@@ -473,7 +484,9 @@ where
       value,
       &mut entries,
     );
-    F::read_map::<<K as Encodable<F>>::Element, <V as Encodable<F>>::Element, _>(r, &mut sink, cx)?;
+    F::read_map::<<K as Encodable<F>>::Element, <V as Encodable<F>>::Element, _, _>(
+      r, &mut sink, cx,
+    )?;
     Ok(entries)
   }
 }

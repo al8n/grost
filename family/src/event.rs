@@ -133,7 +133,7 @@ impl<'a, 'b> Event<'a, 'b> {
       labels = Some(old_labels);
       note = Some(old_note);
     }
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       EventIndex::Id => record.value::<SingleOf<u32>, _>(&mut id),
       EventIndex::Topic => record.value::<SingleOf<&'a str>, _>(&mut topic),
       EventIndex::Data => record.value::<BytesMarker, _>(&mut data),
@@ -143,11 +143,11 @@ impl<'a, 'b> Event<'a, 'b> {
       EventIndex::Note => record.value::<SingleOf<Option<&'b str>>, _>(&mut note),
     })?;
     Ok(Self {
-      id: finish_field::<SingleOf<u32>, _>(id, "Event.id", at, cx)?,
-      topic: finish_field::<SingleOf<&'a str>, _>(topic, "Event.topic", at, cx)?,
-      data: finish_field::<BytesMarker, _>(data, "Event.data", at, cx)?,
-      labels: finish_field::<SingleOf<Vec<&'a str>>, _>(labels, "Event.labels", at, cx)?,
-      note: finish_field::<SingleOf<Option<&'b str>>, _>(note, "Event.note", at, cx)?,
+      id: finish_field::<SingleOf<u32>, _, _>(id, "Event.id", at, cx)?,
+      topic: finish_field::<SingleOf<&'a str>, _, _>(topic, "Event.topic", at, cx)?,
+      data: finish_field::<BytesMarker, _, _>(data, "Event.data", at, cx)?,
+      labels: finish_field::<SingleOf<Vec<&'a str>>, _, _>(labels, "Event.labels", at, cx)?,
+      note: finish_field::<SingleOf<Option<&'b str>>, _, _>(note, "Event.note", at, cx)?,
     })
   }
 }

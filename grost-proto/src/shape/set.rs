@@ -10,7 +10,7 @@ use crate::{
   limits::Budget,
   marker::{KeyMarker, SetMarker, Wire},
   shape::{
-    Encodable, IntoOwnedList, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
+    Complete, Encodable, IntoOwnedList, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
     list::{add, one_form, vec_lists},
     tree,
   },
@@ -97,13 +97,18 @@ where
 {
   type Partial = Self;
   type PartialValue = Self;
+}
 
-  fn into_partial(self) -> Self {
-    self
+impl<T> Complete for BTreeSet<T>
+where
+  T: Complete + OwnedShape<Partial = T> + Selectable<Selector = (), Null = Never> + Ord,
+{
+  fn into_partial(self, _: &mut Budget) -> Result<Self, CompleteError> {
+    Ok(self)
   }
 
-  fn into_partial_value(self) -> Option<Self> {
-    Some(self)
+  fn into_partial_value(self, _: &mut Budget) -> Result<Option<Self>, CompleteError> {
+    Ok(Some(self))
   }
 
   fn complete(partial: Self, _: &mut Budget) -> Result<Self, CompleteError> {
@@ -187,7 +192,7 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M> + Ord> Decode<'de, F, SetM
   fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
     let mut set = BTreeSet::new();
     let put = Unique::new(&mut set, cx);
-    F::read_list::<M, _>(r, &mut Each::new(T::null, T::decode, put), cx)?;
+    F::read_list::<M, _, _>(r, &mut Each::new(T::null, T::decode, put), cx)?;
     Ok(set)
   }
 

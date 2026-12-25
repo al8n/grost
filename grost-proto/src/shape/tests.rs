@@ -124,7 +124,7 @@ fn a_null() {
 #[test]
 fn what_a_missing_field_is_charged() {
   #[track_caller]
-  fn costs<T: OwnedShape>(cost: usize) {
+  fn costs<T: Complete>(cost: usize) {
     let limit = |memory| Budget::new(Limits::DEFAULT.with_element_memory(memory));
     let budget = &mut limit(2 * cost);
     assert!(matches!(T::absent(budget), Ok(Some(_))));
@@ -159,8 +159,9 @@ fn a_cow_owns() {
   };
   assert!(matches!(&read, Cow::Owned(owned) if *owned == text));
 
-  let part: Cow<'static, str> = read.into_partial();
-  let whole = <Cow<'static, str> as OwnedShape>::complete(part, &mut Budget::default()).unwrap();
+  let budget = &mut Budget::default();
+  let part: Cow<'static, str> = read.into_partial(budget).unwrap();
+  let whole = <Cow<'static, str> as Complete>::complete(part, budget).unwrap();
   assert!(matches!(whole, Cow::Owned(_)));
 
   let input = bytes(&whole);
@@ -319,7 +320,7 @@ where
   )
   .map_err(refusal);
   let part = <T::Partial as PartialDecode<'_, Groto, Single<T>>>::partial_merge(
-    first.into_partial(),
+    first.into_partial(&mut Budget::default()).unwrap(),
     &mut Groto::reader(&bytes),
     &<T as Selectable>::Selector::ALL,
     &mut DecodeCx::new(&context),
@@ -416,9 +417,13 @@ fn what_adds_up() {
 #[test]
 fn a_list_in_its_other_shapes() {
   let list = vec![Some(7_u32), None];
-  assert_eq!(list.clone().into_partial(), list);
-  assert_eq!(list.clone().into_partial_value(), Some(list.clone()));
-  let whole = <Vec<Option<u32>>>::complete_value(list.clone(), &mut Budget::default());
+  let budget = &mut Budget::default();
+  assert_eq!(list.clone().into_partial(budget), Ok(list.clone()));
+  assert_eq!(
+    list.clone().into_partial_value(budget),
+    Ok(Some(list.clone()))
+  );
+  let whole = <Vec<Option<u32>>>::complete_value(list.clone(), budget);
   assert_eq!(whole, Ok(list));
 }
 

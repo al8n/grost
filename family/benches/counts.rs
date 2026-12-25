@@ -82,7 +82,7 @@ fn user_one_match(body: &[u8], context: &Context) -> Result<User, DecodeError> {
   let at = r.offset();
   let (mut id, mut name, mut nick, mut admin) = (None, None, None, None);
   let every = |key: grost_proto::groto::Key| Some((Identifier(key.identifier()), Form::Value));
-  read_fields::<1, _>(r, cx, every, |field, record| match field.0 {
+  read_fields::<1, _, _>(r, cx, every, |field, record| match field.0 {
     ID_VALUE => record.value::<SingleOf<u32>, _>(&mut id),
     NAME_VALUE => record.value::<SingleOf<Utf8Bytes>, _>(&mut name),
     NICK_VALUE => record.value::<SingleOf<Option<Utf8Bytes>>, _>(&mut nick),
@@ -90,10 +90,10 @@ fn user_one_match(body: &[u8], context: &Context) -> Result<User, DecodeError> {
     _ => unreachable!("the body has no other record"),
   })?;
   Ok(User {
-    id: finish_field::<SingleOf<u32>, _>(id, "User.id", at, cx)?,
-    name: finish_field::<SingleOf<Utf8Bytes>, _>(name, "User.name", at, cx)?,
-    nick: finish_field::<SingleOf<Option<Utf8Bytes>>, _>(nick, "User.nick", at, cx)?,
-    admin: finish_field::<SingleOf<bool>, _>(admin, "User.admin", at, cx)?,
+    id: finish_field::<SingleOf<u32>, _, _>(id, "User.id", at, cx)?,
+    name: finish_field::<SingleOf<Utf8Bytes>, _, _>(name, "User.name", at, cx)?,
+    nick: finish_field::<SingleOf<Option<Utf8Bytes>>, _, _>(nick, "User.nick", at, cx)?,
+    admin: finish_field::<SingleOf<bool>, _, _>(admin, "User.admin", at, cx)?,
   })
 }
 
@@ -119,7 +119,7 @@ fn scalars_one_match(body: &[u8], context: &Context) -> Result<Scalars, DecodeEr
   let (mut real, mut letter, mut color, mut shade, mut blob) = (None, None, None, None, None);
   let (mut id, mut digest, mut stamp) = (None, None, None);
   let every = |key: grost_proto::groto::Key| Some((Identifier(key.identifier()), Form::Value));
-  read_fields::<1, _>(r, cx, every, |field, record| match field.0 {
+  read_fields::<1, _, _>(r, cx, every, |field, record| match field.0 {
     SMALL_VALUE => record.value::<SingleOf<Option<u8>>, _>(&mut small),
     SIGNED_VALUE => record.value::<SingleOf<i32>, _>(&mut signed),
     LONG_VALUE => record.value::<SingleOf<Option<i64>>, _>(&mut long),
@@ -136,19 +136,19 @@ fn scalars_one_match(body: &[u8], context: &Context) -> Result<Scalars, DecodeEr
     _ => unreachable!("the body has no other record"),
   })?;
   Ok(Scalars {
-    small: finish_field::<SingleOf<Option<u8>>, _>(small, "Scalars.small", at, cx)?,
-    signed: finish_field::<SingleOf<i32>, _>(signed, "Scalars.signed", at, cx)?,
-    long: finish_field::<SingleOf<Option<i64>>, _>(long, "Scalars.long", at, cx)?,
-    wide: finish_field::<SingleOf<Option<u128>>, _>(wide, "Scalars.wide", at, cx)?,
-    half: finish_field::<SingleOf<Option<f32>>, _>(half, "Scalars.half", at, cx)?,
-    real: finish_field::<SingleOf<f64>, _>(real, "Scalars.real", at, cx)?,
-    letter: finish_field::<SingleOf<Option<char>>, _>(letter, "Scalars.letter", at, cx)?,
-    color: finish_field::<SingleOf<Color>, _>(color, "Scalars.color", at, cx)?,
-    shade: finish_field::<SingleOf<Option<Shade>>, _>(shade, "Scalars.shade", at, cx)?,
-    blob: finish_field::<BytesMarker, _>(blob, "Scalars.blob", at, cx)?,
-    id: finish_field::<Id, _>(id, "Scalars.id", at, cx)?,
-    digest: finish_field::<Digest, _>(digest, "Scalars.digest", at, cx)?,
-    stamp: finish_field::<Stamp, _>(stamp, "Scalars.stamp", at, cx)?,
+    small: finish_field::<SingleOf<Option<u8>>, _, _>(small, "Scalars.small", at, cx)?,
+    signed: finish_field::<SingleOf<i32>, _, _>(signed, "Scalars.signed", at, cx)?,
+    long: finish_field::<SingleOf<Option<i64>>, _, _>(long, "Scalars.long", at, cx)?,
+    wide: finish_field::<SingleOf<Option<u128>>, _, _>(wide, "Scalars.wide", at, cx)?,
+    half: finish_field::<SingleOf<Option<f32>>, _, _>(half, "Scalars.half", at, cx)?,
+    real: finish_field::<SingleOf<f64>, _, _>(real, "Scalars.real", at, cx)?,
+    letter: finish_field::<SingleOf<Option<char>>, _, _>(letter, "Scalars.letter", at, cx)?,
+    color: finish_field::<SingleOf<Color>, _, _>(color, "Scalars.color", at, cx)?,
+    shade: finish_field::<SingleOf<Option<Shade>>, _, _>(shade, "Scalars.shade", at, cx)?,
+    blob: finish_field::<BytesMarker, _, _>(blob, "Scalars.blob", at, cx)?,
+    id: finish_field::<Id, _, _>(id, "Scalars.id", at, cx)?,
+    digest: finish_field::<Digest, _, _>(digest, "Scalars.digest", at, cx)?,
+    stamp: finish_field::<Stamp, _, _>(stamp, "Scalars.stamp", at, cx)?,
     steps: None,
   })
 }

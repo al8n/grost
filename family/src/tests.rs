@@ -103,7 +103,7 @@ macro_rules! shapes {
       if let Ok(whole) = &whole {
         let projected = digits(&bytes(&Projection::new(whole, sel), context));
         assert_eq!(said(&part, context), projected);
-        let every_field = <$part>::from(whole.clone());
+        let every_field = whole.clone().into_partial().expect("no limit");
         same(&bytes(&every_field, context), &bytes(whole, context));
         same(&every_field.clone().complete().expect("complete"), whole);
         same(&<$whole>::try_from(every_field).expect("complete"), whole);
