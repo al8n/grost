@@ -27,6 +27,7 @@ use grost_proto::{
   numbers::Numbers,
   shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
+use packvec::Bytes;
 
 /// A colour. It is closed: a number that it does not list is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +130,7 @@ pub struct Scalars {
   /// A shade of an open one.
   pub shade: Option<Shade>,
   /// Bytes.
-  pub blob: Vec<u8>,
+  pub blob: Bytes,
   /// An opaque value of 16 bytes.
   pub id: [u8; 16],
   /// One of 32 bytes.
@@ -162,7 +163,7 @@ pub struct PartialScalars {
   /// A shade of an open one.
   pub shade: Option<Shade>,
   /// Bytes.
-  pub blob: Option<Vec<u8>>,
+  pub blob: Option<Bytes>,
   /// An opaque value of 16 bytes.
   pub id: Option<[u8; 16]>,
   /// One of 32 bytes.
@@ -995,11 +996,7 @@ impl IntoOwnedShape<Groto, Scalars> for ScalarsRef<'_> {
       letter: IntoOwnedShape::to_owned_shape(&self.letter, cx)?,
       color: IntoOwnedShape::to_owned_shape(&self.color, cx)?,
       shade: IntoOwnedShape::to_owned_shape(&self.shade, cx)?,
-      blob: {
-        let bytes = self.blob;
-        cx.budget().charge_elements(bytes.len(), 1, 0)?;
-        bytes.to_vec()
-      },
+      blob: IntoOwnedShape::to_owned_shape(&self.blob, cx)?,
       id: self.id,
       digest: self.digest,
       stamp: self.stamp,
@@ -1020,13 +1017,7 @@ impl IntoOwnedShape<Groto, PartialScalars> for PartialScalarsRef<'_> {
       letter: IntoOwnedShape::to_owned_shape(&self.letter, cx)?,
       color: IntoOwnedShape::to_owned_shape(&self.color, cx)?,
       shade: IntoOwnedShape::to_owned_shape(&self.shade, cx)?,
-      blob: match self.blob {
-        Some(bytes) => {
-          cx.budget().charge_elements(bytes.len(), 1, 0)?;
-          Some(bytes.to_vec())
-        }
-        None => None,
-      },
+      blob: IntoOwnedShape::to_owned_shape(&self.blob, cx)?,
       id: self.id,
       digest: self.digest,
       stamp: self.stamp,

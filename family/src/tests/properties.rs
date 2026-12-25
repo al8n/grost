@@ -358,12 +358,13 @@ fn what_a_conversion_charges() {
     DecodeErrorKind::MemoryLimit
   );
 
-  // Nothing but its bytes is copied into memory of its own.
-  let one_byte = Scalars {
-    blob: vec![1],
+  // Nothing but its bytes is copied into memory of its own, where they are too many for the handle.
+  let long = [1; Bytes::INLINE_CAPACITY + 1];
+  let one_copy = Scalars {
+    blob: Bytes::copy_from_slice(&long),
     ..least_scalars()
   };
-  let body = bytes(&one_byte, &context);
+  let body = bytes(&one_copy, &context);
   let lent: ScalarsRef<'_> = decode(&body, &context).unwrap();
   let owned: Result<Scalars, _> = lent.to_owned_shape(&mut DecodeCx::<Groto>::new(&nothing));
   assert_eq!(

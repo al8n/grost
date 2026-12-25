@@ -26,6 +26,7 @@ use grost_proto::{
   },
 };
 use libfuzzer_sys::fuzz_target;
+use packvec::Utf8Bytes;
 
 /// The selector that `pick` names among those of `selectors`, each as it is on the wire.
 fn choose<S: WireSelector>(selectors: &[&[u8]], pick: u8) -> S {
@@ -101,8 +102,8 @@ shapes! {
     PartialPage<Option<u32>>, PartialPageRef<'_, Option<u32>>, PageSelector<()>, PAGE
   );
   fn lists(
-    Page<Option<Vec<Option<String>>>>, PageRef<'_, Option<Vec<Option<String>>>>,
-    PartialPage<Option<Vec<Option<String>>>>, PartialPageRef<'_, Option<Vec<Option<String>>>>,
+    Page<Option<Vec<Option<Utf8Bytes>>>>, PageRef<'_, Option<Vec<Option<Utf8Bytes>>>>,
+    PartialPage<Option<Vec<Option<Utf8Bytes>>>>, PartialPageRef<'_, Option<Vec<Option<Utf8Bytes>>>>,
     PageSelector<()>, PAGE
   );
   fn users(

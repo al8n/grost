@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 grost-proto = { path = "../grost-proto" }
+packvec.workspace = true
 vitrina.workspace = true
 
 [[bench]]

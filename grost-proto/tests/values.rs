@@ -29,6 +29,7 @@ use grost_proto::{
   },
   numbers::Numbers,
 };
+use packvec::{Bytes, Utf8Bytes};
 
 /// How many lines the script makes for each set of groups.
 const COUNT: usize = 50_000;
@@ -216,7 +217,7 @@ fn says(name: &str, element: bool, bytes: &[u8]) -> [String; 2] {
     "[[u32!]!]" => list::<ListMarker<W<u32>>, Vec<u32>, Vec<Numbers<'_, u32>>>(bytes),
     "[[str]]" => list::<
       NullMarker<ListMarker<NullMarker<StringMarker>>>,
-      Option<Vec<Option<String>>>,
+      Option<Vec<Option<Utf8Bytes>>>,
       Vec<Option<Vec<Option<&str>>>>,
     >(bytes),
     "[[bool]!]" => {
@@ -256,13 +257,13 @@ fn says(name: &str, element: bool, bytes: &[u8]) -> [String; 2] {
         "fixed128" => numbers!(bytes, nullable, Q<[u8; 16]>, [u8; 16]),
         "fixed256" => numbers!(bytes, nullable, O<[u8; 32]>, [u8; 32]),
         "str" if nullable => {
-          list::<NullMarker<StringMarker>, Option<String>, Vec<Option<&str>>>(bytes)
+          list::<NullMarker<StringMarker>, Option<Utf8Bytes>, Vec<Option<&str>>>(bytes)
         }
-        "str" => list::<StringMarker, String, Vec<&str>>(bytes),
+        "str" => list::<StringMarker, Utf8Bytes, Vec<&str>>(bytes),
         "bytes" if nullable => {
-          list::<NullMarker<BytesMarker>, Option<Vec<u8>>, Vec<Option<&[u8]>>>(bytes)
+          list::<NullMarker<BytesMarker>, Option<Bytes>, Vec<Option<&[u8]>>>(bytes)
         }
-        "bytes" => list::<BytesMarker, Vec<u8>, Vec<&[u8]>>(bytes),
+        "bytes" => list::<BytesMarker, Bytes, Vec<&[u8]>>(bytes),
         _ => panic!("no list of {name}"),
       }
     }
@@ -428,7 +429,7 @@ where
     };
   }
   match value {
-    "str" => of!(StringMarker, String, &'a str),
+    "str" => of!(StringMarker, Utf8Bytes, &'a str),
     "u32" => of!(ScalarMarker<u32, Fixed32>, u32, u32),
     "u32/varint" => of!(ScalarMarker<u32, Varint>, u32, u32),
     "bool" => of!(ScalarMarker<bool, Fixed8>, bool, bool),
@@ -439,7 +440,7 @@ where
       Vec<Option<u32>>,
       Numbers<'a, Option<u32>>
     ),
-    "[str!]" => of!(ListMarker<StringMarker>, Vec<String>, Vec<&'a str>),
+    "[str!]" => of!(ListMarker<StringMarker>, Vec<Utf8Bytes>, Vec<&'a str>),
     _ => panic!("no value {value}"),
   }
 }
@@ -468,7 +469,7 @@ where
     };
   }
   match value {
-    "str" => of!(StringMarker, String, &'a str),
+    "str" => of!(StringMarker, Utf8Bytes, &'a str),
     "u32" | "u32/varint" => of!(ScalarMarker<u32, Varint>, u32, u32),
     "bool" => of!(ScalarMarker<bool, Varint>, bool, bool),
     "char" => of!(ScalarMarker<char, Varint>, char, char),
@@ -478,7 +479,7 @@ where
       Vec<Option<u32>>,
       Numbers<'a, Option<u32>>
     ),
-    "[str!]" => of!(ListMarker<StringMarker>, Vec<String>, Vec<&'a str>),
+    "[str!]" => of!(ListMarker<StringMarker>, Vec<Utf8Bytes>, Vec<&'a str>),
     _ => panic!("no value {value}"),
   }
 }
@@ -551,8 +552,8 @@ fn container<'a>(name: &str, bytes: &'a [u8]) -> [String; 2] {
     "open/u8" => number!(EnumMarker<Tone>, EnumMarker<Tone>, Tone),
     "fixed128" => number!(Q<[u8; 16]>, Q<[u8; 16]>, [u8; 16]),
     "fixed256" => number!(O<[u8; 32]>, O<[u8; 32]>, [u8; 32]),
-    "str" => keyed!(StringMarker, StringMarker, String, &'a str, Vec<&'a str>),
-    "bytes" => keyed!(BytesMarker, BytesMarker, Vec<u8>, &'a [u8], Vec<&'a [u8]>),
+    "str" => keyed!(StringMarker, StringMarker, Utf8Bytes, &'a str, Vec<&'a str>),
+    "bytes" => keyed!(BytesMarker, BytesMarker, Bytes, &'a [u8], Vec<&'a [u8]>),
     _ => panic!("no key {key}"),
   }
 }

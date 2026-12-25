@@ -20,6 +20,7 @@ use grost_proto::{
   error::DecodeError,
   groto::{Body, Context, Projection, decode, partial_decode, selector, to_vec},
 };
+use packvec::Utf8Bytes;
 
 /// How many lines the script makes.
 const COUNT: usize = 50_000;
@@ -111,12 +112,12 @@ shapes! {
     PartialPage<Option<u32>>, PartialPageRef<'_, Option<u32>>, PageSelector<()>
   );
   fn texts(
-    Page<Option<String>>, PageRef<'_, Option<String>>,
-    PartialPage<Option<String>>, PartialPageRef<'_, Option<String>>, PageSelector<()>
+    Page<Option<Utf8Bytes>>, PageRef<'_, Option<Utf8Bytes>>,
+    PartialPage<Option<Utf8Bytes>>, PartialPageRef<'_, Option<Utf8Bytes>>, PageSelector<()>
   );
   fn lists(
-    Page<Option<Vec<Option<String>>>>, PageRef<'_, Option<Vec<Option<String>>>>,
-    PartialPage<Option<Vec<Option<String>>>>, PartialPageRef<'_, Option<Vec<Option<String>>>>,
+    Page<Option<Vec<Option<Utf8Bytes>>>>, PageRef<'_, Option<Vec<Option<Utf8Bytes>>>>,
+    PartialPage<Option<Vec<Option<Utf8Bytes>>>>, PartialPageRef<'_, Option<Vec<Option<Utf8Bytes>>>>,
     PageSelector<()>
   );
   fn users(

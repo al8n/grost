@@ -16,6 +16,7 @@ use grost_proto::{
   },
   shape::IntoOwnedShape,
 };
+use packvec::{Bytes, Utf8Bytes};
 
 use crate::{
   comment::{Comment, CommentRef, CommentSelector, PartialComment, PartialCommentRef},
@@ -136,12 +137,12 @@ shapes! {
     PartialPage<Option<u32>>, PartialPageRef<'_, Option<u32>>, PageSelector<()>
   );
   fn texts(
-    Page<Option<String>>, PageRef<'_, Option<String>>,
-    PartialPage<Option<String>>, PartialPageRef<'_, Option<String>>, PageSelector<()>
+    Page<Option<Utf8Bytes>>, PageRef<'_, Option<Utf8Bytes>>,
+    PartialPage<Option<Utf8Bytes>>, PartialPageRef<'_, Option<Utf8Bytes>>, PageSelector<()>
   );
   fn lists(
-    Page<Option<Vec<Option<String>>>>, PageRef<'_, Option<Vec<Option<String>>>>,
-    PartialPage<Option<Vec<Option<String>>>>, PartialPageRef<'_, Option<Vec<Option<String>>>>,
+    Page<Option<Vec<Option<Utf8Bytes>>>>, PageRef<'_, Option<Vec<Option<Utf8Bytes>>>>,
+    PartialPage<Option<Vec<Option<Utf8Bytes>>>>, PartialPageRef<'_, Option<Vec<Option<Utf8Bytes>>>>,
     PageSelector<()>
   );
   fn users(
@@ -208,7 +209,7 @@ fn all_scalars() -> Scalars {
     letter: Some('A'),
     color: Color::Blue,
     shade: Some(Shade::Unknown(-2)),
-    blob: vec![0xde, 0xad],
+    blob: Bytes::copy_from_slice(&[0xde, 0xad]),
     id: core::array::from_fn(|i| i as u8),
     digest: Some(core::array::from_fn(|i| i as u8)),
     stamp: 1000,
@@ -228,7 +229,7 @@ fn least_scalars() -> Scalars {
     letter: None,
     color: Color::Red,
     shade: None,
-    blob: vec![],
+    blob: Bytes::new(),
     id: [0; 16],
     digest: None,
     stamp: 0,
@@ -317,7 +318,7 @@ fn whole_messages() {
     feed: vec![Some(300), None, Some(1)],
   };
   same_bytes(&value, NUMBERS, numbers);
-  let value = Page::<Option<String>> {
+  let value = Page::<Option<Utf8Bytes>> {
     items: vec![Some("a".into()), None],
     maybe: None,
     first: "q".into(),

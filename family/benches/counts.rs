@@ -30,6 +30,7 @@ use grost_proto::{
   marker::{BytesMarker, ListMarker, NullMarker, ScalarMarker},
   selector::Place,
 };
+use packvec::{Bytes, Utf8Bytes};
 
 type Id = ScalarMarker<[u8; 16], Fixed128>;
 type Digest = NullMarker<ScalarMarker<[u8; 32], Fixed256>>;
@@ -37,8 +38,8 @@ type Stamp = ScalarMarker<u64, Fixed64>;
 type Step = ScalarMarker<i32, Varint>;
 
 const USER_ID: Head = Head::field::<SingleOf<u32>>(1);
-const NAME: Head = Head::field::<SingleOf<String>>(2);
-const NICK: Head = Head::field::<SingleOf<Option<String>>>(3);
+const NAME: Head = Head::field::<SingleOf<Utf8Bytes>>(2);
+const NICK: Head = Head::field::<SingleOf<Option<Utf8Bytes>>>(3);
 const ADMIN: Head = Head::field::<SingleOf<bool>>(4);
 
 const SMALL: Head = Head::field::<SingleOf<Option<u8>>>(1);
@@ -83,15 +84,15 @@ fn user_one_match(body: &[u8], context: &Context) -> Result<User, DecodeError> {
   let every = |key: grost_proto::groto::Key| Some((Identifier(key.identifier()), Form::Value));
   read_fields::<1, _>(r, cx, every, |field, record| match field.0 {
     ID_VALUE => record.value::<SingleOf<u32>, _>(&mut id),
-    NAME_VALUE => record.value::<SingleOf<String>, _>(&mut name),
-    NICK_VALUE => record.value::<SingleOf<Option<String>>, _>(&mut nick),
+    NAME_VALUE => record.value::<SingleOf<Utf8Bytes>, _>(&mut name),
+    NICK_VALUE => record.value::<SingleOf<Option<Utf8Bytes>>, _>(&mut nick),
     ADMIN_VALUE => record.value::<SingleOf<bool>, _>(&mut admin),
     _ => unreachable!("the body has no other record"),
   })?;
   Ok(User {
     id: finish_field::<SingleOf<u32>, _>(id, "User.id", at, cx)?,
-    name: finish_field::<SingleOf<String>, _>(name, "User.name", at, cx)?,
-    nick: finish_field::<SingleOf<Option<String>>, _>(nick, "User.nick", at, cx)?,
+    name: finish_field::<SingleOf<Utf8Bytes>, _>(name, "User.name", at, cx)?,
+    nick: finish_field::<SingleOf<Option<Utf8Bytes>>, _>(nick, "User.nick", at, cx)?,
     admin: finish_field::<SingleOf<bool>, _>(admin, "User.admin", at, cx)?,
   })
 }
@@ -158,16 +159,16 @@ impl Body for PlainUser<'_> {
   fn body_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
     let user = self.0;
     field::len::<SingleOf<u32>, _, _>(&USER_ID, Some(&user.id), &Whole, cx)
-      + field::len::<SingleOf<String>, _, _>(&NAME, Some(&user.name), &Whole, cx)
-      + field::len::<SingleOf<Option<String>>, _, _>(&NICK, Some(&user.nick), &Whole, cx)
+      + field::len::<SingleOf<Utf8Bytes>, _, _>(&NAME, Some(&user.name), &Whole, cx)
+      + field::len::<SingleOf<Option<Utf8Bytes>>, _, _>(&NICK, Some(&user.nick), &Whole, cx)
       + field::len::<SingleOf<bool>, _, _>(&ADMIN, Some(&user.admin), &Whole, cx)
   }
 
   fn encode_body(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
     let user = self.0;
     field::put::<SingleOf<u32>, _, _>(&USER_ID, Some(&user.id), &Whole, out, cx)?;
-    field::put::<SingleOf<String>, _, _>(&NAME, Some(&user.name), &Whole, out, cx)?;
-    field::put::<SingleOf<Option<String>>, _, _>(&NICK, Some(&user.nick), &Whole, out, cx)?;
+    field::put::<SingleOf<Utf8Bytes>, _, _>(&NAME, Some(&user.name), &Whole, out, cx)?;
+    field::put::<SingleOf<Option<Utf8Bytes>>, _, _>(&NICK, Some(&user.nick), &Whole, out, cx)?;
     field::put::<SingleOf<bool>, _, _>(&ADMIN, Some(&user.admin), &Whole, out, cx)
   }
 }
@@ -233,7 +234,7 @@ fn scalars() -> Scalars {
     letter: Some('A'),
     color: Color::Blue,
     shade: Some(Shade::Unknown(-2)),
-    blob: vec![0xde, 0xad],
+    blob: Bytes::copy_from_slice(&[0xde, 0xad]),
     id: [1; 16],
     digest: Some([2; 32]),
     stamp: 1000,
