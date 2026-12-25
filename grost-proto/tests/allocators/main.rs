@@ -13,8 +13,9 @@ use grost_proto::{
   enumeration::Enum,
   error::{CompleteError, DecodeError, DecodeErrorKind, EncodeError},
   groto::{
-    Body, Context, DecodeBody, Groto, Out, PartialDecodeBody, Reader, SingleOf, append, decode,
-    decode_in, encode, encoding::Fixed128, partial_decode, partial_decode_in, to_vec,
+    Body, Context, DecodeBody, Groto, Out, PartialDecodeBody, Reader, SingleOf, append, append_in,
+    decode, decode_in, encode, encode_in, encode_to_in, encoded_len, encoding::Fixed128,
+    partial_decode, partial_decode_in, to_vec,
   },
   limits::{Budget, Limits},
   marker::{BytesMarker, ListMarker, MapMarker, ScalarMarker, SetMarker, StringMarker, Wire},
@@ -115,8 +116,12 @@ where
   let (context, merging) = (Context::default(), merging());
   let all = TradeSelector::ALL;
   let some = TradeSelector::of(&[TradeIndex::Legs, TradeIndex::Sizes, TradeIndex::Names]);
-  let mut is_the_body =
-    |value: &dyn Written| assert!(value.encode(slot, &context) == body, "it is another one");
+  let mut is_the_body = |value: &dyn Written| {
+    assert!(
+      value.encode_in(slot, &context, alloc) == body,
+      "it is another one"
+    );
+  };
   let whole = || decode_in::<Trade<A>, _>(body, &context, alloc.clone()).expect("a trade");
   let part = || -> PartialTrade<A> {
     partial_decode_in(body, &all, &context, alloc.clone()).expect("a part")
@@ -159,22 +164,38 @@ where
   is_the_body(&back);
 
   let mut buffer = Vec::new_in(alloc.clone());
-  append(&back, &mut buffer, &context).expect("memory");
-  append(&back, &mut buffer, &context).expect("memory");
+  append_in(&back, &mut buffer, &context, alloc).expect("memory");
+  append_in(&back, &mut buffer, &context, alloc).expect("memory");
   assert!(buffer.split_at(body.len()) == (body, body));
   let mut buffer = BytesMut::new_in(alloc.clone());
-  append(&back, &mut buffer, &context).expect("memory");
+  append_in(&back, &mut buffer, &context, alloc).expect("memory");
   assert!(buffer.as_slice() == body);
 }
 
 /// A message in one of its shapes, for a function that takes each of them.
 trait Written {
   fn encode<'s>(&self, slot: &'s mut [MaybeUninit<u8>], context: &Context) -> &'s [u8];
+
+  fn encode_in<'s>(
+    &self,
+    slot: &'s mut [MaybeUninit<u8>],
+    context: &Context,
+    alloc: &dyn Allocator,
+  ) -> &'s [u8];
 }
 
 impl<T: Body> Written for T {
   fn encode<'s>(&self, slot: &'s mut [MaybeUninit<u8>], context: &Context) -> &'s [u8] {
     encode(self, slot, context).expect("room")
+  }
+
+  fn encode_in<'s>(
+    &self,
+    slot: &'s mut [MaybeUninit<u8>],
+    context: &Context,
+    alloc: &dyn Allocator,
+  ) -> &'s [u8] {
+    encode_in(self, slot, context, alloc).expect("room")
   }
 }
 
@@ -198,7 +219,37 @@ fn nobody_asks_global() {
   }
   assert_eq!(Rc::strong_count(&counted), 1);
 
+  // More than 16 containers: the list of lengths takes its memory from the caller's allocator, and
+  // `encoded_len` asks nobody.
+  let large = Trade {
+    legs: vec![trade(); 4],
+    ..trade()
+  };
+  let large_body = bytes(&large);
+  let mut large_slot = vec![MaybeUninit::uninit(); large_body.len()];
+  let mut out_bytes = vec![0_u8; large_body.len()];
+  let lengths = Arena::new();
+  let buf_arena = Arena::new();
   let context = Context::default();
+  without_heap(|| {
+    assert_eq!(encoded_len(&large, &context), large_body.len());
+    let written = encode_in(&large, &mut large_slot, &context, &lengths).expect("room");
+    assert_eq!(written, large_body.as_slice());
+
+    let mut out_slice = &mut out_bytes[..];
+    assert_eq!(
+      encode_to_in(&large, &mut out_slice, &context, &lengths).expect("room"),
+      large_body.len()
+    );
+    assert_eq!(out_bytes, large_body);
+
+    let mut buffer = Vec::new_in(&buf_arena);
+    append_in(&large, &mut buffer, &context, &lengths).expect("memory");
+    assert_eq!(buffer.as_slice(), large_body.as_slice());
+  });
+  assert!(lengths.asked() > 0 && lengths.is_even());
+  assert!(buf_arena.asked() > 0 && buf_arena.is_even());
+
   without_heap(|| {
     for end in (0..body.len()).step_by(STEP) {
       let cut = &body[..end];
@@ -831,4 +882,222 @@ fn what_a_handle_pays() {
   each_budget(&&arena, &given);
   each_budget(&Wide(&arena, [0; 1]), &given);
   each_budget(&Wide(&arena, [0; 3]), &given);
+}
+
+/// A deterministic generator for random test messages.
+struct Rng(u64);
+
+impl Rng {
+  fn next(&mut self) -> u64 {
+    let mut x = self.0;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    self.0 = x;
+    x
+  }
+
+  fn below(&mut self, bound: usize) -> usize {
+    (self.next() as usize) % bound
+  }
+}
+
+/// How many length-delimited containers `trade` writes.
+fn containers(trade: &PartialTrade) -> usize {
+  let mut count = 0;
+  if trade.sizes.is_some() {
+    count += 1;
+  }
+  if trade.price.is_some() {
+    count += 1;
+  }
+  if let Some(rows) = &trade.rows {
+    count += rows.len();
+  }
+  if let Some(parent) = &trade.parent {
+    count += 1 + containers(parent);
+  }
+  if let Some(legs) = &trade.legs {
+    for leg in legs {
+      count += 1 + containers(leg);
+    }
+  }
+  count
+}
+
+/// Builds a random partial trade that consumes up to `*left` containers, and at most `depth` levels
+/// deep. At the root (`depth == 10`) it consumes all of `*left`.
+fn random_trade(rng: &mut Rng, left: &mut usize, depth: usize) -> PartialTrade {
+  let mut part = PartialTrade::default();
+  if rng.below(2) == 0 {
+    part.id = Some(rng.next() as u32);
+  }
+  // Occasionally put a long payload so enclosing container lengths cross 128 bytes.
+  if rng.below(16) == 0 {
+    let len = 128 + rng.below(64);
+    part.raw = Some(Bytes::copy_from_slice(&[b'x'; 192][..len]));
+  } else if rng.below(3) == 0 {
+    let len = rng.below(12);
+    part.raw = Some(Bytes::copy_from_slice(&[b'a'; 12][..len]));
+  }
+  if *left > 0 && rng.below(3) == 0 {
+    *left -= 1;
+    let count = rng.below(5);
+    part.sizes = Some((0..count).map(|i| i as u32 + 1).collect());
+  }
+  if *left > 0 && rng.below(3) == 0 {
+    *left -= 1;
+    part.price = Some(PartialPrice {
+      amount: Some(-7),
+      scale: (rng.below(2) == 0).then_some(2),
+    });
+  }
+  if *left > 0 && rng.below(3) == 0 {
+    let take = (rng.below(6) + 1).min(*left);
+    *left -= take;
+    let rows = (0..take)
+      .map(|_| (0..rng.below(4)).map(|i| i as u32).collect())
+      .collect();
+    part.rows = Some(rows);
+  }
+  if *left > 0 && depth > 0 && rng.below(3) == 0 {
+    *left -= 1;
+    let mut sub = if *left == 0 {
+      0
+    } else {
+      rng.below((*left).min(12) + 1)
+    };
+    *left -= sub;
+    let child = random_trade(rng, &mut sub, depth - 1);
+    *left += sub;
+    part.parent = Some(Box::new(child));
+  }
+  if *left > 0 && depth > 0 {
+    let mut legs = Vec::new();
+    while *left > 0 && (depth == 10 || rng.below(4) != 0) {
+      *left -= 1;
+      let mut sub = if *left == 0 {
+        0
+      } else {
+        rng.below((*left).min(16) + 1)
+      };
+      *left -= sub;
+      let leg = random_trade(rng, &mut sub, depth - 1);
+      *left += sub;
+      legs.push(leg);
+    }
+    if !legs.is_empty() {
+      part.legs = Some(legs);
+    }
+  }
+  part
+}
+
+/// 10,000 random messages with up to 200 containers: the bytes are the same under `Global`, under
+/// an arena, and when the `n`-th request for the list of lengths is refused, for each `n`.
+#[test]
+fn a_list_that_ends() {
+  // Under Miri fewer messages run so each target finishes in time.
+  const MESSAGES: usize = if cfg!(miri) { 40 } else { 10_000 };
+  const BOUNDARIES: [usize; 14] = [0, 1, 15, 16, 17, 18, 20, 21, 24, 25, 32, 33, 48, 200];
+
+  let context = Context::default();
+  let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+  let mut slot = Vec::<MaybeUninit<u8>>::new();
+  let mut saw_refusal = false;
+
+  for i in 0..MESSAGES {
+    let target = BOUNDARIES.get(i).copied().unwrap_or_else(|| rng.below(201));
+    let mut left = target;
+    let message = random_trade(&mut rng, &mut left, 10);
+    assert_eq!(left, 0);
+    assert_eq!(containers(&message), target);
+
+    let expected = to_vec(&message, &context).expect("encoded");
+    let len = without_heap(|| encoded_len(&message, &context));
+    assert_eq!(len, expected.len());
+    if slot.len() < expected.len() {
+      slot.resize(expected.len(), MaybeUninit::uninit());
+    }
+
+    let arena = Arena::with_room(1 << 13, usize::MAX);
+    let same = without_heap(|| {
+      let written = encode_in(&message, &mut slot, &context, &arena)?;
+      Ok::<bool, EncodeError>(written == expected.as_slice())
+    });
+    assert_eq!(same, Ok(true), "case {i}");
+    assert!(arena.is_even());
+    assert!(
+      arena.given() <= 16 * target.saturating_sub(16),
+      "{} bytes for {target} containers",
+      arena.given()
+    );
+    let requests = arena.asked();
+    assert_eq!(requests > 0, target > 16);
+
+    for n in 0..=requests {
+      let room = if n == 0 { 64 } else { 1 << 13 };
+      let limited = Arena::with_room(room, n);
+      let same = without_heap(|| {
+        let written = encode_in(&message, &mut slot, &context, &limited)?;
+        Ok::<bool, EncodeError>(written == expected.as_slice())
+      });
+      assert_eq!(same, Ok(true), "case {i}, granting {n}");
+      assert!(limited.is_even(), "case {i}, granting {n}");
+      if n < requests {
+        saw_refusal = true;
+        // Once a length finds no room, the list ends and asks no more.
+        assert_eq!(limited.asked(), n + 1, "case {i}, granting {n}");
+      } else {
+        assert_eq!(limited.asked(), requests, "case {i}, granting {n}");
+      }
+    }
+
+    // Under `Global` too, refusing a length leaves the bytes the same.
+    if i < 64 || i.is_multiple_of(32) {
+      for n in 0..=requests {
+        let (same, asked) = heap_granting(n, || {
+          let written = encode(&message, &mut slot, &context)?;
+          Ok::<bool, EncodeError>(written == expected.as_slice())
+        });
+        assert_eq!(same, Ok(true), "Global case {i}, granting {n}");
+        if n < requests {
+          assert_eq!(asked, n + 1, "Global case {i}, granting {n}");
+        }
+      }
+    }
+
+    // `encode_to_in` and `append_in` with both unlimited and refusing length allocators.
+    if i < BOUNDARIES.len() || i.is_multiple_of(64) {
+      let mut raw_out = vec![0_u8; expected.len() + 8];
+      let zero = Arena::with_room(64, 0);
+      let count = without_heap(|| {
+        let mut out_slice = &mut raw_out[..];
+        encode_to_in(&message, &mut out_slice, &context, &zero)
+      });
+      assert_eq!(count, Ok(expected.len()), "encode_to_in case {i}");
+      assert_eq!(&raw_out[..expected.len()], expected.as_slice());
+      assert!(zero.is_even());
+
+      let buf_arena = Arena::with_room(expected.len().max(64) * 4 + 512, usize::MAX);
+      let mut vec_buf = Vec::new_in(&buf_arena);
+      let half = Arena::with_room(1 << 13, requests / 2);
+      let appended = without_heap(|| append_in(&message, &mut vec_buf, &context, &half));
+      assert_eq!(appended, Ok(()), "append_in Vec case {i}");
+      assert_eq!(vec_buf.as_slice(), expected.as_slice());
+      assert!(half.is_even());
+      drop(vec_buf);
+      assert!(buf_arena.is_even());
+
+      let mut bytes_buf = BytesMut::new_in(&buf_arena);
+      let zero = Arena::with_room(64, 0);
+      let appended = without_heap(|| append_in(&message, &mut bytes_buf, &context, &zero));
+      assert_eq!(appended, Ok(()), "append_in BytesMut case {i}");
+      assert_eq!(bytes_buf.as_slice(), expected.as_slice());
+      assert!(zero.is_even());
+      drop(bytes_buf);
+      assert!(buf_arena.is_even());
+    }
+  }
+  assert!(saw_refusal);
 }
