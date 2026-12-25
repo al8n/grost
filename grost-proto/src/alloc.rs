@@ -8,8 +8,8 @@
 //! | Under | is read |
 //! |---|---|
 //! | every allocator | what takes no memory: a number, a `bool`, a `char`, an enum, `&str`, `&[u8]`, and an `Option` of what is read under that allocator |
-//! | its own | `Vec<T, A>`, `Box<T, A>`, a map that borrows, as `Vec<(K, V), A>`, [`Numbers<'_, E, A>`], and the handles of packvec, such as `Utf8Bytes<A>` and `Bytes<A>` |
-//! | [`Global`] alone | `String`, `Box<str>`, `Cow`, `Rc`, `Arc`, `BTreeMap` and `BTreeSet`, for which stable Rust takes no allocator |
+//! | its own | `Vec<T, A>`, `Box<T, A>`, a map that borrows, as `Vec<(K, V), A>`, [`Numbers<'_, E, A>`], the handles of packvec (such as `Utf8Bytes<A>`, `Bytes<A>` and `packvec::Vec<T, S, A>` under `list(..)`), and `cower::Cow` under the allocator of its policy's owned type |
+//! | [`Global`] alone | `String`, `Box<str>`, `Cow`, `Rc`, `Arc`, `BTreeMap`, `BTreeSet` and `bytes::Bytes`, for which stable Rust or the crate takes no allocator |
 //!
 //! A borrowed shape is read under an allocator exactly where the type that owns is. So the message
 //! of a `String` has none in an arena, though the text itself would be lent.
