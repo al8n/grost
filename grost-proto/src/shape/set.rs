@@ -2,11 +2,9 @@ use std::{collections::BTreeSet, vec::Vec};
 
 use crate::{
   alloc::{Allocator, Global},
-  codec::{
-    Decode, Each, EachRef, Encode, Grow, PartialDecode, PartialEncode, Put, ReadList, Whole,
-  },
-  context::{DecodeCx, Flags, SizeCx, WriteCx},
-  error::{CompleteError, DecodeError, DecodeErrorKind, Edited, EncodeError},
+  codec::{Decode, Each, EachRef, Grow, PartialDecode, Put, ReadList},
+  context::{DecodeCx, Flags},
+  error::{CompleteError, DecodeError, DecodeErrorKind, Edited},
   flavor::Flavor,
   limits::Budget,
   marker::{KeyMarker, SetMarker, Wire},
@@ -21,36 +19,52 @@ use crate::{
 /// the parameter for its allocator, with a comma in front, where it has one.
 macro_rules! written_set {
   ([$($alloc:tt)*] $ty:ty) => {
-    impl<F: Flavor, M: Wire<F>, T: Encode<F, M> $($alloc)*> Encode<F, SetMarker<M>> for $ty {
-      fn encoded_len(&self, cx: &mut SizeCx<'_, F>) -> usize {
-        F::list_len::<M, T, _, _>(self.iter(), &Whole, cx)
+    impl<
+      F: $crate::flavor::Flavor,
+      M: $crate::marker::Wire<F>,
+      T: $crate::codec::Encode<F, M> $($alloc)*
+    > $crate::codec::Encode<F, $crate::marker::SetMarker<M>> for $ty
+    {
+      fn encoded_len(&self, cx: &mut $crate::context::SizeCx<'_, F>) -> usize {
+        F::list_len::<M, T, _, _>(self.iter(), &$crate::codec::Whole, cx)
       }
 
       fn encode(
         &self,
         out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
-        F::write_list::<M, T, _, _>(self.iter(), &Whole, out, cx)
+        cx: &mut $crate::context::WriteCx<'_, F>,
+      ) -> ::core::result::Result<(), $crate::error::EncodeError> {
+        F::write_list::<M, T, _, _>(self.iter(), &$crate::codec::Whole, out, cx)
       }
     }
 
-    impl<F: Flavor, M: Wire<F>, T: Encode<F, M> $($alloc)*> PartialEncode<F, SetMarker<M>> for $ty {
-      fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, F>) -> usize {
-        <Self as Encode<F, SetMarker<M>>>::encoded_len(self, cx)
+    impl<
+      F: $crate::flavor::Flavor,
+      M: $crate::marker::Wire<F>,
+      T: $crate::codec::Encode<F, M> $($alloc)*
+    > $crate::codec::PartialEncode<F, $crate::marker::SetMarker<M>> for $ty
+    {
+      fn partial_encoded_len(
+        &self,
+        _: &(),
+        cx: &mut $crate::context::SizeCx<'_, F>,
+      ) -> usize {
+        <Self as $crate::codec::Encode<F, $crate::marker::SetMarker<M>>>::encoded_len(self, cx)
       }
 
       fn partial_encode(
         &self,
         _: &(),
         out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
-        <Self as Encode<F, SetMarker<M>>>::encode(self, out, cx)
+        cx: &mut $crate::context::WriteCx<'_, F>,
+      ) -> ::core::result::Result<(), $crate::error::EncodeError> {
+        <Self as $crate::codec::Encode<F, $crate::marker::SetMarker<M>>>::encode(self, out, cx)
       }
     }
   };
 }
+#[cfg(feature = "std")]
+pub(crate) use written_set;
 written_set!([, A: Allocator] Vec<T, A>);
 written_set!([] BTreeSet<T>);
 

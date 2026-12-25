@@ -113,6 +113,9 @@ pub enum DecodeErrorKind {
   /// Messages stand inside each other more deeply than the limit allows, or selectors do.
   #[error("messages are nested more deeply than the limit allows")]
   DepthLimit,
+  /// A container with a fixed capacity has no room for so many elements.
+  #[error("a container with a fixed capacity has no room for so many elements")]
+  CapacityExceeded,
   /// The elements of containers need more memory than the limit allows.
   #[error("elements need more memory than the limit allows")]
   MemoryLimit,

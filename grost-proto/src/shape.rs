@@ -27,6 +27,9 @@ use crate::{
 };
 
 mod argument;
+mod array;
+#[cfg(feature = "std")]
+mod hash;
 pub(crate) mod leaf;
 pub(crate) mod list;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -36,6 +39,10 @@ mod packed;
 pub(crate) mod pointer;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod set;
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) mod slice_ptr;
+#[cfg(feature = "std")]
+pub(crate) mod table;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;
 #[cfg(any(feature = "std", feature = "alloc"))]
