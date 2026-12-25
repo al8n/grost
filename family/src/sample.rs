@@ -14,7 +14,8 @@ use grost_proto::{
   context::DecodeCx,
   error::{CompleteError, DecodeError, Edited},
   groto::{
-    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, WriteFields,
+    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, Whole,
+    WriteFields,
     field::{Form, Head, finish_field, finish_field_ref, null_element, read_fields},
     stream::StreamIds,
   },
@@ -319,9 +320,11 @@ fn field_of(key: Key) -> Option<(SampleIndex, Form)> {
   }
 }
 
-impl WriteFields for Sample {
+impl Whole for Sample {
   type Selector = SampleSelector;
+}
 
+impl WriteFields<SampleSelector> for Sample {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &SampleSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -350,9 +353,11 @@ impl WriteFields for Sample {
   }
 }
 
-impl WriteFields for PartialSample {
+impl Whole for PartialSample {
   type Selector = SampleSelector;
+}
 
+impl WriteFields<SampleSelector> for PartialSample {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &SampleSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -381,9 +386,11 @@ impl WriteFields for PartialSample {
   }
 }
 
-impl WriteFields for SampleRef<'_> {
+impl Whole for SampleRef<'_> {
   type Selector = SampleSelector;
+}
 
+impl WriteFields<SampleSelector> for SampleRef<'_> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &SampleSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -413,9 +420,11 @@ impl WriteFields for SampleRef<'_> {
   }
 }
 
-impl WriteFields for PartialSampleRef<'_> {
+impl Whole for PartialSampleRef<'_> {
   type Selector = SampleSelector;
+}
 
+impl WriteFields<SampleSelector> for PartialSampleRef<'_> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &SampleSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {

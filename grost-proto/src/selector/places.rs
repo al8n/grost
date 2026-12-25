@@ -75,6 +75,19 @@ impl<const BYTES: usize> Places<BYTES> {
     self
   }
 
+  /// Whether every place in this set is also in `wider`.
+  #[inline]
+  pub const fn is_subset_of(self, wider: Self) -> bool {
+    let mut i = 0;
+    while i < BYTES {
+      if self.0[i] & !wider.0[i] != 0 {
+        return false;
+      }
+      i += 1;
+    }
+    true
+  }
+
   /// Whether no place is in the set.
   #[inline]
   pub const fn is_none(self) -> bool {

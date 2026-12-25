@@ -9,7 +9,8 @@ use grost_proto::{
   context::DecodeCx,
   error::{CompleteError, DecodeError, Edited},
   groto::{
-    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, WriteFields,
+    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, Whole,
+    WriteFields,
     field::{Form, Head, finish_field, finish_field_ref, null_element, read_fields},
     stream::StreamIds,
   },
@@ -102,12 +103,12 @@ grost_proto::borrowed_shape! {
 
 grost_proto::message_selector! {
   /// What is wanted of a [`Comment`].
-  tagged pub CommentSelector [] CommentIndex 1 {
-    id want_id set_id: <u32 as Selectable>::Selector = Id 0,
-    text want_text set_text: <Utf8Bytes as Selectable>::Selector = Text 1,
-    marks want_marks set_marks: <Vec<u32> as Selectable>::Selector = Marks 2,
-    replies want_replies set_replies: <Vec<Comment> as Selectable>::Selector = Replies 3,
-    quoted want_quoted set_quoted: <Option<Box<Comment>> as Selectable>::Selector = Quoted 4,
+  tagged pub CommentSelector [; A] CommentIndex 1 {
+    id want_id set_id set_id_in: <u32 as Selectable>::Selector = Id 0,
+    text want_text set_text set_text_in: <Utf8Bytes as Selectable>::Selector = Text 1,
+    marks want_marks set_marks set_marks_in: <Vec<u32> as Selectable>::Selector = Marks 2,
+    replies want_replies set_replies set_replies_in: CommentSelector<A> = Replies 3,
+    quoted want_quoted set_quoted set_quoted_in: CommentSelector<A> = Quoted 4,
   }
 }
 
@@ -240,9 +241,11 @@ fn field_of(key: Key) -> Option<(CommentIndex, Form)> {
   }
 }
 
-impl WriteFields for Comment {
+impl Whole for Comment {
   type Selector = CommentSelector;
+}
 
+impl WriteFields<CommentSelector> for Comment {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &CommentSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -261,9 +264,11 @@ impl WriteFields for Comment {
   }
 }
 
-impl WriteFields for PartialComment {
+impl Whole for PartialComment {
   type Selector = CommentSelector;
+}
 
+impl WriteFields<CommentSelector> for PartialComment {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &CommentSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -282,9 +287,11 @@ impl WriteFields for PartialComment {
   }
 }
 
-impl WriteFields for CommentRef<'_> {
+impl Whole for CommentRef<'_> {
   type Selector = CommentSelector;
+}
 
+impl WriteFields<CommentSelector> for CommentRef<'_> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &CommentSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -304,9 +311,11 @@ impl WriteFields for CommentRef<'_> {
   }
 }
 
-impl WriteFields for PartialCommentRef<'_> {
+impl Whole for PartialCommentRef<'_> {
   type Selector = CommentSelector;
+}
 
+impl WriteFields<CommentSelector> for PartialCommentRef<'_> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &CommentSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {

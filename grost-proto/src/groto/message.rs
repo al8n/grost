@@ -119,13 +119,18 @@ impl<T: PartialBody<S> + ?Sized, S> Body for Projection<'_, T, S> {
   }
 }
 
-/// A message in one of its shapes, as its fields are written. [`Body`] and [`PartialBody`] come from it,
-/// so a shape that has it needs nothing else to be written.
+/// What *everything* is for a shape, for whoever writes it whole.
 #[doc(hidden)]
-pub trait WriteFields {
-  /// The selector of the message.
+pub trait Whole {
+  /// The selector whose [`ALL`](Selector::ALL) writes every field of this shape.
   type Selector: Selector;
+}
 
+/// A message in one of its shapes, as its fields are written through a selector `S`. [`Body`] and
+/// [`PartialBody`] come from [`Whole`] and this trait, so a shape that has both needs nothing else
+/// to be written.
+#[doc(hidden)]
+pub trait WriteFields<S> {
   /// Hands each field to `to`, in the order of the tags, with what `sel` wants of it.
   ///
   /// It runs twice: the first pass adds up the lengths, and the second one writes. So it has to do the
@@ -134,7 +139,7 @@ pub trait WriteFields {
   /// # Errors
   ///
   /// The first one of `to`.
-  fn write_fields<P: Pass>(&self, sel: &Self::Selector, to: &mut P) -> Result<(), P::Stop>;
+  fn write_fields<P: Pass>(&self, sel: &S, to: &mut P) -> Result<(), P::Stop>;
 }
 
 mod sealed {
@@ -201,18 +206,20 @@ pub trait Pass: sealed::Sealed {
     C: EachEntry<K, V> + ?Sized;
 }
 
-impl<T: WriteFields + ?Sized> Body for T {
+impl<T: Whole + WriteFields<<T as Whole>::Selector> + ?Sized> Body for T {
   fn body_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
-    self.partial_body_len(&T::Selector::ALL, cx)
+    let mut pass = Measure { len: 0, cx };
+    let Ok(()) = self.write_fields(&<T as Whole>::Selector::ALL, &mut pass);
+    pass.len
   }
 
   fn encode_body(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
-    self.partial_encode_body(&T::Selector::ALL, out, cx)
+    self.write_fields(&<T as Whole>::Selector::ALL, &mut Write { out, cx })
   }
 }
 
-impl<T: WriteFields + ?Sized> PartialBody<T::Selector> for T {
-  fn partial_body_len(&self, sel: &T::Selector, cx: &mut SizeCx<'_, Groto>) -> usize {
+impl<T: Body + WriteFields<S> + ?Sized, S: Selector> PartialBody<S> for T {
+  fn partial_body_len(&self, sel: &S, cx: &mut SizeCx<'_, Groto>) -> usize {
     let mut pass = Measure { len: 0, cx };
     let Ok(()) = self.write_fields(sel, &mut pass);
     pass.len
@@ -220,7 +227,7 @@ impl<T: WriteFields + ?Sized> PartialBody<T::Selector> for T {
 
   fn partial_encode_body(
     &self,
-    sel: &T::Selector,
+    sel: &S,
     out: &mut Out<'_>,
     cx: &mut WriteCx<'_, Groto>,
   ) -> Result<(), EncodeError> {
@@ -447,6 +454,18 @@ macro_rules! groto_codec {
 
     $crate::groto_codec! { write [$($generics)*] $message as $message; $($rest)* }
   };
+  (message [$($generics:tt)*] $message:ty as [$($sel:tt)*] $marker:ty; $($rest:tt)*) => {
+    #[allow(single_use_lifetimes)]
+    impl<$($generics)*> $crate::shape::Encodable<$crate::groto::Groto> for $message {
+      type Value = $crate::marker::ObjectMarker<Self>;
+      type Single = $crate::marker::ObjectMarker<Self>;
+      type Element = $crate::marker::ObjectMarker<Self>;
+      const STREAM_ELEMENT: ::core::option::Option<$crate::groto::WireType> =
+        ::core::option::Option::None;
+    }
+
+    $crate::groto_codec! { write [$($generics)* $($sel)*] $message as $marker; $($rest)* }
+  };
   (
     shapes [$($generics:tt)*] $a:lifetime
       $message:ty = $part:ty, $lent:ty, $lent_part:ty;
@@ -459,6 +478,37 @@ macro_rules! groto_codec {
   };
   (
     shapes [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $a:lifetime
+      $message:ty = $part:ty, $lent:ty, $lent_part:ty;
+    $($rest:tt)*
+  ) => {
+    $crate::groto_codec! {
+      @shape [$($generics)*] $(for [$($reader)*])? in $alloc: $a $message = $part, $lent, $lent_part;
+      read [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $message as $message;
+      write [$($generics)*] $part as $message;
+      read_part [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $part as $message;
+      write [$a, $($generics)*] $lent as $message;
+      write [$a, $($generics)*] $lent_part as $message;
+      $($rest)*
+    }
+  };
+  (
+    shapes [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $a:lifetime
+      $message:ty = $part:ty, $lent:ty, $lent_part:ty
+      as [$($sel:tt)*] $marker:ty;
+    $($rest:tt)*
+  ) => {
+    $crate::groto_codec! {
+      @shape [$($generics)*] $(for [$($reader)*])? in $alloc: $a $message = $part, $lent, $lent_part;
+      read [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $message as $message;
+      write [$($generics)* $($sel)*] $part as $marker;
+      read_part [$a, $($generics)* $($sel)*] for [$($($reader)*)?] in $alloc: $a $part as $marker;
+      write [$a, $($generics)* $($sel)*] $lent as $marker;
+      write [$a, $($generics)* $($sel)*] $lent_part as $marker;
+      $($rest)*
+    }
+  };
+  (
+    @shape [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $a:lifetime
       $message:ty = $part:ty, $lent:ty, $lent_part:ty;
     $($rest:tt)*
   ) => {
@@ -565,14 +615,7 @@ macro_rules! groto_codec {
       }
     }
 
-    $crate::groto_codec! {
-      read [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $message as $message;
-      write [$($generics)*] $part as $message;
-      read_part [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $part as $message;
-      write [$a, $($generics)*] $lent as $message;
-      write [$a, $($generics)*] $lent_part as $message;
-      $($rest)*
-    }
+    $crate::groto_codec! { $($rest)* }
   };
   (write [$($generics:tt)*] $shape:ty as $message:ty; $($rest:tt)*) => {
     // `shapes` gives the lifetime of the input to each of these, and an impl can name it once alone.

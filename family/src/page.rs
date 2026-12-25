@@ -9,7 +9,8 @@ use grost_proto::{
   context::DecodeCx,
   error::{CompleteError, DecodeError, Edited},
   groto::{
-    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, WriteFields,
+    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, Whole,
+    WriteFields,
     field::{Form, Head, finish_field, finish_field_ref, list_form, read_fields, value_form},
     stream::StreamIds,
   },
@@ -98,11 +99,11 @@ grost_proto::borrowed_shape! {
 
 grost_proto::message_selector! {
   /// What is wanted of a [`Page`].
-  tagged pub PageSelector [S] PageIndex 1 {
-    items want_items set_items: S = Items 0,
-    maybe want_maybe set_maybe: S = Maybe 1,
-    first want_first set_first: S = First 2,
-    feed want_feed set_feed: S = Feed 3,
+  tagged pub PageSelector [S; A] PageIndex 1 {
+    items want_items set_items set_items_in: S = Items 0,
+    maybe want_maybe set_maybe set_maybe_in: S = Maybe 1,
+    first want_first set_first set_first_in: S = First 2,
+    feed want_feed set_feed set_feed_in: S = Feed 3,
   }
 }
 
@@ -225,9 +226,11 @@ fn field_of<T: EncodeParam<Scope, Groto>>(key: Key) -> Option<(PageIndex, Form)>
   form.map(|form| (field, form))
 }
 
-impl<T: EncodeParam<Scope, Groto>> WriteFields for Page<T> {
+impl<T: EncodeParam<Scope, Groto>> Whole for Page<T> {
   type Selector = PageSelector<T::Selector>;
+}
 
+impl<T: EncodeParam<Scope, Groto>> WriteFields<PageSelector<T::Selector>> for Page<T> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
@@ -248,9 +251,11 @@ impl<T: EncodeParam<Scope, Groto>> WriteFields for Page<T> {
   }
 }
 
-impl<T: Param<Scope, Groto>> WriteFields for PartialPage<T> {
+impl<T: Param<Scope, Groto>> Whole for PartialPage<T> {
   type Selector = PageSelector<T::Selector>;
+}
 
+impl<T: Param<Scope, Groto>> WriteFields<PageSelector<T::Selector>> for PartialPage<T> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
@@ -275,9 +280,11 @@ impl<T: Param<Scope, Groto>> WriteFields for PartialPage<T> {
   }
 }
 
-impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for PageRef<'a, T> {
+impl<'a, T: Param<Scope, Groto> + 'a> Whole for PageRef<'a, T> {
   type Selector = PageSelector<T::Selector>;
+}
 
+impl<'a, T: Param<Scope, Groto> + 'a> WriteFields<PageSelector<T::Selector>> for PageRef<'a, T> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
@@ -299,9 +306,13 @@ impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for PageRef<'a, T> {
   }
 }
 
-impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for PartialPageRef<'a, T> {
+impl<'a, T: Param<Scope, Groto> + 'a> Whole for PartialPageRef<'a, T> {
   type Selector = PageSelector<T::Selector>;
+}
 
+impl<'a, T: Param<Scope, Groto> + 'a> WriteFields<PageSelector<T::Selector>>
+  for PartialPageRef<'a, T>
+{
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,

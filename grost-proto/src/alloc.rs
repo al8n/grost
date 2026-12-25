@@ -22,9 +22,10 @@
 //! because std has no stable function there that could say so. A `Clone` does too, by its form.
 //! [`to_owned_shape`](crate::shape::IntoOwnedShape::to_owned_shape) is the copy that answers.
 //!
-//! A selector asks [`Global`] alone and ends the process for each part of a message inside another
-//! one that it has. A writer takes the caller's allocator for lengths behind the sixteenth, and
-//! where that gives none the list ends with no error.
+//! A writer takes the caller's allocator for lengths behind the sixteenth, and where that gives
+//! none the list ends with no error. A selector and its report take their memory from the
+//! allocator named in [`selector::decode_in`](crate::groto::selector::decode_in) or in its
+//! setters, and answer where there is none.
 //!
 //! # For a container of another crate
 //!
@@ -60,5 +61,19 @@ mod sealed {
 
   impl<T, S: packvec::InlineSize, A: packvec::Allocator> Of for packvec::Vec<T, S, A> {
     type Alloc = A;
+  }
+}
+
+/// The default allocator as a value, under both heap and no-heap builds.
+#[doc(hidden)]
+#[inline]
+pub fn global() -> Global {
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  {
+    Global
+  }
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  {
+    Global::default()
   }
 }

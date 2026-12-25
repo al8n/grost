@@ -21,7 +21,7 @@ use grost_proto::{
   error::DecodeErrorKind,
   groto::{
     Context, Projection, decode, partial_decode,
-    selector::{self, WireSelector},
+    selector::{self, ReadSelector},
     to_vec,
   },
 };
@@ -29,7 +29,7 @@ use libfuzzer_sys::fuzz_target;
 use packvec::Utf8Bytes;
 
 /// The selector that `pick` names among those of `selectors`, each as it is on the wire.
-fn choose<S: WireSelector>(selectors: &[&[u8]], pick: u8) -> S {
+fn choose<S: ReadSelector>(selectors: &[&[u8]], pick: u8) -> S {
   let bytes = selectors[usize::from(pick) % selectors.len()];
   let (sel, unknown) = selector::decode(bytes, &Context::default()).expect("a selector");
   assert!(unknown.is_none());
