@@ -129,8 +129,8 @@ mod owned {
     shape::{IntoOwnedList, IntoOwnedShape, list::push},
   };
 
-  /// Matches packvec's shared vector header layout so room for the header is charged and reserved
-  /// together with the elements in one allocation.
+  /// Local mirror of packvec's private shared-vector header layout (strong count, base pointer,
+  /// length, capacity, and allocator) used to charge and reserve header room alongside elements.
   #[repr(C)]
   struct Header<T, A> {
     _strong: usize,
@@ -141,6 +141,18 @@ mod owned {
   }
 
   /// Spare slots of `T` that always hold an aligned [`Header`] at the tail of a `Vec<T, A>`.
+  ///
+  /// Because `packvec` 0.2 does not expose its shared-vector header layout publicly, this estimate
+  /// mirrors that private struct directly. If a future `packvec` release grows the header (in size
+  /// or alignment), `header_room` underestimates the spare tail capacity: `try_from_shared_vec`
+  /// then cannot place the header in the vector's tail and falls back to a second allocation request
+  /// that was not reserved up front, which can also fail with a spurious `OutOfMemory` under a
+  /// tight arena. Conversely, if the header shrinks, `header_room` over-reserves and over-charges
+  /// the memory limit, which can cause a spurious `MemoryLimit` or `OutOfMemory` refusal.
+  ///
+  /// The integration test `packvec_header_room_one_request_per_alignment` checks that decoding a
+  /// `packvec::Vec<T, S, A>` list makes exactly one allocation request for elements of each
+  /// alignment so header growth in a newer `packvec` turns that test red.
   const fn header_room<T, A>() -> usize {
     if size_of::<T>() == 0 {
       return 0;
