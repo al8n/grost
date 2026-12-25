@@ -1,5 +1,7 @@
 //! Why a value could not be written, and why an input was refused.
 
+use core::alloc::AllocError;
+
 mod decode;
 mod encode;
 
@@ -27,16 +29,26 @@ impl Incomplete {
   }
 }
 
-/// Why a partial value could not be completed.
+/// Why a value could not go to a part of itself, or back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum CompleteError {
   /// It lacks a field that may not be null.
   #[error(transparent)]
   Incomplete(#[from] Incomplete),
-  /// The whole value takes more memory than the partial one did, by more than the budget has left.
-  #[error("the whole value takes more memory than the limit allows")]
+  /// The new value takes more memory than the old one did, by more than the budget has left.
+  #[error("the new value takes more memory than the limit allows")]
   MemoryLimit,
+  /// The allocator gave no memory. The limit had allowed it.
+  #[error("the allocator gave no memory")]
+  OutOfMemory,
+}
+
+impl From<AllocError> for CompleteError {
+  #[inline]
+  fn from(_: AllocError) -> Self {
+    Self::OutOfMemory
+  }
 }
 
 /// A borrowed message was changed after it was decoded, so nothing can be let go of it.

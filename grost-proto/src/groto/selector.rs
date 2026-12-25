@@ -205,8 +205,7 @@ impl UnknownPart {
     at: usize,
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<(), DecodeError> {
-    cx.budget()
-      .make_room(&mut self.bytes, selector.len(), 0, at)?;
+    cx.budget().make_room(&mut self.bytes, selector.len(), at)?;
     self.bytes.extend_from_slice(selector);
     Ok(())
   }
@@ -223,7 +222,7 @@ impl UnknownPart {
   ) -> Result<(), DecodeError> {
     let (first, second) = last.lens();
     let len = first + second;
-    cx.budget().make_room(&mut self.bytes, len, 0, at)?;
+    cx.budget().make_room(&mut self.bytes, len, at)?;
     let end = self.bytes.len();
     self.bytes.resize(end + len, 0);
     self.bytes.copy_within(start..end, start + len);
