@@ -8,7 +8,7 @@
 use core::fmt;
 
 use crate::{
-  alloc::Global,
+  alloc::{Allocator, Global},
   error::{DecodeError, EncodeError},
   flavor::Flavor,
   limits::{Budget, Limits},
@@ -143,16 +143,38 @@ impl AsRef<Common> for Common {
 #[derive(Debug)]
 pub struct SizeCx<'c, F: Flavor> {
   context: &'c F::Context,
-  lengths: Lengths,
+  lengths: Lengths<'c>,
 }
 
 impl<'c, F: Flavor> SizeCx<'c, F> {
-  /// A first pass that has seen nothing.
+  /// A first pass that has seen nothing, over the default allocator.
   #[inline]
   pub fn new(context: &'c F::Context) -> Self {
     Self {
       context,
       lengths: Lengths::new(),
+    }
+  }
+
+  /// A first pass that has seen nothing, whose list of lengths behind the sixteenth takes its
+  /// memory from `alloc`.
+  ///
+  /// Where `alloc` gives no memory, the list ends there with no error, and the second pass turns
+  /// each length behind it to the front of its content.
+  #[inline]
+  pub fn new_in(context: &'c F::Context, alloc: &'c dyn Allocator) -> Self {
+    Self {
+      context,
+      lengths: Lengths::new_in(alloc),
+    }
+  }
+
+  /// A first pass that keeps no lengths, for counting bytes alone.
+  #[inline]
+  pub(crate) fn counting(context: &'c F::Context) -> Self {
+    Self {
+      context,
+      lengths: Lengths::counting(),
     }
   }
 
@@ -179,7 +201,7 @@ impl<'c, F: Flavor> SizeCx<'c, F> {
 #[derive(Debug)]
 pub struct WriteCx<'c, F: Flavor> {
   context: &'c F::Context,
-  lengths: Option<Lengths>,
+  lengths: Option<Lengths<'c>>,
 }
 
 impl<'c, F: Flavor> WriteCx<'c, F> {
@@ -216,7 +238,8 @@ impl<'c, F: Flavor> WriteCx<'c, F> {
     self.context
   }
 
-  /// The next length that the first pass measured. `None` without one, and in a build without a heap.
+  /// The next length that the first pass measured. `None` without one, in a build without a heap,
+  /// or behind a length whose room the allocator refused.
   ///
   /// # Errors
   ///

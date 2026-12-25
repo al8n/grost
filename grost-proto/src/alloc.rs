@@ -22,9 +22,9 @@
 //! because std has no stable function there that could say so. A `Clone` does too, by its form.
 //! [`to_owned_shape`](crate::shape::IntoOwnedShape::to_owned_shape) is the copy that answers.
 //!
-//! Two things ask [`Global`] alone and end the process too. A selector does for each part of a
-//! message inside another one that it has, and a writer for the lengths of a message with more than
-//! 16 containers.
+//! A selector asks [`Global`] alone and ends the process for each part of a message inside another
+//! one that it has. A writer takes the caller's allocator for lengths behind the sixteenth, and
+//! where that gives none the list ends with no error.
 //!
 //! # For a container of another crate
 //!

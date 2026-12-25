@@ -14,7 +14,7 @@ use super::{
   stream::{self, StreamIds},
 };
 use crate::{
-  alloc::Global,
+  alloc::{Allocator, Global},
   codec::{EachEntry, EachRef, Encode, PartialEncode},
   context::{DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError, NoRoom},
@@ -732,11 +732,11 @@ impl<A> DecodeCx<'_, Groto, A> {
 }
 
 /// The first pass: how long the message is, and what the second pass takes over.
-fn first_pass<'c, T: Body + ?Sized>(
+#[inline]
+fn measure<'c, T: Body + ?Sized>(
   message: &T,
-  context: &'c Context,
+  mut sizes: SizeCx<'c, Groto>,
 ) -> (usize, SizeCx<'c, Groto>) {
-  let mut sizes = SizeCx::new(context);
   let len = message.body_len(&mut sizes);
   (len, sizes)
 }
@@ -765,6 +765,7 @@ pub(super) fn exactly(
 }
 
 /// The second pass, over an `out` as [`exactly`] wants it.
+#[inline]
 fn second_pass<T: Body + ?Sized>(
   message: &T,
   len: usize,
@@ -776,9 +777,22 @@ fn second_pass<T: Body + ?Sized>(
   cx.finish()
 }
 
-/// How many bytes the message takes.
+/// How many bytes the message takes. It keeps no list of lengths, and asks no allocator.
 pub fn encoded_len<T: Body + ?Sized>(message: &T, context: &Context) -> usize {
-  first_pass(message, context).0
+  let mut sizes = SizeCx::counting(context);
+  message.body_len(&mut sizes)
+}
+
+#[inline]
+fn encode_with<'b, T: Body + ?Sized>(
+  message: &T,
+  out: &'b mut [MaybeUninit<u8>],
+  sizes: SizeCx<'_, Groto>,
+) -> Result<&'b mut [u8], EncodeError> {
+  let (len, sizes) = measure(message, sizes);
+  let room = out.len();
+  let memory = out.get_mut(..len).ok_or(NoRoom::new(len, room))?;
+  Out::fill(memory, |out| second_pass(message, len, sizes, out))
 }
 
 /// Writes the message to the front of `out`, and gives back what was written.
@@ -793,10 +807,37 @@ pub fn encode<'b, T: Body + ?Sized>(
   out: &'b mut [MaybeUninit<u8>],
   context: &Context,
 ) -> Result<&'b mut [u8], EncodeError> {
-  let (len, sizes) = first_pass(message, context);
-  let room = out.len();
-  let memory = out.get_mut(..len).ok_or(NoRoom::new(len, room))?;
-  Out::fill(memory, |out| second_pass(message, len, sizes, out))
+  encode_with(message, out, SizeCx::new(context))
+}
+
+/// As [`encode`], where lengths behind the sixteenth take their memory from `alloc`. Refused
+/// memory is no error: the bytes stay the same.
+///
+/// # Errors
+///
+/// As for [`encode`].
+pub fn encode_in<'b, T: Body + ?Sized>(
+  message: &T,
+  out: &'b mut [MaybeUninit<u8>],
+  context: &Context,
+  alloc: &dyn Allocator,
+) -> Result<&'b mut [u8], EncodeError> {
+  encode_with(message, out, SizeCx::new_in(context, alloc))
+}
+
+#[inline]
+fn encode_to_with<T: Body + ?Sized, B: ChunkMut + ?Sized>(
+  message: &T,
+  out: &mut B,
+  sizes: SizeCx<'_, Groto>,
+) -> Result<usize, EncodeError> {
+  let (len, sizes) = measure(message, sizes);
+  let buffer = out.buffer_mut();
+  let room = buffer.len();
+  let memory = buffer.get_mut(..len).ok_or(NoRoom::new(len, room))?;
+  Out::fill(memory, |out| second_pass(message, len, sizes, out))?;
+  out.advance_mut(len);
+  Ok(len)
 }
 
 /// Writes the message into a buffer of the caller's, advances it, and says by how much.
@@ -810,13 +851,32 @@ pub fn encode_to<T: Body + ?Sized, B: ChunkMut + ?Sized>(
   out: &mut B,
   context: &Context,
 ) -> Result<usize, EncodeError> {
-  let (len, sizes) = first_pass(message, context);
-  let buffer = out.buffer_mut();
-  let room = buffer.len();
-  let memory = buffer.get_mut(..len).ok_or(NoRoom::new(len, room))?;
-  Out::fill(memory, |out| second_pass(message, len, sizes, out))?;
-  out.advance_mut(len);
-  Ok(len)
+  encode_to_with(message, out, SizeCx::new(context))
+}
+
+/// As [`encode_to`], where lengths behind the sixteenth take their memory from `alloc`. Refused
+/// memory is no error: the bytes stay the same.
+///
+/// # Errors
+///
+/// As for [`encode_to`].
+pub fn encode_to_in<T: Body + ?Sized, B: ChunkMut + ?Sized>(
+  message: &T,
+  out: &mut B,
+  context: &Context,
+  alloc: &dyn Allocator,
+) -> Result<usize, EncodeError> {
+  encode_to_with(message, out, SizeCx::new_in(context, alloc))
+}
+
+#[inline]
+fn append_with<T: Body + ?Sized, B: Tail + ?Sized>(
+  message: &T,
+  buf: &mut B,
+  sizes: SizeCx<'_, Groto>,
+) -> Result<(), EncodeError> {
+  let (len, sizes) = measure(message, sizes);
+  Out::append(buf, len, |out| second_pass(message, len, sizes, out))
 }
 
 /// Writes the message behind what `buf` holds.
@@ -831,12 +891,27 @@ pub fn append<T: Body + ?Sized, B: Tail + ?Sized>(
   buf: &mut B,
   context: &Context,
 ) -> Result<(), EncodeError> {
-  let (len, sizes) = first_pass(message, context);
-  Out::append(buf, len, |out| second_pass(message, len, sizes, out))
+  append_with(message, buf, SizeCx::new(context))
+}
+
+/// As [`append`], where lengths behind the sixteenth take their memory from `alloc`. Refused
+/// memory for those lengths is no error: the bytes stay the same. The buffer itself still grows in
+/// its own allocator.
+///
+/// # Errors
+///
+/// As for [`append`].
+pub fn append_in<T: Body + ?Sized, B: Tail + ?Sized>(
+  message: &T,
+  buf: &mut B,
+  context: &Context,
+  alloc: &dyn Allocator,
+) -> Result<(), EncodeError> {
+  append_with(message, buf, SizeCx::new_in(context, alloc))
 }
 
 /// The message in a vector of its own, over the default allocator. For one over another allocator
-/// make it, and call [`append`].
+/// make it, and call [`append_in`].
 ///
 /// # Errors
 ///
