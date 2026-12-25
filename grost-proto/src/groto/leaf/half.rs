@@ -43,3 +43,34 @@ number_shape!(
   ScalarMarker<f16, Varint>,
   ScalarMarker<f16, Fixed16>
 );
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::{
+    codec::{Decode, Encode},
+    context::{DecodeCx, SizeCx, WriteCx},
+    groto::{Context, Out, Reader},
+  };
+
+  #[test]
+  fn core_only_round_trip() {
+    let context = Context::default();
+    let value = f16::from_f32(1.5);
+    let mut buf = [0_u8; 8];
+    let mut sizes = SizeCx::new(&context);
+    let len = <f16 as Encode<Groto, ScalarMarker<f16, Varint>>>::encoded_len(&value, &mut sizes);
+    assert_eq!(len, 2);
+    let mut wcx = WriteCx::after(sizes).unwrap();
+    let mut out = Out::new(&mut buf[..len]);
+    <f16 as Encode<Groto, ScalarMarker<f16, Varint>>>::encode(&value, &mut out, &mut wcx).unwrap();
+    wcx.finish().unwrap();
+    assert_eq!(&buf[..len], &[0x80, 0x7c]);
+    let decoded = <f16 as Decode<'_, Groto, ScalarMarker<f16, Varint>>>::decode(
+      &mut Reader::new(&buf[..len]),
+      &mut DecodeCx::new(&context),
+    )
+    .unwrap();
+    assert_eq!(decoded.to_bits(), value.to_bits());
+  }
+}

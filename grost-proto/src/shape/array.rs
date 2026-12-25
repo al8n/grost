@@ -218,3 +218,81 @@ mod owned {
 
   list_shape!([, const N: usize, A: Allocator + Clone] [T; N], A, []);
 }
+
+#[cfg(test)]
+mod tests {
+  use crate::{
+    codec::{Decode, Encode},
+    context::{DecodeCx, SizeCx, WriteCx},
+    error::DecodeErrorKind,
+    groto::{Context, Groto, Out, Reader, encoding::Fixed32},
+    marker::{BytesMarker, ListMarker, ScalarMarker},
+  };
+
+  #[test]
+  fn core_only_array_round_trip_and_refusals() {
+    let context = Context::default();
+    let value = [1_u32, 2];
+    let mut buf = [0_u8; 16];
+    type M = ListMarker<ScalarMarker<u32, Fixed32>>;
+    let mut sizes = SizeCx::new(&context);
+    let len = <[u32; 2] as Encode<Groto, M>>::encoded_len(&value, &mut sizes);
+    assert_eq!(len, 10);
+    let mut wcx = WriteCx::after(sizes).unwrap();
+    let mut out = Out::new(&mut buf[..len]);
+    <[u32; 2] as Encode<Groto, M>>::encode(&value, &mut out, &mut wcx).unwrap();
+    wcx.finish().unwrap();
+    assert_eq!(&buf[..len], &[0x09, 0x02, 1, 0, 0, 0, 2, 0, 0, 0]);
+    let back = <[u32; 2] as Decode<'_, Groto, M>>::decode(
+      &mut Reader::new(&buf[..len]),
+      &mut DecodeCx::new(&context),
+    )
+    .unwrap();
+    assert_eq!(back, value);
+
+    // Too many elements -> CapacityExceeded; too few -> LengthMismatch.
+    let too_many = [0x0d, 0x03, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0];
+    assert_eq!(
+      <[u32; 2] as Decode<'_, Groto, M>>::decode(
+        &mut Reader::new(&too_many),
+        &mut DecodeCx::new(&context),
+      )
+      .map_err(|e| (e.kind(), e.offset())),
+      Err((DecodeErrorKind::CapacityExceeded, 1))
+    );
+    let too_few = [0x05, 0x01, 1, 0, 0, 0];
+    assert_eq!(
+      <[u32; 2] as Decode<'_, Groto, M>>::decode(
+        &mut Reader::new(&too_few),
+        &mut DecodeCx::new(&context),
+      )
+      .map_err(|e| (e.kind(), e.offset())),
+      Err((DecodeErrorKind::LengthMismatch, 1))
+    );
+
+    // BytesMarker core-only.
+    let octets = [0x03, 0xde, 0xad, 0xbe];
+    let back = <[u8; 3] as Decode<'_, Groto, BytesMarker>>::decode(
+      &mut Reader::new(&octets),
+      &mut DecodeCx::new(&context),
+    )
+    .unwrap();
+    assert_eq!(back, [0xde, 0xad, 0xbe]);
+    assert_eq!(
+      <[u8; 2] as Decode<'_, Groto, BytesMarker>>::decode(
+        &mut Reader::new(&octets),
+        &mut DecodeCx::new(&context),
+      )
+      .map_err(|e| (e.kind(), e.offset())),
+      Err((DecodeErrorKind::CapacityExceeded, 0))
+    );
+    assert_eq!(
+      <[u8; 4] as Decode<'_, Groto, BytesMarker>>::decode(
+        &mut Reader::new(&octets),
+        &mut DecodeCx::new(&context),
+      )
+      .map_err(|e| (e.kind(), e.offset())),
+      Err((DecodeErrorKind::LengthMismatch, 0))
+    );
+  }
+}

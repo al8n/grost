@@ -254,3 +254,60 @@ mod owned {
 
   list_shape!([, const CAP: usize, A: Allocator + Clone] ArrayVec<T, CAP>, A, []);
 }
+
+#[cfg(test)]
+mod tests {
+  use arrayvec_0_7::ArrayVec;
+
+  use crate::{
+    codec::{Decode, Encode},
+    context::{DecodeCx, SizeCx, WriteCx},
+    error::DecodeErrorKind,
+    groto::{Context, Groto, Out, Reader, encoding::Fixed32},
+    marker::{BytesMarker, ListMarker, ScalarMarker},
+  };
+
+  #[test]
+  fn core_only_arrayvec_round_trip_and_overflow() {
+    let context = Context::default();
+    let mut value = ArrayVec::<u32, 3>::new();
+    value.push(1);
+    value.push(2);
+    type M = ListMarker<ScalarMarker<u32, Fixed32>>;
+    let mut buf = [0_u8; 16];
+    let mut sizes = SizeCx::new(&context);
+    let len = <ArrayVec<u32, 3> as Encode<Groto, M>>::encoded_len(&value, &mut sizes);
+    assert_eq!(len, 10);
+    let mut wcx = WriteCx::after(sizes).unwrap();
+    let mut out = Out::new(&mut buf[..len]);
+    <ArrayVec<u32, 3> as Encode<Groto, M>>::encode(&value, &mut out, &mut wcx).unwrap();
+    wcx.finish().unwrap();
+    assert_eq!(&buf[..len], &[0x09, 0x02, 1, 0, 0, 0, 2, 0, 0, 0]);
+    let back = <ArrayVec<u32, 3> as Decode<'_, Groto, M>>::decode(
+      &mut Reader::new(&buf[..len]),
+      &mut DecodeCx::new(&context),
+    )
+    .unwrap();
+    assert_eq!(back, value);
+
+    let too_many = [0x11, 0x04, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0];
+    assert_eq!(
+      <ArrayVec<u32, 3> as Decode<'_, Groto, M>>::decode(
+        &mut Reader::new(&too_many),
+        &mut DecodeCx::new(&context),
+      )
+      .map_err(|e| (e.kind(), e.offset())),
+      Err((DecodeErrorKind::CapacityExceeded, 1))
+    );
+
+    let octets = [0x04, 1, 2, 3, 4];
+    assert_eq!(
+      <ArrayVec<u8, 3> as Decode<'_, Groto, BytesMarker>>::decode(
+        &mut Reader::new(&octets),
+        &mut DecodeCx::new(&context),
+      )
+      .map_err(|e| (e.kind(), e.offset())),
+      Err((DecodeErrorKind::CapacityExceeded, 0))
+    );
+  }
+}

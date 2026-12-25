@@ -2183,3 +2183,342 @@ fn packvec_header_room_one_request_per_alignment() {
   check_type!(Align16, SingleOf<u8>, Align16(7));
   check_type!(Align32, SingleOf<u8>, Align32(7));
 }
+
+/// New containers: core-only types allocate nothing under any allocator; `Box<[T], A>` lives in
+/// its arena and refuses every `n`-th allocation cleanly; fallible `Global` containers answer
+/// `OutOfMemory` on every `n`-th refusal.
+#[test]
+fn new_containers_in_arena_and_oom_sweeps() {
+  use grost_proto::groto::encoding::Fixed32;
+
+  type U32List = ListMarker<ScalarMarker<u32, Fixed32>>;
+  type StrList = ListMarker<StringMarker>;
+
+  let context = Context::default();
+  let mut slot = [MaybeUninit::uninit(); 512];
+
+  // Zero-allocation types under `&Arena` with 0 grants and no Global heap access.
+  let u32_four = written::<U32List>(&[1_u32, 2, 3, 4], &mut slot).to_vec();
+  let bytes_four = written::<BytesMarker>(b"abcd", &mut slot).to_vec();
+  let empty_arena = Arena::granting(0);
+  without_heap(|| {
+    let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &empty_arena);
+    let arr = <[u32; 4] as Decode<'_, Groto, U32List, _>>::decode(&mut Reader::new(&u32_four), cx)
+      .expect("[u32; 4]");
+    assert_eq!(arr, [1, 2, 3, 4]);
+    let raw =
+      <[u8; 4] as Decode<'_, Groto, BytesMarker, _>>::decode(&mut Reader::new(&bytes_four), cx)
+        .expect("[u8; 4]");
+    assert_eq!(raw, *b"abcd");
+
+    #[cfg(feature = "arrayvec_0_7")]
+    {
+      use arrayvec_0_7::ArrayVec;
+
+      let av = <ArrayVec<u32, 4> as Decode<'_, Groto, U32List, _>>::decode(
+        &mut Reader::new(&u32_four),
+        cx,
+      )
+      .expect("ArrayVec<u32, 4>");
+      assert_eq!(av.as_slice(), &[1, 2, 3, 4]);
+      let avb = <ArrayVec<u8, 4> as Decode<'_, Groto, BytesMarker, _>>::decode(
+        &mut Reader::new(&bytes_four),
+        cx,
+      )
+      .expect("ArrayVec<u8, 4>");
+      assert_eq!(avb.as_slice(), b"abcd");
+    }
+
+    #[cfg(feature = "half_2")]
+    {
+      use half_2::f16;
+
+      let h =
+        <f16 as Decode<'_, Groto, SingleOf<f16>, _>>::decode(&mut Reader::new(&[0x80, 0x7c]), cx)
+          .expect("f16");
+      assert_eq!(h.to_bits(), f16::from_f32(1.5).to_bits());
+    }
+
+    #[cfg(feature = "uuid_1")]
+    {
+      use uuid_1::Uuid;
+
+      let raw_uuid = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+      ];
+      let u =
+        <Uuid as Decode<'_, Groto, SingleOf<Uuid>, _>>::decode(&mut Reader::new(&raw_uuid), cx)
+          .expect("Uuid");
+      assert_eq!(u, Uuid::from_bytes(raw_uuid));
+    }
+  });
+  assert_eq!(empty_arena.asked(), 0);
+
+  // `Box<[T], &Arena>`: decode, merge, bytes, cross-allocator copy, and n-th refusal sweep.
+  let strings_wire = written::<StrList>(&[LONG, LONG, LONG], &mut slot).to_vec();
+  let bytes_long = written::<BytesMarker>(LONG.as_bytes(), &mut slot).to_vec();
+  let arena = Arena::new();
+  without_heap(|| {
+    let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &arena);
+    let boxed = <Box<[Utf8Bytes<&Arena>], &Arena> as Decode<'_, Groto, StrList, _>>::decode(
+      &mut Reader::new(&strings_wire),
+      cx,
+    )
+    .expect("Box<[Utf8Bytes], &Arena>");
+    assert_eq!(boxed.len(), 3);
+    assert!(boxed.iter().all(|s| s.as_str() == LONG));
+
+    let merged = <Box<[Utf8Bytes<&Arena>], &Arena> as Decode<'_, Groto, StrList, _>>::merge(
+      boxed,
+      &mut Reader::new(&strings_wire),
+      cx,
+    )
+    .expect("merged Box<[Utf8Bytes], &Arena>");
+    assert_eq!(merged.len(), 6);
+
+    let boxed_bytes = <Box<[u8], &Arena> as Decode<'_, Groto, BytesMarker, _>>::decode(
+      &mut Reader::new(&bytes_long),
+      cx,
+    )
+    .expect("Box<[u8], &Arena>");
+    assert_eq!(boxed_bytes.as_ref(), LONG.as_bytes());
+  });
+  assert!(arena.asked() > 0 && arena.is_even());
+
+  // Sweep every n-th refusal for `Box<[Utf8Bytes<&Arena>], &Arena>` decode and merge.
+  let total_box = {
+    let probe = Arena::new();
+    without_heap(|| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &probe);
+      let first = <Box<[Utf8Bytes<&Arena>], &Arena> as Decode<'_, Groto, StrList, _>>::decode(
+        &mut Reader::new(&strings_wire),
+        cx,
+      )
+      .expect("probe decode");
+      let _ = <Box<[Utf8Bytes<&Arena>], &Arena> as Decode<'_, Groto, StrList, _>>::merge(
+        first,
+        &mut Reader::new(&strings_wire),
+        cx,
+      )
+      .expect("probe merge");
+    });
+    assert!(probe.is_even());
+    probe.asked()
+  };
+  for grants in 0..total_box {
+    let a = Arena::granting(grants);
+    let err = without_heap(|| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &a);
+      let first = <Box<[Utf8Bytes<&Arena>], &Arena> as Decode<'_, Groto, StrList, _>>::decode(
+        &mut Reader::new(&strings_wire),
+        cx,
+      )?;
+      <Box<[Utf8Bytes<&Arena>], &Arena> as Decode<'_, Groto, StrList, _>>::merge(
+        first,
+        &mut Reader::new(&strings_wire),
+        cx,
+      )
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), DecodeErrorKind::OutOfMemory);
+    assert!(a.is_even());
+  }
+
+  // Helper to sweep every n-th Global heap refusal until success.
+  fn sweep_global<T>(mut op: impl FnMut() -> Result<T, DecodeError>) -> T {
+    for grants in 0..256 {
+      let (res, _) = heap_granting(grants, &mut op);
+      match res {
+        Ok(value) => return value,
+        Err(err) => assert_eq!(
+          err.kind(),
+          DecodeErrorKind::OutOfMemory,
+          "grant {grants} returned {err:?}"
+        ),
+      }
+    }
+    panic!("operation needed more than 256 allocations");
+  }
+
+  // Fallible `Global` OOM sweep for `Box<[String]>` (available in every heap build).
+  let boxed_global = sweep_global(|| {
+    let mut cx = DecodeCx::new(&context);
+    let first = <Box<[String]> as Decode<'_, Groto, StrList>>::decode(
+      &mut Reader::new(&strings_wire),
+      &mut cx,
+    )?;
+    <Box<[String]> as Decode<'_, Groto, StrList>>::merge(
+      first,
+      &mut Reader::new(&strings_wire),
+      &mut cx,
+    )
+  });
+  assert_eq!(boxed_global.len(), 6);
+
+  // Fallible `Global` OOM sweeps: `HashMap`, `HashSet`.
+  #[cfg(feature = "std")]
+  {
+    use std::collections::{HashMap, HashSet};
+
+    type StrU32Map = MapMarker<StringMarker, ScalarMarker<u32, Fixed32>>;
+    type StrSet = SetMarker<StringMarker>;
+
+    let map_entries = vec![
+      (String::from("k1_long_key_for_heap"), 1_u32),
+      (String::from("k2_long_key_for_heap"), 2),
+      (String::from("k3_long_key_for_heap"), 3),
+    ];
+    let map_wire = written::<StrU32Map>(&map_entries, &mut slot).to_vec();
+    let map_entries2 = vec![(String::from("k4_long_key_for_heap"), 4_u32)];
+    let map_wire2 = written::<StrU32Map>(&map_entries2, &mut slot).to_vec();
+
+    let hmap = sweep_global(|| {
+      let mut cx = DecodeCx::new(&context);
+      let m = <HashMap<String, u32> as Decode<'_, Groto, StrU32Map>>::decode(
+        &mut Reader::new(&map_wire),
+        &mut cx,
+      )?;
+      <HashMap<String, u32> as Decode<'_, Groto, StrU32Map>>::merge(
+        m,
+        &mut Reader::new(&map_wire2),
+        &mut cx,
+      )
+    });
+    assert_eq!(hmap.len(), 4);
+
+    let set_items = vec![
+      String::from("s1_long_elem"),
+      String::from("s2_long_elem"),
+      String::from("s3_long_elem"),
+    ];
+    let set_wire = written::<StrSet>(&set_items, &mut slot).to_vec();
+    let hset = sweep_global(|| {
+      <HashSet<String> as Decode<'_, Groto, StrSet>>::decode(
+        &mut Reader::new(&set_wire),
+        &mut DecodeCx::new(&context),
+      )
+    });
+    assert_eq!(hset.len(), 3);
+  }
+
+  // Fallible `Global` OOM sweeps: `SmallVec` (spilled list + spilled bytes).
+  #[cfg(feature = "smallvec_1")]
+  {
+    use smallvec_1::SmallVec;
+
+    let sv = sweep_global(|| {
+      let mut cx = DecodeCx::new(&context);
+      let first = <SmallVec<[String; 2]> as Decode<'_, Groto, StrList>>::decode(
+        &mut Reader::new(&strings_wire),
+        &mut cx,
+      )?;
+      <SmallVec<[String; 2]> as Decode<'_, Groto, StrList>>::merge(
+        first,
+        &mut Reader::new(&strings_wire),
+        &mut cx,
+      )
+    });
+    assert_eq!(sv.len(), 6);
+
+    let sv_bytes = sweep_global(|| {
+      <SmallVec<[u8; 4]> as Decode<'_, Groto, BytesMarker>>::decode(
+        &mut Reader::new(&bytes_long),
+        &mut DecodeCx::new(&context),
+      )
+    });
+    assert_eq!(sv_bytes.as_slice(), LONG.as_bytes());
+  }
+
+  // Fallible `Global` OOM sweeps: `IndexMap` and `IndexSet`.
+  #[cfg(all(feature = "indexmap_2", feature = "std"))]
+  {
+    use indexmap_2::{IndexMap, IndexSet};
+
+    type StrU32Map = MapMarker<StringMarker, ScalarMarker<u32, Fixed32>>;
+    type StrSet = SetMarker<StringMarker>;
+
+    let map_entries = vec![
+      (String::from("k1_long_key_for_heap"), 1_u32),
+      (String::from("k2_long_key_for_heap"), 2),
+      (String::from("k3_long_key_for_heap"), 3),
+    ];
+    let map_wire = written::<StrU32Map>(&map_entries, &mut slot).to_vec();
+    let map_entries2 = vec![(String::from("k4_long_key_for_heap"), 4_u32)];
+    let map_wire2 = written::<StrU32Map>(&map_entries2, &mut slot).to_vec();
+
+    let imap = sweep_global(|| {
+      let mut cx = DecodeCx::new(&context);
+      let m = <IndexMap<String, u32> as Decode<'_, Groto, StrU32Map>>::decode(
+        &mut Reader::new(&map_wire),
+        &mut cx,
+      )?;
+      <IndexMap<String, u32> as Decode<'_, Groto, StrU32Map>>::merge(
+        m,
+        &mut Reader::new(&map_wire2),
+        &mut cx,
+      )
+    });
+    assert_eq!(imap.len(), 4);
+
+    let set_items = vec![
+      String::from("s1_long_elem"),
+      String::from("s2_long_elem"),
+      String::from("s3_long_elem"),
+    ];
+    let set_wire = written::<StrSet>(&set_items, &mut slot).to_vec();
+    let iset = sweep_global(|| {
+      <IndexSet<String> as Decode<'_, Groto, StrSet>>::decode(
+        &mut Reader::new(&set_wire),
+        &mut DecodeCx::new(&context),
+      )
+    });
+    assert_eq!(iset.len(), 3);
+  }
+
+  // Fallible `Global` OOM sweeps: `triomphe::Arc<T>`, `Arc<str>`, `Arc<[T]>`, `Arc<[u8]>`.
+  #[cfg(all(feature = "triomphe_0_1", target_has_atomic = "ptr"))]
+  {
+    use triomphe_0_1::Arc as TriompheArc;
+
+    let text_wire = written::<StringMarker>(LONG, &mut slot).to_vec();
+
+    let arc_str = sweep_global(|| {
+      <TriompheArc<str> as Decode<'_, Groto, StringMarker>>::decode(
+        &mut Reader::new(&text_wire),
+        &mut DecodeCx::new(&context),
+      )
+    });
+    assert_eq!(&*arc_str, LONG);
+
+    let arc_string = sweep_global(|| {
+      <TriompheArc<String> as Decode<'_, Groto, StringMarker>>::decode(
+        &mut Reader::new(&text_wire),
+        &mut DecodeCx::new(&context),
+      )
+    });
+    assert_eq!(arc_string.as_str(), LONG);
+
+    let arc_bytes = sweep_global(|| {
+      <TriompheArc<[u8]> as Decode<'_, Groto, BytesMarker>>::decode(
+        &mut Reader::new(&bytes_long),
+        &mut DecodeCx::new(&context),
+      )
+    });
+    assert_eq!(&*arc_bytes, LONG.as_bytes());
+
+    let arc_slice = sweep_global(|| {
+      let mut cx = DecodeCx::new(&context);
+      let first = <TriompheArc<[String]> as Decode<'_, Groto, StrList>>::decode(
+        &mut Reader::new(&strings_wire),
+        &mut cx,
+      )?;
+      <TriompheArc<[String]> as Decode<'_, Groto, StrList>>::merge(
+        first,
+        &mut Reader::new(&strings_wire),
+        &mut cx,
+      )
+    });
+    assert_eq!(arc_slice.len(), 6);
+  }
+}

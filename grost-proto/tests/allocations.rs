@@ -163,6 +163,27 @@ fn a_count_that_lies_costs_nothing() {
   costs_nothing::<BTreeMap<String, String>>(&[0x04, 0x02, 1, b'a', 0]);
   costs_nothing::<BTreeMap<String, Option<u32>>>(&[0x01, 0x01]);
   costs_nothing::<BTreeSet<u32>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+  costs_nothing::<[u32; 4]>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+  costs_nothing::<Box<[u32]>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+  costs_nothing::<Rc<[u32]>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+  #[cfg(target_has_atomic = "ptr")]
+  costs_nothing::<std::sync::Arc<[u32]>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+  #[cfg(feature = "std")]
+  {
+    costs_nothing::<std::collections::HashMap<String, u32>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+    costs_nothing::<std::collections::HashSet<u32>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+  }
+  #[cfg(feature = "arrayvec_0_7")]
+  costs_nothing::<arrayvec_0_7::ArrayVec<u32, 4>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+  #[cfg(feature = "smallvec_1")]
+  costs_nothing::<smallvec_1::SmallVec<[u32; 4]>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+  #[cfg(all(feature = "indexmap_2", feature = "std"))]
+  {
+    costs_nothing::<indexmap_2::IndexMap<String, u32>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+    costs_nothing::<indexmap_2::IndexSet<u32>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
+  }
+  #[cfg(all(feature = "triomphe_0_1", target_has_atomic = "ptr"))]
+  costs_nothing::<triomphe_0_1::Arc<[u32]>>(&[0x05, 0xff, 0xff, 0xff, 0xff, 0x0f]);
 }
 
 #[test]
@@ -636,7 +657,229 @@ fn a_refused_copy() {
   copy_is_refused::<BytesMarker, Bytes>();
   copy_is_refused::<BytesMarker, BytesMut>();
   copy_is_refused::<BytesMarker, Vec<u8>>();
+  copy_is_refused::<BytesMarker, Box<[u8]>>();
   copy_is_refused::<BytesMarker, Cow<'static, [u8]>>();
+  #[cfg(feature = "smallvec_1")]
+  copy_is_refused::<BytesMarker, smallvec_1::SmallVec<[u8; 4]>>();
+  #[cfg(all(feature = "triomphe_0_1", target_has_atomic = "ptr"))]
+  {
+    copy_is_refused::<StringMarker, triomphe_0_1::Arc<str>>();
+    copy_is_refused::<BytesMarker, triomphe_0_1::Arc<[u8]>>();
+  }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn a_hash_table_pays_for_its_buckets() {
+  use std::collections::{HashMap, HashSet};
+
+  use grost_proto::groto::encoding::Fixed8;
+
+  type Key = ScalarMarker<u32, Fixed32>;
+  type Byte = ScalarMarker<u8, Fixed8>;
+  type Value = NullMarker<Key>;
+
+  for count in (1..=40_u32).chain([300]) {
+    let what = format!("{count} entries");
+    let keys: Vec<u32> = (0..count).collect();
+
+    let bytes = written::<SetMarker<Key>, _>(&keys);
+    pays_for_what_it_takes::<SetMarker<Key>, HashSet<u32>>(&bytes, &what);
+
+    if count <= 255 {
+      let byte_keys: Vec<u8> = (0..count as u8).collect();
+      let bytes = written::<SetMarker<Byte>, _>(&byte_keys);
+      pays_for_what_it_takes::<SetMarker<Byte>, HashSet<u8>>(&bytes, &what);
+    }
+
+    let entries: Vec<(u32, u32)> = keys.iter().map(|&key| (key, key)).collect();
+    let bytes = written::<MapMarker<Key, Key>, _>(&entries);
+    pays_for_what_it_takes::<MapMarker<Key, Key>, HashMap<u32, u32>>(&bytes, &what);
+
+    let entries: Vec<(String, Option<u32>)> = keys
+      .iter()
+      .map(|&key| (format!("{key:03}"), (!key.is_multiple_of(3)).then_some(key)))
+      .collect();
+    let bytes = written::<MapMarker<StringMarker, Value>, _>(&entries);
+    pays_for_what_it_takes::<MapMarker<StringMarker, Value>, HashMap<String, Option<u32>>>(
+      &bytes, &what,
+    );
+  }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn completing_a_hash_map() {
+  use std::collections::HashMap;
+
+  let row = |id| Row {
+    id,
+    cache: [0; 1_024],
+  };
+  let partial_row = |id| PartialRow { id: Some(id) };
+  fn map_of<V>(count: u32, value: impl Fn(u32) -> V) -> HashMap<u32, V> {
+    let mut map = HashMap::with_capacity(count as usize);
+    for key in 0..count {
+      map.insert(key, value(key));
+    }
+    map
+  }
+
+  let (whole, (_, wide)) = counted(|| map_of(10, row));
+  let (partial, (_, narrow)) = counted(|| map_of(10, partial_row));
+  completing_costs::<HashMap<u32, Row>>(&partial, &whole, wide - narrow);
+
+  let (_, (_, reserved)) = counted(|| map_of(300, row));
+  let partial = map_of(300, partial_row);
+  let (whole, (times, completed)) =
+    counted(|| <HashMap<u32, Row>>::complete(partial, &mut budget(usize::MAX)));
+  assert_eq!(whole.unwrap().len(), 300);
+  assert_eq!(times, 1);
+  assert_eq!(completed, reserved);
+}
+
+#[cfg(all(feature = "indexmap_2", feature = "std"))]
+#[test]
+fn an_index_map_pays_for_its_storage() {
+  use indexmap_2::{IndexMap, IndexSet};
+
+  type Key = ScalarMarker<u32, Fixed32>;
+  type Value = NullMarker<Key>;
+
+  for count in (1..=40_u32).chain([300]) {
+    let what = format!("{count} entries");
+    let keys: Vec<u32> = (0..count).collect();
+
+    let bytes = written::<SetMarker<Key>, _>(&keys);
+    pays_for_what_it_takes::<SetMarker<Key>, IndexSet<u32>>(&bytes, &what);
+
+    let entries: Vec<(u32, u32)> = keys.iter().map(|&key| (key, key)).collect();
+    let bytes = written::<MapMarker<Key, Key>, _>(&entries);
+    pays_for_what_it_takes::<MapMarker<Key, Key>, IndexMap<u32, u32>>(&bytes, &what);
+
+    let entries: Vec<(String, Option<u32>)> = keys
+      .iter()
+      .map(|&key| (format!("{key:03}"), (!key.is_multiple_of(3)).then_some(key)))
+      .collect();
+    let bytes = written::<MapMarker<StringMarker, Value>, _>(&entries);
+    pays_for_what_it_takes::<MapMarker<StringMarker, Value>, IndexMap<String, Option<u32>>>(
+      &bytes, &what,
+    );
+  }
+}
+
+#[cfg(all(feature = "indexmap_2", feature = "std"))]
+#[test]
+fn completing_an_index_map() {
+  use indexmap_2::IndexMap;
+
+  let row = |id| Row {
+    id,
+    cache: [0; 1_024],
+  };
+  let partial_row = |id| PartialRow { id: Some(id) };
+  fn map_of<V>(count: u32, value: impl Fn(u32) -> V) -> IndexMap<u32, V> {
+    let mut map = IndexMap::with_capacity(count as usize);
+    for key in 0..count {
+      map.insert(key, value(key));
+    }
+    map
+  }
+
+  let (whole, (_, wide)) = counted(|| map_of(10, row));
+  let (partial, (_, narrow)) = counted(|| map_of(10, partial_row));
+  completing_costs::<IndexMap<u32, Row>>(&partial, &whole, wide - narrow);
+
+  let (_, (_, reserved)) = counted(|| map_of(300, row));
+  let partial = map_of(300, partial_row);
+  let (whole, (_, completed)) =
+    counted(|| <IndexMap<u32, Row>>::complete(partial, &mut budget(usize::MAX)));
+  assert_eq!(whole.unwrap().len(), 300);
+  assert_eq!(completed, reserved);
+}
+
+#[test]
+fn slices_and_inline_containers_pay_for_what_they_take() {
+  use grost_proto::marker::ListMarker;
+
+  type U32List = ListMarker<ScalarMarker<u32, Fixed32>>;
+
+  // `[u32; 4]` allocates nothing.
+  let four = written::<U32List, _>(&[1_u32, 2, 3, 4]);
+  let (arr, allocated) = counted(|| read::<[u32; 4]>(&four, &within(0)));
+  assert_eq!(arr, Ok([1, 2, 3, 4]));
+  assert_eq!(allocated, (0, 0));
+
+  // `Box<[u32]>`, `Rc<[u32]>`, `Arc<[u32]>` under `ListMarker` and `BytesMarker`.
+  for count in [1_usize, 4, 15, 40] {
+    let what = format!("{count} items");
+    let items: Vec<u32> = (0..count as u32).collect();
+    let list_bytes = written::<U32List, _>(&items);
+    pays_for_what_it_takes::<U32List, Box<[u32]>>(&list_bytes, &what);
+    pays_for_what_it_takes::<U32List, Rc<[u32]>>(&list_bytes, &what);
+    #[cfg(target_has_atomic = "ptr")]
+    pays_for_what_it_takes::<U32List, std::sync::Arc<[u32]>>(&list_bytes, &what);
+
+    let raw = written::<BytesMarker, _>(&vec![b'x'; count]);
+    pays_for_what_it_takes::<BytesMarker, Box<[u8]>>(&raw, &what);
+    pays_for_what_it_takes::<BytesMarker, Rc<[u8]>>(&raw, &what);
+    #[cfg(target_has_atomic = "ptr")]
+    pays_for_what_it_takes::<BytesMarker, std::sync::Arc<[u8]>>(&raw, &what);
+  }
+
+  #[cfg(feature = "arrayvec_0_7")]
+  {
+    use arrayvec_0_7::ArrayVec;
+
+    let (av, allocated) = counted(|| read::<ArrayVec<u32, 4>>(&four, &within(0)));
+    assert_eq!(av.unwrap().as_slice(), &[1, 2, 3, 4]);
+    assert_eq!(allocated, (0, 0));
+  }
+
+  #[cfg(feature = "smallvec_1")]
+  {
+    use smallvec_1::SmallVec;
+
+    for count in 0..=20_usize {
+      let items: Vec<u32> = (0..count as u32).collect();
+      let list_bytes = written::<U32List, _>(&items);
+      let what = format!("SmallVec<[u32; 4]> len {count}");
+      if count <= 4 {
+        let (sv, allocated) = counted(|| read::<SmallVec<[u32; 4]>>(&list_bytes, &within(0)));
+        assert_eq!(sv.unwrap().as_slice(), items.as_slice(), "{what}");
+        assert_eq!(allocated, (0, 0), "{what}");
+      } else {
+        pays_for_what_it_takes::<U32List, SmallVec<[u32; 4]>>(&list_bytes, &what);
+      }
+    }
+  }
+
+  #[cfg(all(feature = "triomphe_0_1", target_has_atomic = "ptr"))]
+  {
+    use triomphe_0_1::Arc as TriompheArc;
+
+    let cost = size_of::<(usize, u8)>();
+    let (val, allocated) = counted(|| read::<TriompheArc<u8>>(&[7], &within(cost)));
+    assert_eq!(val, Ok(TriompheArc::new(7)));
+    assert_eq!(allocated, (1, cost));
+    let (refused, allocated) = counted(|| read::<TriompheArc<u8>>(&[7], &within(cost - 1)).err());
+    assert_eq!(
+      refused,
+      Some(DecodeError::new(DecodeErrorKind::MemoryLimit, 0))
+    );
+    assert_eq!(allocated, (0, 0));
+
+    for count in [0_usize, 1, 5, 17, 40] {
+      let what = format!("triomphe len {count}");
+      let raw = written::<BytesMarker, _>(&vec![b'a'; count]);
+      pays_for_what_it_takes::<StringMarker, TriompheArc<str>>(&raw, &what);
+      pays_for_what_it_takes::<BytesMarker, TriompheArc<[u8]>>(&raw, &what);
+
+      let items: Vec<u32> = (0..count as u32).collect();
+      let list_bytes = written::<U32List, _>(&items);
+      pays_for_what_it_takes::<U32List, TriompheArc<[u32]>>(&list_bytes, &what);
+    }
+  }
 }
 
 /// The numbers that `tree::memory` says are what std's nodes take.
