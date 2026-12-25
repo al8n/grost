@@ -19,18 +19,18 @@ impl<T: OwnedShape + Selectable<Null = Never>> OwnedShape for Option<T> {
   type PartialValue = T::PartialValue;
 }
 
-impl<T: Complete + Selectable<Null = Never>> Complete for Option<T> {
-  fn absent(_: &mut Budget) -> Result<Option<Self>, CompleteError> {
+impl<A, T: Complete<A> + Selectable<Null = Never>> Complete<A> for Option<T> {
+  fn absent(_: &mut Budget<A>) -> Result<Option<Self>, CompleteError> {
     Ok(Some(None))
   }
 
-  fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+  fn into_partial(self, budget: &mut Budget<A>) -> Result<Self::Partial, CompleteError> {
     self.map(|value| value.into_partial(budget)).transpose()
   }
 
   fn into_partial_value(
     self,
-    budget: &mut Budget,
+    budget: &mut Budget<A>,
   ) -> Result<Option<Self::PartialValue>, CompleteError> {
     match self {
       Some(value) => value.into_partial_value(budget),
@@ -38,13 +38,13 @@ impl<T: Complete + Selectable<Null = Never>> Complete for Option<T> {
     }
   }
 
-  fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
+  fn complete(partial: Self::Partial, budget: &mut Budget<A>) -> Result<Self, CompleteError> {
     partial.map(|value| T::complete(value, budget)).transpose()
   }
 
   fn complete_value(
     partial: Self::PartialValue,
-    budget: &mut Budget,
+    budget: &mut Budget<A>,
   ) -> Result<Self, CompleteError> {
     T::complete_value(partial, budget).map(Some)
   }
@@ -112,19 +112,24 @@ impl<F: Flavor, M: Wire<F>, T: PartialEncode<F, M>> PartialEncode<F, NullMarker<
   }
 }
 
-impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, NullMarker<M>> for Option<T> {
+impl<'de, F, M, A, T> Decode<'de, F, NullMarker<M>, A> for Option<T>
+where
+  F: Flavor,
+  M: Wire<F>,
+  T: Decode<'de, F, M, A>,
+{
   #[inline]
-  fn null(_: usize, _: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
+  fn null(_: usize, _: &mut DecodeCx<'_, F, A>) -> Result<Option<Self>, DecodeError> {
     Ok(Some(None))
   }
 
   #[inline]
-  fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+  fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>) -> Result<Self, DecodeError> {
     T::decode(r, cx).map(Some)
   }
 
   #[inline]
-  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>) -> Result<Self, DecodeError> {
     match self {
       Some(value) => T::merge(value, r, cx).map(Some),
       None => T::decode(r, cx).map(Some),
@@ -132,11 +137,14 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, NullMarker
   }
 }
 
-impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de, F, NullMarker<M>>
-  for Option<T>
+impl<'de, F, M, A, T> PartialDecode<'de, F, NullMarker<M>, A> for Option<T>
+where
+  F: Flavor,
+  M: Wire<F>,
+  T: PartialDecode<'de, F, M, A>,
 {
   #[inline]
-  fn null(_: usize, _: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
+  fn null(_: usize, _: &mut DecodeCx<'_, F, A>) -> Result<Option<Self>, DecodeError> {
     Ok(Some(None))
   }
 
@@ -144,7 +152,7 @@ impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de,
   fn partial_decode(
     r: &mut F::Reader<'de>,
     sel: &M::Selector,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self, DecodeError> {
     T::partial_decode(r, sel, cx).map(Some)
   }
@@ -154,7 +162,7 @@ impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de,
     self,
     r: &mut F::Reader<'de>,
     sel: &M::Selector,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self, DecodeError> {
     match self {
       Some(value) => T::partial_merge(value, r, sel, cx).map(Some),
@@ -163,8 +171,8 @@ impl<'de, F: Flavor, M: Wire<F>, T: PartialDecode<'de, F, M>> PartialDecode<'de,
   }
 }
 
-impl<F: Flavor, T, R: IntoOwnedShape<F, T>> IntoOwnedShape<F, Option<T>> for Option<R> {
-  fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<Option<T>, DecodeError> {
+impl<F: Flavor, T, A, R: IntoOwnedShape<F, T, A>> IntoOwnedShape<F, Option<T>, A> for Option<R> {
+  fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F, A>) -> Result<Option<T>, DecodeError> {
     match self {
       Some(r) => r.to_owned_shape(cx).map(Some),
       None => Ok(None),
@@ -177,9 +185,14 @@ mod shapes {
   use std::vec::Vec;
 
   use super::*;
-  use crate::shape::Shape;
+  use crate::{alloc::Allocator, shape::Shape};
 
-  impl<F: Flavor, T: Shape<F> + Selectable<Null = Never>> Shape<F> for Option<T> {
+  impl<F, T, A> Shape<F, A> for Option<T>
+  where
+    F: Flavor,
+    T: Shape<F, A> + Selectable<Null = Never>,
+    A: Allocator + Clone,
+  {
     type Ref<'a>
       = Option<T::Ref<'a>>
     where
@@ -198,7 +211,7 @@ mod shapes {
       Self: 'a;
     // No field reaches this one, and the last of the four: `Option<Option<T>>` is not `Selectable`.
     type NullListRef<'a>
-      = Vec<Option<Option<T::Ref<'a>>>>
+      = Vec<Option<Option<T::Ref<'a>>>, A>
     where
       Self: 'a;
     type PartialListRef<'a>
@@ -206,11 +219,14 @@ mod shapes {
     where
       Self: 'a;
     type NullPartialListRef<'a>
-      = Vec<Option<Option<T::PartialRef<'a>>>>
+      = Vec<Option<Option<T::PartialRef<'a>>>, A>
     where
       Self: 'a;
 
-    fn null_ref<'a>(_: usize, _: &mut DecodeCx<'_, F>) -> Result<Option<Self::Ref<'a>>, DecodeError>
+    fn null_ref<'a>(
+      _: usize,
+      _: &mut DecodeCx<'_, F, A>,
+    ) -> Result<Option<Self::Ref<'a>>, DecodeError>
     where
       Self: 'a,
     {
@@ -219,7 +235,7 @@ mod shapes {
 
     fn null_partial_ref<'a>(
       _: usize,
-      _: &mut DecodeCx<'_, F>,
+      _: &mut DecodeCx<'_, F, A>,
     ) -> Result<Option<Self::PartialRef<'a>>, DecodeError>
     where
       Self: 'a,
@@ -229,7 +245,7 @@ mod shapes {
 
     fn decode_ref<'a>(
       r: &mut F::Reader<'a>,
-      cx: &mut DecodeCx<'_, F>,
+      cx: &mut DecodeCx<'_, F, A>,
     ) -> Result<Self::Ref<'a>, DecodeError>
     where
       Self: 'a,
@@ -239,7 +255,7 @@ mod shapes {
 
     fn decode_ref_element<'a>(
       r: &mut F::Reader<'a>,
-      cx: &mut DecodeCx<'_, F>,
+      cx: &mut DecodeCx<'_, F, A>,
     ) -> Result<Self::Ref<'a>, DecodeError>
     where
       Self: 'a,
@@ -250,7 +266,7 @@ mod shapes {
     fn decode_partial_ref<'a>(
       r: &mut F::Reader<'a>,
       sel: &T::Selector,
-      cx: &mut DecodeCx<'_, F>,
+      cx: &mut DecodeCx<'_, F, A>,
     ) -> Result<Self::PartialRefValue<'a>, DecodeError>
     where
       Self: 'a,
@@ -261,7 +277,7 @@ mod shapes {
     fn decode_partial_ref_single<'a>(
       r: &mut F::Reader<'a>,
       sel: &T::Selector,
-      cx: &mut DecodeCx<'_, F>,
+      cx: &mut DecodeCx<'_, F, A>,
     ) -> Result<Self::PartialRef<'a>, DecodeError>
     where
       Self: 'a,
@@ -272,7 +288,7 @@ mod shapes {
     fn decode_partial_ref_element<'a>(
       r: &mut F::Reader<'a>,
       sel: &T::Selector,
-      cx: &mut DecodeCx<'_, F>,
+      cx: &mut DecodeCx<'_, F, A>,
     ) -> Result<Self::PartialRef<'a>, DecodeError>
     where
       Self: 'a,

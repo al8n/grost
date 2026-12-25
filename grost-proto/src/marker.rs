@@ -74,14 +74,14 @@ pub trait Leaf<F: Flavor>: Wire<F> + Sized {
   where
     Self: 'a;
 
-  /// Reads one value.
+  /// Reads one value. It takes no memory, so it reads under every allocator.
   ///
   /// # Errors
   ///
   /// One for each rule of the encoding that the input breaks.
-  fn decode_ref<'a>(
+  fn decode_ref<'a, A>(
     r: &mut F::Reader<'a>,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self::Ref<'a>, DecodeError>
   where
     Self: 'a;

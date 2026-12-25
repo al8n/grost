@@ -9,6 +9,7 @@ use super::{
   flavor::{Packed, header, size_items, varint_len, write_items},
 };
 use crate::{
+  alloc::Allocator,
   codec::{
     Decode, Each, EachRef, Encode, Grow, PartialDecode, PartialEncode, Put, ReadList, Whole,
   },
@@ -35,15 +36,15 @@ const OTHER_WIDTH: &str = "the raw value of this number has another width than i
 /// with others is a mistake in an impl, and does not compile.
 const fn same_width<M: Wire<Groto>, E: NumberItem>() -> bool {
   match M::FIXED {
-    Some(width) => width == Numbers::<E>::WIDTH,
+    Some(width) => width == <Numbers<'_, E>>::WIDTH,
     None => true,
   }
 }
 
 /// The bitmap and the values, if the view holds them as `M` writes them.
 #[inline]
-fn held<'n, M: Wire<Groto>, E: NumberItem>(
-  list: &Numbers<'n, E>,
+fn held<'n, M: Wire<Groto>, E: NumberItem, A: Allocator>(
+  list: &Numbers<'n, E, A>,
 ) -> Option<(Option<&'n [u8]>, &'n [u8])> {
   const { assert!(same_width::<M, E>(), "{}", OTHER_WIDTH) }
   let (stands, validity, values) = list.as_packed()?;
@@ -51,12 +52,13 @@ fn held<'n, M: Wire<Groto>, E: NumberItem>(
 }
 
 /// How many bytes the packed list of these numbers takes.
-fn size<M, E>(list: &Numbers<'_, E>, cx: &mut SizeCx<'_, Groto>) -> usize
+fn size<M, E, A>(list: &Numbers<'_, E, A>, cx: &mut SizeCx<'_, Groto>) -> usize
 where
   M: Wire<Groto>,
   E: Encode<Groto, M> + NumberItem,
+  A: Allocator,
 {
-  let Some((validity, values)) = held::<M, E>(list) else {
+  let Some((validity, values)) = held::<M, E, A>(list) else {
     return size_items::<M, E, _, _>(list.iter(), &Whole, cx);
   };
   cx.delimited(|_| {
@@ -66,16 +68,17 @@ where
 }
 
 /// Writes that list.
-fn write<M, E>(
-  list: &Numbers<'_, E>,
+fn write<M, E, A>(
+  list: &Numbers<'_, E, A>,
   out: &mut Out<'_>,
   cx: &mut WriteCx<'_, Groto>,
 ) -> Result<(), EncodeError>
 where
   M: Wire<Groto>,
   E: Encode<Groto, M> + NumberItem,
+  A: Allocator,
 {
-  let Some((validity, values)) = held::<M, E>(list) else {
+  let Some((validity, values)) = held::<M, E, A>(list) else {
     return write_items::<M, E, _, _>(list.iter(), &Whole, out, cx);
   };
   cx.delimited(out, |out, _| {
@@ -93,31 +96,33 @@ where
 /// A view of a set keeps what comes twice. To look for it would need memory.
 macro_rules! packed_view {
   ($($marker:ident),*) => {$(
-    impl<M, E> Encode<Groto, $marker<M>> for Numbers<'_, E>
+    impl<M, E, A> Encode<Groto, $marker<M>> for Numbers<'_, E, A>
     where
       M: Wire<Groto>,
       E: Encode<Groto, M> + NumberItem,
+      A: Allocator,
     {
       fn encoded_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
-        size::<M, E>(self, cx)
+        size::<M, E, A>(self, cx)
       }
 
       fn encode(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
-        write::<M, E>(self, out, cx)
+        write::<M, E, A>(self, out, cx)
       }
     }
 
-    impl<M, E> PartialEncode<Groto, $marker<M>> for Numbers<'_, E>
+    impl<M, E, A> PartialEncode<Groto, $marker<M>> for Numbers<'_, E, A>
     where
       M: Wire<Groto>,
       E: Encode<Groto, M> + NumberItem,
+      A: Allocator,
     {
       fn partial_encoded_len(
         &self,
         _: &<$marker<M> as Marker>::Selector,
         cx: &mut SizeCx<'_, Groto>,
       ) -> usize {
-        size::<M, E>(self, cx)
+        size::<M, E, A>(self, cx)
       }
 
       fn partial_encode(
@@ -126,57 +131,59 @@ macro_rules! packed_view {
         out: &mut Out<'_>,
         cx: &mut WriteCx<'_, Groto>,
       ) -> Result<(), EncodeError> {
-        write::<M, E>(self, out, cx)
+        write::<M, E, A>(self, out, cx)
       }
     }
 
-    impl<'de: 'a, 'a, M, E> Decode<'de, Groto, $marker<M>> for Numbers<'a, E>
+    impl<'de: 'a, 'a, M, E, A> Decode<'de, Groto, $marker<M>, A> for Numbers<'a, E, A>
     where
       M: Wire<Groto>,
-      E: Decode<'de, Groto, M> + NumberItem,
+      E: Decode<'de, Groto, M, A> + NumberItem,
+      A: Allocator + Clone,
     {
-      fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
-        check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
+      fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>) -> Result<Self, DecodeError> {
+        check::<M, E, A>(r, E::null, E::decode, cx).map(view::<M, E, A>)
       }
 
       fn merge(
         self,
         r: &mut Reader<'de>,
-        cx: &mut DecodeCx<'_, Groto>,
+        cx: &mut DecodeCx<'_, Groto, A>,
       ) -> Result<Self, DecodeError> {
         let at = r.offset();
-        let more = <Self as Decode<'de, Groto, $marker<M>>>::decode(r, cx)?;
+        let more = <Self as Decode<'de, Groto, $marker<M>, A>>::decode(r, cx)?;
         joined(self, more, at, cx)
       }
     }
 
-    impl<'de: 'a, 'a, M, E> PartialDecode<'de, Groto, $marker<M>> for Numbers<'a, E>
+    impl<'de: 'a, 'a, M, E, A> PartialDecode<'de, Groto, $marker<M>, A> for Numbers<'a, E, A>
     where
       M: Wire<Groto>,
-      E: Decode<'de, Groto, M> + NumberItem,
+      E: Decode<'de, Groto, M, A> + NumberItem,
+      A: Allocator + Clone,
     {
       fn partial_decode(
         r: &mut Reader<'de>,
         _: &<$marker<M> as Marker>::Selector,
-        cx: &mut DecodeCx<'_, Groto>,
+        cx: &mut DecodeCx<'_, Groto, A>,
       ) -> Result<Self, DecodeError> {
-        check::<M, E>(r, E::null, E::decode, cx).map(view::<M, E>)
+        check::<M, E, A>(r, E::null, E::decode, cx).map(view::<M, E, A>)
       }
 
       fn partial_merge(
         self,
         r: &mut Reader<'de>,
         _: &<$marker<M> as Marker>::Selector,
-        cx: &mut DecodeCx<'_, Groto>,
+        cx: &mut DecodeCx<'_, Groto, A>,
       ) -> Result<Self, DecodeError> {
-        <Self as Decode<'de, Groto, $marker<M>>>::merge(self, r, cx)
+        <Self as Decode<'de, Groto, $marker<M>, A>>::merge(self, r, cx)
       }
     }
   )*};
 }
 packed_view!(ListMarker, SetMarker);
 
-impl<E: NumberItem> EachRef<E> for Numbers<'_, E> {
+impl<E: NumberItem, A: Allocator> EachRef<E> for Numbers<'_, E, A> {
   #[inline]
   fn each<X>(&self, mut f: impl FnMut(&E) -> Result<(), X>) -> Result<(), X> {
     self.iter().try_for_each(|item| f(&item))
@@ -185,38 +192,39 @@ impl<E: NumberItem> EachRef<E> for Numbers<'_, E> {
 
 /// The numbers of both, in a vector.
 #[cfg(any(feature = "std", feature = "alloc"))]
-fn joined<'a, E: NumberItem>(
-  mut list: Numbers<'a, E>,
-  more: Numbers<'a, E>,
+fn joined<'a, E: NumberItem, A: Allocator + Clone>(
+  mut list: Numbers<'a, E, A>,
+  more: Numbers<'a, E, A>,
   at: usize,
-  cx: &mut DecodeCx<'_, Groto>,
-) -> Result<Numbers<'a, E>, DecodeError> {
+  cx: &mut DecodeCx<'_, Groto, A>,
+) -> Result<Numbers<'a, E, A>, DecodeError> {
   list.add(more.iter(), cx.budget(), at)?;
   Ok(list)
 }
 
 /// Without a heap there is nowhere to add them up.
 #[cfg(not(any(feature = "std", feature = "alloc")))]
-fn joined<'a, E>(
-  _: Numbers<'a, E>,
-  _: Numbers<'a, E>,
+fn joined<'a, E, A: Allocator>(
+  _: Numbers<'a, E, A>,
+  _: Numbers<'a, E, A>,
   at: usize,
-  _: &mut DecodeCx<'_, Groto>,
-) -> Result<Numbers<'a, E>, DecodeError> {
+  _: &mut DecodeCx<'_, Groto, A>,
+) -> Result<Numbers<'a, E, A>, DecodeError> {
   Err(DecodeError::new(DecodeErrorKind::MixedDelivery, at))
 }
 
 /// A list whose elements came in records of their own is collected.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
+impl<'a, E: NumberItem, A: Allocator + Clone> Grow<'a, Groto, E, A> for Numbers<'a, E, A> {
   fn grow(
     container: &mut Option<Self>,
     item: E,
     at: usize,
     _: Record<'a>,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<(), DecodeError> {
-    let list = container.get_or_insert_with(Numbers::collected);
+    let list =
+      container.get_or_insert_with(|| Numbers::collected_in(cx.budget().allocator().clone()));
     list.add([item].into_iter(), cx.budget(), at)
   }
 
@@ -225,7 +233,7 @@ impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
     more: Self,
     at: usize,
     _: Record<'a>,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<Self, DecodeError> {
     joined(self, more, at, cx)
   }
@@ -235,13 +243,13 @@ impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
 /// those of a packed record. So that is [`MixedDelivery`](DecodeErrorKind::MixedDelivery) wherever a
 /// policy would add them up, which is `ProtobufMerge`, and so is a second packed record.
 #[cfg(not(any(feature = "std", feature = "alloc")))]
-impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
+impl<'a, E: NumberItem, A: Allocator> Grow<'a, Groto, E, A> for Numbers<'a, E, A> {
   fn grow(
     container: &mut Option<Self>,
     _: E,
     at: usize,
     record: Record<'a>,
-    _: &mut DecodeCx<'_, Groto>,
+    _: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<(), DecodeError> {
     match container {
       Some(list) => {
@@ -264,20 +272,25 @@ impl<'a, E: NumberItem> Grow<'a, Groto, E> for Numbers<'a, E> {
     more: Self,
     at: usize,
     _: Record<'a>,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<Self, DecodeError> {
     joined(self, more, at, cx)
   }
 }
 
-impl<'a, M: Wire<Groto>, E: NumberItem> ReadList<'a, Groto, M, E> for Numbers<'a, E> {
+impl<'a, M, E, A> ReadList<'a, Groto, M, E, A> for Numbers<'a, E, A>
+where
+  M: Wire<Groto>,
+  E: NumberItem,
+  A: Allocator,
+{
   fn read(
     r: &mut Reader<'a>,
-    null: impl Fn(usize, &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError>,
-    one: impl FnMut(&mut Reader<'a>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
-    cx: &mut DecodeCx<'_, Groto>,
+    null: impl Fn(usize, &mut DecodeCx<'_, Groto, A>) -> Result<Option<E>, DecodeError>,
+    one: impl FnMut(&mut Reader<'a>, &mut DecodeCx<'_, Groto, A>) -> Result<E, DecodeError>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<Self, DecodeError> {
-    check::<M, E>(r, null, one, cx).map(view::<M, E>)
+    check::<M, E, A>(r, null, one, cx).map(view::<M, E, A>)
   }
 }
 
@@ -286,11 +299,11 @@ impl<'a, M: Wire<Groto>, E: NumberItem> ReadList<'a, Groto, M, E> for Numbers<'a
 ///
 /// Each number is read once, by `one`. Where every pattern of a fixed width is a number there is
 /// nothing to learn from that: the count fits the bytes. Then only the nulls are looked at.
-fn check<'de, M: Wire<Groto>, E: NumberItem>(
+fn check<'de, M: Wire<Groto>, E: NumberItem, A>(
   r: &mut Reader<'de>,
-  null: impl Fn(usize, &mut DecodeCx<'_, Groto>) -> Result<Option<E>, DecodeError>,
-  one: impl FnMut(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>,
-  cx: &mut DecodeCx<'_, Groto>,
+  null: impl Fn(usize, &mut DecodeCx<'_, Groto, A>) -> Result<Option<E>, DecodeError>,
+  one: impl FnMut(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<E, DecodeError>,
+  cx: &mut DecodeCx<'_, Groto, A>,
 ) -> Result<Packed<'de>, DecodeError> {
   const { assert!(same_width::<M, E>(), "{}", OTHER_WIDTH) }
   let list = Packed::open::<M>(r)?;
@@ -309,7 +322,7 @@ fn check<'de, M: Wire<Groto>, E: NumberItem>(
 
 /// A view of numbers that [`check`] has read.
 #[inline]
-fn view<M: Wire<Groto>, E: NumberItem>(list: Packed<'_>) -> Numbers<'_, E> {
+fn view<M: Wire<Groto>, E: NumberItem, A: Allocator>(list: Packed<'_>) -> Numbers<'_, E, A> {
   Numbers::packed(layout::<M>(), list.count, list.validity, list.values.rest())
 }
 
@@ -319,12 +332,12 @@ struct Nowhere;
 /// It makes no room, and pays nothing.
 impl<E> Put<E> for Nowhere {
   #[inline]
-  fn reserve(&mut self, _: usize, _: usize, _: &mut Budget) -> Result<(), DecodeError> {
+  fn reserve<A>(&mut self, _: usize, _: usize, _: &mut Budget<A>) -> Result<(), DecodeError> {
     Ok(())
   }
 
   #[inline]
-  fn room_for(&mut self, _: &E, _: usize, _: &mut Budget) -> Result<(), DecodeError> {
+  fn room_for<A>(&mut self, _: &E, _: usize, _: &mut Budget<A>) -> Result<(), DecodeError> {
     Ok(())
   }
 
@@ -334,21 +347,22 @@ impl<E> Put<E> for Nowhere {
   }
 }
 
-impl<E: NumberItem> IntoOwnedList<Groto, E> for Numbers<'_, E> {
+/// `A` is the allocator of what the view may hold, and `B` that of the copy.
+impl<E: NumberItem, A: Allocator, B> IntoOwnedList<Groto, E, B> for Numbers<'_, E, A> {
   fn len(&self) -> usize {
     Numbers::len(self)
   }
 
   fn each_owned(
     &self,
-    _: &mut DecodeCx<'_, Groto>,
+    _: &mut DecodeCx<'_, Groto, B>,
     push: impl FnMut(E) -> Result<(), DecodeError>,
   ) -> Result<(), DecodeError> {
     self.iter().try_for_each(push)
   }
 }
 
-impl<E> Keep<()> for Numbers<'_, E> {
+impl<E, A: Allocator> Keep<()> for Numbers<'_, E, A> {
   #[inline]
   fn keep(&mut self, _: &()) -> Result<(), Edited> {
     Ok(())

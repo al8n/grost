@@ -23,7 +23,7 @@ use crate::{
   error::WrongLength,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
-use crate::{error::DecodeError, limits::Budget};
+use crate::{error::DecodeError, limits::Budget, shape::list::push};
 
 mod sealed {
   /// How a number stands in the input: its little-endian bytes, or a varint.
@@ -300,7 +300,7 @@ enum Form<'a, E, A: Allocator = Global> {
 pub(crate) type Stands<'a> = (Layout, Option<&'a [u8]>, &'a [u8]);
 
 /// The elements, and nothing of what stands between them.
-impl<E: NumberItem + Debug> Debug for Numbers<'_, E> {
+impl<E: NumberItem + Debug, A: Allocator> Debug for Numbers<'_, E, A> {
   fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     f.debug_list().entries(self.iter()).finish()
   }
@@ -308,10 +308,25 @@ impl<E: NumberItem + Debug> Debug for Numbers<'_, E> {
 
 type RawOf<E> = <<E as NumberItem>::Number as Number>::Raw;
 
+/// It is given no allocator, so it names the default one. A view in another one is made by
+/// [`from_slice_in`](Self::from_slice_in).
 impl<'a, E: NumberItem> Numbers<'a, E> {
   /// A caller's own numbers.
   #[inline]
   pub const fn from_slice(items: &'a [E]) -> Self {
+    Self {
+      count: items.len(),
+      form: Form::Slice(items),
+    }
+  }
+}
+
+impl<'a, E: NumberItem, A: Allocator> Numbers<'a, E, A> {
+  /// A caller's own numbers, in a view over `alloc`. A view that lends takes no memory, so `alloc`
+  /// only says which type it is.
+  #[inline]
+  pub fn from_slice_in(items: &'a [E], alloc: A) -> Self {
+    drop(alloc);
     Self {
       count: items.len(),
       form: Form::Slice(items),
@@ -371,33 +386,41 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
   /// A list that has no element yet, and will hold its own.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
-  pub(crate) const fn collected() -> Self {
+  pub(crate) fn collected_in(alloc: A) -> Self {
     Self {
       count: 0,
-      form: Form::Collected(Vec::new()),
+      form: Form::Collected(Vec::new_in(alloc)),
     }
   }
 
   /// Adds `more` behind the numbers that are there, all in one vector. The room is taken from the
-  /// `budget` before it is made. A view that does not hold its numbers in a vector has paid for none
-  /// of them, and gets one with room for them and for the new ones.
+  /// `budget` before it is made. A view that does not hold its numbers in a vector has paid for
+  /// none of them, and gets one with room for them and for the new ones, from the allocator of the
+  /// `budget`.
   #[cfg(any(feature = "std", feature = "alloc"))]
   pub(crate) fn add(
     &mut self,
     more: impl ExactSizeIterator<Item = E>,
-    budget: &mut Budget,
+    budget: &mut Budget<A>,
     at: usize,
-  ) -> Result<(), DecodeError> {
+  ) -> Result<(), DecodeError>
+  where
+    A: Clone,
+  {
     if let Form::Collected(items) = &mut self.form {
-      budget.make_room(items, more.len(), 0, at)?;
-      items.extend(more);
+      budget.make_room(items, more.len(), at)?;
+      more
+        .into_iter()
+        .try_for_each(|item| push(items, item, at))?;
       self.count = items.len();
       return Ok(());
     }
-    let mut items = Vec::new();
-    budget.make_room(&mut items, self.count.saturating_add(more.len()), 0, at)?;
-    items.extend(self.iter());
-    items.extend(more);
+    let mut items = budget.list();
+    budget.make_room(&mut items, self.count.saturating_add(more.len()), at)?;
+    self
+      .iter()
+      .chain(more)
+      .try_for_each(|item| push(&mut items, item, at))?;
     self.count = items.len();
     self.form = Form::Collected(items);
     Ok(())
@@ -476,14 +499,36 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
     NumbersIter(self.slots())
   }
 
-  /// The form as an iterator walks it. A vector is lent, and not copied.
+  /// The form as an iterator walks it. A vector is lent, and not copied, so an iterator needs no
+  /// allocator, and names the default one.
   #[inline]
   fn lent(&self) -> Form<'_, E> {
-    #[cfg(any(feature = "std", feature = "alloc"))]
-    if let Form::Collected(items) = &self.form {
-      return Form::Slice(items);
+    match self.form {
+      Form::Packed {
+        layout,
+        validity,
+        values,
+      } => Form::Packed {
+        layout,
+        validity,
+        values,
+      },
+      Form::Slice(items) => Form::Slice(items),
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      Form::Collected(ref items) => Form::Slice(items),
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      Form::Scattered {
+        stretch,
+        element,
+        zigzag,
+        ..
+      } => Form::Scattered {
+        stretch,
+        element,
+        zigzag,
+        alloc: PhantomData,
+      },
     }
-    self.form.clone()
   }
 
   fn slots(&self) -> Slots<'_, E> {
@@ -513,25 +558,29 @@ impl<'a, E: NumberItem> Numbers<'a, E> {
     Ok(())
   }
 
-  /// All elements, in a vector of their own.
+  /// All elements, in a vector of their own, which takes its memory from the default allocator.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
   pub fn to_vec(&self) -> std::vec::Vec<E> {
     match &self.form {
       Form::Slice(items) => items.to_vec(),
-      Form::Collected(items) => items.clone(),
+      Form::Collected(items) => items.to_vec(),
       Form::Packed { .. } => self.iter().collect(),
     }
   }
 }
 
-impl<'a, T: Plain> Numbers<'a, Option<T>> {
+impl<'a, T: Plain, A: Allocator> Numbers<'a, Option<T>, A> {
   /// The bitmap, if something is null, and the values with a zero for each null. `None` for every
   /// view that is not over one packed list, such as that of a caller's own numbers.
   ///
   /// Bit `i % 8` of byte `i / 8` of the bitmap is 1 when element `i` is there. The function asks for
   /// [`Plain`], because the zero of a null has to be a value: in a list of `NonZeroU32` it is none.
-  pub const fn parts(&self) -> Option<(Option<&'a [u8]>, Numbers<'a, T>)> {
+  #[allow(
+    clippy::type_complexity,
+    reason = "a name for the pair would hide what the two are"
+  )]
+  pub const fn parts(&self) -> Option<(Option<&'a [u8]>, Numbers<'a, T, A>)> {
     match self.as_packed() {
       Some((layout, validity, values)) => {
         Some((validity, Numbers::packed(layout, self.count, None, values)))

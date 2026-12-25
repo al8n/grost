@@ -74,3 +74,47 @@ fn a_null_that_the_elements_do_not_have() {
     Err(DecodeError::new(DecodeErrorKind::UnexpectedNullElement, 1))
   );
 }
+
+/// A flavor that says a count has room made for as many, and what it gives beyond that is refused.
+/// The list never makes room by itself.
+#[test]
+fn a_count_that_is_too_small() {
+  let wrong = |at| Err(DecodeError::new(DecodeErrorKind::LengthMismatch, at));
+  let context = Context::default();
+  let mut cx = DecodeCx::<Groto>::new(&context);
+
+  let mut list = Vec::new();
+  let mut sink = Each::new(
+    <Option<u32> as Decode<'_, Groto, Nullable>>::null,
+    <Option<u32> as Decode<'_, Groto, Nullable>>::decode,
+    &mut list,
+  );
+  let mut r = Reader::new(&[7, 0, 0, 0, 8, 0, 0, 0]);
+  Elements::<Groto>::begin(&mut sink, Some(2), 0, &mut cx).unwrap();
+  Elements::<Groto>::value(&mut sink, &mut r, &mut cx).unwrap();
+  Elements::<Groto>::null(&mut sink, 4, &mut cx).unwrap();
+  assert_eq!(
+    Elements::<Groto>::value(&mut sink, &mut r, &mut cx),
+    wrong(4)
+  );
+  assert_eq!(Elements::<Groto>::null(&mut sink, 9, &mut cx), wrong(9));
+  assert_eq!((list.capacity(), &list[..]), (2, &[Some(7), None][..]));
+
+  let mut entries = Vec::new();
+  let mut sink = Pairs::new(
+    <u32 as Decode<'_, Groto, Element>>::decode,
+    <Option<u32> as Decode<'_, Groto, Nullable>>::null,
+    <Option<u32> as Decode<'_, Groto, Nullable>>::decode,
+    &mut entries,
+  );
+  let mut r = Reader::new(&[7, 0, 0, 0, 8, 0, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0]);
+  Entries::<Groto>::begin(&mut sink, Some(1), 0, &mut cx).unwrap();
+  Entries::<Groto>::key(&mut sink, &mut r, &mut cx).unwrap();
+  Entries::<Groto>::value(&mut sink, &mut r, &mut cx).unwrap();
+  Entries::<Groto>::key(&mut sink, &mut r, &mut cx).unwrap();
+  assert_eq!(
+    Entries::<Groto>::value(&mut sink, &mut r, &mut cx),
+    wrong(12)
+  );
+  assert_eq!((entries.capacity(), &entries[..]), (1, &[(7, Some(8))][..]));
+}
