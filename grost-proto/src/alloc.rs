@@ -1,4 +1,46 @@
-//! Where memory comes from: std's names, and one for whoever names none.
+//! Where memory comes from.
+//!
+//! Whoever reads names an allocator, with [`DecodeCx::new_in`] or with one of the functions that
+//! end in `_in`. Whoever names none has [`Global`]. What is read takes its memory there, and from
+//! nobody else. Where the allocator has none to give, the answer is an `OutOfMemory`, and the
+//! process goes on. That holds for [`Global`] too.
+//!
+//! | Under | is read |
+//! |---|---|
+//! | every allocator | what takes no memory: a number, a `bool`, a `char`, an enum, `&str`, `&[u8]`, and an `Option` of what is read under that allocator |
+//! | its own | `Vec<T, A>`, `Box<T, A>`, a map that borrows, as `Vec<(K, V), A>`, [`Numbers<'_, E, A>`], and the handles of packvec, such as `Utf8Bytes<A>` and `Bytes<A>` |
+//! | [`Global`] alone | `String`, `Box<str>`, `Cow`, `Rc`, `Arc`, `BTreeMap` and `BTreeSet`, for which stable Rust takes no allocator |
+//!
+//! A borrowed shape is read under an allocator exactly where the type that owns is. So the message
+//! of a `String` has none in an arena, though the text itself would be lent.
+//!
+//! A container gets a clone of the allocator, and gives its memory back to that one. So nothing is
+//! asked of a clone, and an allocator behind an `Arc` is counted once for each container: lend it,
+//! or give a handle that has no size.
+//!
+//! **What does not answer.** A tree, an `Rc` and an `Arc` end the process where memory is refused,
+//! because std has no stable function there that could say so. A `Clone` does too, by its form.
+//! [`to_owned_shape`](crate::shape::IntoOwnedShape::to_owned_shape) is the copy that answers.
+//!
+//! Two things ask [`Global`] alone and end the process too. A selector does for each part of a
+//! message inside another one that it has, and a writer for the lengths of a message with more than
+//! 16 containers.
+//!
+//! # For a container of another crate
+//!
+//! One that is filled by [`Elements`](crate::codec::Elements) or [`Grow`](crate::codec::Grow) does
+//! what `Vec` does here: it asks [`Budget::list`] for an empty list and [`Budget::make_room`] for
+//! room, which charges the limit first and then asks the allocator, and never pushes into a list
+//! that is full. For that list would make room by itself, and end the process where there is none.
+//!
+//! [`DecodeCx::new`]: crate::context::DecodeCx::new
+//! [`DecodeCx::new_in`]: crate::context::DecodeCx::new_in
+//! [`Budget::list`]: crate::limits::Budget#method.list
+//! [`Budget::make_room`]: crate::limits::Budget#method.make_room
+//! [`Numbers<'_, E, A>`]: crate::numbers::Numbers
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) mod boxed;
 
 pub use core::alloc::{AllocError, Allocator};
 #[cfg(any(feature = "std", feature = "alloc"))]
