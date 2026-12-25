@@ -188,7 +188,7 @@ impl<A> Budget<A> {
   }
 
   /// How many bytes remain in the element memory budget.
-  #[cfg(feature = "smallvec_1")]
+  #[cfg(all(feature = "smallvec_1", any(feature = "std", feature = "alloc")))]
   #[inline]
   pub(crate) const fn remaining_memory(&self) -> usize {
     self.element_memory

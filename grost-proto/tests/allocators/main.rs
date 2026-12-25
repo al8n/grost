@@ -2508,17 +2508,25 @@ fn new_containers_in_arena_and_oom_sweeps() {
     assert_eq!(&*arc_bytes, LONG.as_bytes());
 
     let arc_slice = sweep_global(|| {
-      let mut cx = DecodeCx::new(&context);
-      let first = <TriompheArc<[String]> as Decode<'_, Groto, StrList>>::decode(
+      <TriompheArc<[String]> as Decode<'_, Groto, StrList>>::decode(
         &mut Reader::new(&strings_wire),
+        &mut DecodeCx::new(&context),
+      )
+    });
+    assert_eq!(arc_slice.len(), 3);
+
+    let arc_u32_merged = sweep_global(|| {
+      let mut cx = DecodeCx::new(&context);
+      let first = <TriompheArc<[u32]> as Decode<'_, Groto, U32List>>::decode(
+        &mut Reader::new(&u32_four),
         &mut cx,
       )?;
-      <TriompheArc<[String]> as Decode<'_, Groto, StrList>>::merge(
+      <TriompheArc<[u32]> as Decode<'_, Groto, U32List>>::merge(
         first,
-        &mut Reader::new(&strings_wire),
+        &mut Reader::new(&u32_four),
         &mut cx,
       )
     });
-    assert_eq!(arc_slice.len(), 6);
+    assert_eq!(&*arc_u32_merged, &[1, 2, 3, 4, 1, 2, 3, 4]);
   }
 }

@@ -23,8 +23,9 @@
 //! refused, because std has no stable fallible constructor for them. `HashMap`, `HashSet`,
 //! `Box<[T], A>`, `SmallVec`, `IndexMap`, `IndexSet` and `triomphe::Arc` (`Arc<T>`, `Arc<str>`,
 //! `Arc<[T]>`) reserve or allocate fallibly and answer `OutOfMemory`. A `Clone` ends the process on
-//! refusal by its form. [`to_owned_shape`](crate::shape::IntoOwnedShape::to_owned_shape) is the
-//! copy that answers.
+//! refusal by its form (including `triomphe::Arc<[T]>` `merge`, `grow`, `join`, and `Complete`
+//! when `T::clone` allocates). [`to_owned_shape`](crate::shape::IntoOwnedShape::to_owned_shape) is
+//! the copy that answers.
 //!
 //! A writer takes the caller's allocator for lengths behind the sixteenth, and where that gives
 //! none the list ends with no error. A selector and its report take their memory from the

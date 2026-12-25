@@ -1,13 +1,14 @@
 //! Half-precision floats (`half::f16`), behind feature `half_2`.
 //!
 //! Singular values are written as an unsigned 32-bit varint of their 16 IEEE 754 bits (values
-//! above 65,535 are refused with [`DecodeErrorKind::IntegerOverflow`]); packed elements stand as
-//! two little-endian bytes. All bit patterns, NaN payloads included, are preserved.
+//! above 65,535 are refused with
+//! [`DecodeErrorKind::IntegerOverflow`](crate::error::DecodeErrorKind::IntegerOverflow)); packed
+//! elements stand as two little-endian bytes. All bit patterns, NaN payloads included, are
+//! preserved.
 
 use half_2::f16;
 
 use crate::{
-  error::DecodeErrorKind,
   groto::{
     Groto,
     encoding::{Fixed16, Varint},
@@ -25,7 +26,7 @@ varint_codec!(
   |value| u32::from(value.to_bits()),
   |number| u16::try_from(number)
     .map(f16::from_bits)
-    .map_err(|_| DecodeErrorKind::IntegerOverflow)
+    .map_err(|_| crate::error::DecodeErrorKind::IntegerOverflow)
 );
 
 fixed_codec!(

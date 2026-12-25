@@ -19,9 +19,12 @@ const GROUP_WIDTH: usize = {
       target_feature = "sse2",
       any(target_arch = "x86", target_arch = "x86_64")
     )),
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
+    any(
+      target_pointer_width = "64",
+      target_arch = "aarch64",
+      target_arch = "x86_64",
+      target_arch = "wasm32"
+    )
   ))]
   {
     8
@@ -31,10 +34,11 @@ const GROUP_WIDTH: usize = {
       target_feature = "sse2",
       any(target_arch = "x86", target_arch = "x86_64")
     ),
-    all(
+    any(
+      target_pointer_width = "64",
       target_arch = "aarch64",
-      target_feature = "neon",
-      target_endian = "little"
+      target_arch = "x86_64",
+      target_arch = "wasm32"
     )
   )))]
   {
