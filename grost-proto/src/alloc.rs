@@ -64,6 +64,16 @@ mod sealed {
   }
 }
 
+/// Marks a type with [`Default`] through a higher-ranked lifetime parameter.
+///
+/// Inherent constructors and decoders on a message's default allocator bound that allocator with
+/// `for<'x> D: DefaultIn<'x>` so a default allocator that does not implement `Default` leaves
+/// those methods unavailable instead of rejecting the impl block.
+#[doc(hidden)]
+pub trait DefaultIn<'x>: Default {}
+
+impl<T: Default> DefaultIn<'_> for T {}
+
 /// The default allocator as a value, under both heap and no-heap builds.
 #[doc(hidden)]
 #[inline]
