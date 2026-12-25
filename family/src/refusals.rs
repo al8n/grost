@@ -87,3 +87,160 @@ pub enum ASetOfMessages {}
 /// }
 /// ```
 pub enum ABorrowedShapeThatSomebodyElseMakes {}
+
+/// A `Bookmark` holds a `Global`-only `Url`, so it is read under `Global` alone and refused in an
+/// arena.
+///
+/// ```
+/// use grost_family::bookmark::Bookmark;
+/// use grost_proto::{alloc::Global, groto::Groto, shape::Shape};
+/// fn shapes<T: Shape<Groto, A>, A>() {}
+/// shapes::<Bookmark<Global>, Global>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_family::bookmark::Bookmark;
+/// use grost_proto::{alloc::Global, groto::Groto, shape::Shape};
+/// fn shapes<T: Shape<Groto, A>, A>() {}
+/// shapes::<Bookmark<&'static Global>, &'static Global>();
+/// ```
+pub enum ABookmarkInAnArena {}
+
+/// A generic holder of `Bookmark<A>` must carry `where Url: Shape<Groto, A>` (`needs(Url)`).
+///
+/// ```
+/// use grost_family::{Url, bookmark::Bookmark};
+/// use grost_proto::{
+///   alloc::Allocator,
+///   error::DecodeError,
+///   groto::{Context, Groto, decode_in},
+///   shape::Shape,
+/// };
+/// fn read_bookmark<A: Allocator + Clone>(
+///   input: &[u8],
+///   context: &Context,
+///   alloc: A,
+/// ) -> Result<Bookmark<A>, DecodeError>
+/// where
+///   Url: Shape<Groto, A>,
+/// {
+///   decode_in::<Bookmark<A>, _>(input, context, alloc)
+/// }
+/// let _ = read_bookmark::<grost_proto::alloc::Global>;
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_family::bookmark::Bookmark;
+/// use grost_proto::{alloc::Allocator, error::DecodeError, groto::{Context, decode_in}};
+/// fn read_bookmark<A: Allocator + Clone>(
+///   input: &[u8],
+///   context: &Context,
+///   alloc: A,
+/// ) -> Result<Bookmark<A>, DecodeError> {
+///   decode_in::<Bookmark<A>, _>(input, context, alloc)
+/// }
+/// ```
+pub enum AHolderOfBookmarkWithoutNeeds {}
+
+/// A message whose default allocator does not implement `Default` compiles cleanly, exposes
+/// `decode_in`, and leaves `decode` unavailable.
+///
+/// ```
+/// use grost_proto::alloc::{Allocator, DefaultIn, Global};
+/// type Named = &'static Global;
+/// #[allow(dead_code, reason = "decode cannot be called on a non-Default allocator")]
+/// struct Order<A: Allocator = Named>(Vec<u32, A>);
+/// #[allow(dead_code, reason = "decode cannot be called on a non-Default allocator")]
+/// impl<A: Allocator + Clone> Order<A> {
+///   fn decode_in(_input: &[u8], alloc: A) -> Result<Self, ()> {
+///     Ok(Self(Vec::new_in(alloc)))
+///   }
+/// }
+/// #[allow(dead_code, reason = "decode cannot be called on a non-Default allocator")]
+/// impl Order<Named>
+/// where
+///   for<'x> Named: DefaultIn<'x>,
+/// {
+///   fn decode(input: &[u8]) -> Result<Self, ()> {
+///     Self::decode_in(input, <Named as Default>::default())
+///   }
+/// }
+/// let _order: Order = Order::decode_in(&[], &Global).unwrap();
+/// ```
+///
+/// ```compile_fail,E0599
+/// use grost_proto::alloc::{Allocator, DefaultIn, Global};
+/// type Named = &'static Global;
+/// #[allow(dead_code, reason = "decode cannot be called on a non-Default allocator")]
+/// struct Order<A: Allocator = Named>(Vec<u32, A>);
+/// #[allow(dead_code, reason = "decode cannot be called on a non-Default allocator")]
+/// impl<A: Allocator + Clone> Order<A> {
+///   fn decode_in(_input: &[u8], alloc: A) -> Result<Self, ()> {
+///     Ok(Self(Vec::new_in(alloc)))
+///   }
+/// }
+/// #[allow(dead_code, reason = "decode cannot be called on a non-Default allocator")]
+/// impl Order<Named>
+/// where
+///   for<'x> Named: DefaultIn<'x>,
+/// {
+///   fn decode(input: &[u8]) -> Result<Self, ()> {
+///     Self::decode_in(input, <Named as Default>::default())
+///   }
+/// }
+/// let _order: Order = Order::decode(&[]).unwrap();
+/// ```
+pub enum ANonDefaultAllocatorHasNoDecode {}
+
+/// `complete()` stands on the default allocator alone; another allocator calls `complete_in`.
+///
+/// ```
+/// use grost_family::trade::PartialTrade;
+/// use grost_proto::alloc::Global;
+/// let _ = PartialTrade::default().complete();
+/// let part: PartialTrade<&'static Global> = PartialTrade {
+///   id: Some(1),
+///   fills: Some(Vec::new_in(&Global)),
+///   marks: Some(Vec::new_in(&Global)),
+///   tags: Some(Vec::new_in(&Global)),
+///   raw: Some(packvec::Bytes::new_in(&Global)),
+///   next: None,
+/// };
+/// let _ = part.complete_in(&Global).unwrap();
+/// ```
+///
+/// ```compile_fail,E0599
+/// use grost_family::trade::PartialTrade;
+/// use grost_proto::alloc::Global;
+/// let part: PartialTrade<&'static Global> = PartialTrade {
+///   id: Some(1),
+///   fills: Some(Vec::new_in(&Global)),
+///   marks: Some(Vec::new_in(&Global)),
+///   tags: Some(Vec::new_in(&Global)),
+///   raw: Some(packvec::Bytes::new_in(&Global)),
+///   next: None,
+/// };
+/// let _ = part.complete();
+/// ```
+pub enum APartialTradeInAnArenaHasNoComplete {}
+
+/// `Default` on a partial shape stands on the default allocator alone, so `PartialTrade::default()`
+/// infers `Global` without ambiguity.
+///
+/// ```
+/// use grost_family::trade::PartialTrade;
+/// fn empty<T: Default>() -> T {
+///   T::default()
+/// }
+/// let _: PartialTrade = empty();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_family::trade::PartialTrade;
+/// use grost_proto::alloc::Global;
+/// fn empty<T: Default>() -> T {
+///   T::default()
+/// }
+/// let _: PartialTrade<&'static Global> = empty();
+/// ```
+pub enum ADefaultTradeInAnArena {}
