@@ -1380,3 +1380,617 @@ fn a_list_that_ends() {
   }
   assert!(saw_refusal);
 }
+
+#[cfg(any(target_has_atomic = "ptr", feature = "bytes_1"))]
+#[derive(Clone, Copy)]
+struct At<const N: u32>;
+
+#[cfg(any(target_has_atomic = "ptr", feature = "bytes_1"))]
+impl<const N: u32> From<At<N>> for u32 {
+  fn from(_: At<N>) -> Self {
+    N
+  }
+}
+
+#[cfg(any(target_has_atomic = "ptr", feature = "bytes_1"))]
+impl<const N: u32> grost_proto::selector::Place for At<N> {
+  const PLACES: u32 = N + 1;
+}
+
+#[cfg(target_has_atomic = "ptr")]
+#[test]
+fn packvec_list_in_allocators() {
+  use grost_proto::{
+    codec::PartialDecode,
+    groto::{
+      field::{list_form, read_fields},
+      stream::{StreamIds, list_len, write_list},
+    },
+    marker::NullMarker,
+    shape::OwnedShape,
+  };
+
+  type PackedU32 = <u32 as Encodable<Groto>>::Element;
+  type FixedU32 = ListMarker<PackedU32>;
+  type NullU32 = ListMarker<NullMarker<PackedU32>>;
+  type Texts = ListMarker<StringMarker>;
+
+  let numbers = vec![1_u32, 2, 300, 4, 5];
+  let nullable = vec![Some(1_u32), None, Some(300)];
+  let mut num_slot = [MaybeUninit::uninit(); 256];
+  let mut null_slot = [MaybeUninit::uninit(); 256];
+  let mut text_slot = [MaybeUninit::uninit(); 256];
+  let mut again = [MaybeUninit::uninit(); 256];
+  let num_bytes = written::<FixedU32>(&numbers, &mut num_slot);
+  let null_bytes = written::<NullU32>(&nullable, &mut null_slot);
+  let text_bytes = written::<Texts>(&vec![LONG, "short"], &mut text_slot);
+  let context = Context::default();
+
+  // Room for the header is charged and asked for with the elements, once, and cloning asks nobody.
+  let requests = refusals!(
+    "packvec::Vec<u32, U32>",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      let list = <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::decode(
+        &mut Reader::new(num_bytes),
+        cx,
+      )?;
+      let cloned = list.clone();
+      drop(cloned);
+      list
+    },
+    |made| written::<FixedU32>(&made, &mut again) == num_bytes
+  );
+  assert_eq!(requests, 1);
+
+  let requests_two = refusals!(
+    "packvec::Vec<u32, U16>",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      let list = <packvec::Vec<u32, U16, _> as Decode<'_, Groto, FixedU32, _>>::decode(
+        &mut Reader::new(num_bytes),
+        cx,
+      )?;
+      let cloned = list.clone();
+      drop(cloned);
+      list
+    },
+    |made| written::<FixedU32>(&made, &mut again) == num_bytes
+  );
+  assert_eq!(requests_two, 1);
+
+  refusals!(
+    "packvec::Vec<Option<u32>, U32>",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      <packvec::Vec<Option<u32>, U32, _> as Decode<'_, Groto, NullU32, _>>::decode(
+        &mut Reader::new(null_bytes),
+        cx,
+      )?
+    },
+    |made| written::<NullU32>(&made, &mut again) == null_bytes
+  );
+
+  refusals!(
+    "packvec::Vec<Utf8Bytes, U32>",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      <packvec::Vec<Utf8Bytes<_>, U32, _> as Decode<'_, Groto, Texts, _>>::decode(
+        &mut Reader::new(text_bytes),
+        cx,
+      )?
+    },
+    |made| written::<Texts>(&made, &mut again) == text_bytes
+  );
+
+  // Zero-sized elements have no buffer tail, so `try_from_shared_vec` allocates the header block
+  // itself; refusing that allocation returns `OutOfMemory` rather than aborting.
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  struct Unit;
+  impl Encode<Groto, SingleOf<u8>> for Unit {
+    fn encoded_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
+      <u8 as Encode<Groto, SingleOf<u8>>>::encoded_len(&0_u8, cx)
+    }
+    fn encode(&self, out: &mut Out<'_>, cx: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+      <u8 as Encode<Groto, SingleOf<u8>>>::encode(&0_u8, out, cx)
+    }
+  }
+  impl<'de, A> Decode<'de, Groto, SingleOf<u8>, A> for Unit {
+    fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>) -> Result<Self, DecodeError> {
+      let _ = <u8 as Decode<'de, Groto, SingleOf<u8>, A>>::decode(r, cx)?;
+      Ok(Self)
+    }
+  }
+  type UnitList = ListMarker<SingleOf<u8>>;
+  let mut unit_slot = [MaybeUninit::uninit(); 32];
+  let unit_bytes = written::<UnitList>(&vec![Unit, Unit, Unit], &mut unit_slot);
+  let unit_requests = refusals!(
+    "packvec::Vec<Unit, U32>",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      <packvec::Vec<Unit, U32, _> as Decode<'_, Groto, UnitList, _>>::decode(
+        &mut Reader::new(unit_bytes),
+        cx,
+      )?
+    },
+    |made| made.len() == 3
+  );
+  assert_eq!(unit_requests, 1);
+
+  // `merge`, `partial_merge`, streamed `Grow`, and cross-allocator `IntoOwnedShape`.
+  let doubled_nums = [1_u32, 2, 300, 4, 5, 1, 2, 300, 4, 5];
+  refusals!(
+    "packvec::Vec merge",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      let first = <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::decode(
+        &mut Reader::new(num_bytes),
+        cx,
+      )?;
+      <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::merge(
+        first,
+        &mut Reader::new(num_bytes),
+        cx,
+      )?
+    },
+    |made| made.as_slice() == doubled_nums
+  );
+
+  let ids = StreamIds::list::<SingleOf<u32>>(3);
+  let streamed = {
+    let mut sizes = SizeCx::new(&context);
+    let len =
+      list_len::<SingleOf<u32>, u32, _, _>(&ids, &numbers, &grost_proto::codec::Whole, &mut sizes);
+    let mut out_bytes = vec![0_u8; len];
+    let mut cx = WriteCx::after(sizes).expect("sizes");
+    let mut out = Out::new(&mut out_bytes);
+    write_list::<SingleOf<u32>, u32, _, _>(
+      &ids,
+      &numbers,
+      &grost_proto::codec::Whole,
+      &mut out,
+      &mut cx,
+    )
+    .expect("write");
+    cx.finish().expect("finish");
+    assert_eq!(out.finish().len(), len);
+    out_bytes
+  };
+  let merging = merging();
+  let twice_streamed = [streamed.as_slice(), streamed.as_slice()].concat();
+  refusals!(
+    "packvec::Vec stream grow",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&merging, alloc);
+      let mut slot: Option<packvec::Vec<u32, U32, _>> = None;
+      read_fields::<1, _, _>(
+        &mut Reader::new(&twice_streamed),
+        cx,
+        |key| {
+          list_form::<SingleOf<u32>>(key)
+            .filter(|_| key.tag() == 3)
+            .map(|form| (At::<0>, form))
+        },
+        |_, mut record| {
+          record.container(
+            &ids,
+            &mut slot,
+            <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::decode,
+            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::decode,
+            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::null,
+          )
+        },
+      )?;
+      slot.expect("streamed")
+    },
+    |made| made.as_slice() == doubled_nums
+  );
+  let packed_twice = [
+    ids.packed().as_bytes(),
+    num_bytes,
+    ids.packed().as_bytes(),
+    num_bytes,
+  ]
+  .concat();
+  refusals!(
+    "packvec::Vec packed join",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&merging, alloc);
+      let mut slot: Option<packvec::Vec<u32, U32, _>> = None;
+      read_fields::<1, _, _>(
+        &mut Reader::new(&packed_twice),
+        cx,
+        |key| {
+          list_form::<SingleOf<u32>>(key)
+            .filter(|_| key.tag() == 3)
+            .map(|form| (At::<0>, form))
+        },
+        |_, mut record| {
+          record.container(
+            &ids,
+            &mut slot,
+            <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::decode,
+            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::decode,
+            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::null,
+          )
+        },
+      )?;
+      slot.expect("joined")
+    },
+    |made| made.as_slice() == doubled_nums
+  );
+
+  let source_arena = Arena::new();
+  let lent_numbers = Numbers::from_slice(&numbers);
+  let mut lent_texts: Vec<&str, &Arena> = Vec::new_in(&source_arena);
+  lent_texts.push(LONG);
+  lent_texts.push("short");
+  refusals!(
+    "packvec::Vec from Numbers",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      IntoOwnedShape::<Groto, packvec::Vec<u32, U32, _>, _>::to_owned_shape(&lent_numbers, cx)?
+    },
+    |made| made.as_slice() == numbers.as_slice()
+  );
+  refusals!(
+    "packvec::Vec from Vec",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      IntoOwnedShape::<Groto, packvec::Vec<Utf8Bytes<_>, U32, _>, _>::to_owned_shape(
+        &lent_texts,
+        cx,
+      )?
+    },
+    |made| written::<Texts>(&made, &mut again) == text_bytes
+  );
+
+  // `Budget` refuses `MemoryLimit` before asking the allocator, and `without_heap` passes.
+  let arena = Arena::new();
+  let before = arena.given();
+  let taken = {
+    let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &arena);
+    let list = <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::decode(
+      &mut Reader::new(num_bytes),
+      cx,
+    )
+    .expect("decoded");
+    assert_eq!(list.as_slice(), numbers.as_slice());
+    arena.given() - before
+  };
+  assert!(taken > numbers.len() * size_of::<u32>());
+  let empty_arena = Arena::granting(0);
+  let refused = <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::decode(
+    &mut Reader::new(num_bytes),
+    &mut DecodeCx::new_in(&within(taken - 1), &empty_arena),
+  )
+  .err();
+  assert_eq!(
+    refused.map(|error| error.kind()),
+    Some(DecodeErrorKind::MemoryLimit)
+  );
+  assert_eq!(empty_arena.asked(), 0);
+
+  // Leaf `OwnedShape`, `Complete`, `Keep`, and `PartialDecode` ask no global heap.
+  let lane = Lane::open();
+  without_heap(|| {
+    let cx = &mut DecodeCx::<Groto, _>::new_in(&context, lane.clone());
+    let mut part: <packvec::Vec<u32, U32, Lane> as OwnedShape>::Partial =
+      <packvec::Vec<u32, U32, Lane> as PartialDecode<'_, Groto, FixedU32, _>>::partial_decode(
+        &mut Reader::new(num_bytes),
+        &(),
+        cx,
+      )
+      .expect("part");
+    part.keep(&()).expect("keep");
+    let budget = &mut Budget::new_in(Limits::DEFAULT, lane.clone());
+    let whole: packvec::Vec<u32, U32, Lane> = Complete::complete(part, budget).expect("whole");
+    let back = Complete::into_partial(whole, budget).expect("back");
+    assert_eq!(back.as_slice(), numbers.as_slice());
+  });
+  drop(lent_texts);
+  assert!(source_arena.is_even() && arena.is_even());
+}
+
+#[cfg(feature = "bytes_1")]
+#[test]
+fn bytes_crate_under_global_refusals() {
+  use bytes_1::Bytes as ByteBuf;
+  use grost_proto::groto::{
+    encoding::Fixed8,
+    field::{list_form, read_fields},
+    stream::{StreamIds, list_len, write_list},
+  };
+
+  type FixedU8 = ListMarker<ScalarMarker<u8, Fixed8>>;
+
+  let payload = [7_u8; 64];
+  let list_payload = [1_u8, 2, 3, 4, 5];
+  let mut bytes_slot = [MaybeUninit::uninit(); 128];
+  let mut list_slot = [MaybeUninit::uninit(); 64];
+  let wire_bytes = written::<BytesMarker>(&payload[..], &mut bytes_slot);
+  let wire_list = written::<FixedU8>(&list_payload[..], &mut list_slot);
+  let context = Context::default();
+
+  macro_rules! global_refusals {
+    ($what:expr, $go:expr, |$made:ident| $is:expr) => {{
+      let count = (0..)
+        .take_while(|&n| {
+          let (made, _) = heap_granting(n, || -> Result<_, Refused> { Ok($go) });
+          match made.map(|$made| $is) {
+            Ok(is) => {
+              assert!(is, "{}, granting {n}", $what);
+              false
+            }
+            Err(refused) => {
+              assert_eq!(refused, Refused::NoMemory, "{}, granting {n}", $what);
+              true
+            }
+          }
+        })
+        .count();
+      assert!(count > 0, "{} takes no memory", $what);
+      count
+    }};
+  }
+
+  // `BytesMarker` decode: exactly 1 allocation, no `Box::new(Shared)` abort.
+  let requests = global_refusals!(
+    "bytes::Bytes as BytesMarker",
+    <ByteBuf as Decode<'_, Groto, BytesMarker>>::decode(
+      &mut Reader::new(wire_bytes),
+      &mut DecodeCx::new(&context),
+    )?,
+    |made| made.as_ref() == payload
+  );
+  assert_eq!(requests, 1);
+
+  // `ListMarker` decode and merge.
+  let requests = global_refusals!(
+    "bytes::Bytes as ListMarker",
+    <ByteBuf as Decode<'_, Groto, FixedU8>>::decode(
+      &mut Reader::new(wire_list),
+      &mut DecodeCx::new(&context),
+    )?,
+    |made| made.as_ref() == list_payload
+  );
+  assert_eq!(requests, 1);
+
+  global_refusals!(
+    "bytes::Bytes list merge",
+    {
+      let cx = &mut DecodeCx::new(&context);
+      let first = <ByteBuf as Decode<'_, Groto, FixedU8>>::decode(&mut Reader::new(wire_list), cx)?;
+      <ByteBuf as Decode<'_, Groto, FixedU8>>::merge(first, &mut Reader::new(wire_list), cx)?
+    },
+    |made| made.as_ref() == [1, 2, 3, 4, 5, 1, 2, 3, 4, 5]
+  );
+
+  // Streamed `Grow::grow` and `Grow::join`.
+  let ids = StreamIds::list::<SingleOf<u8>>(3);
+  let streamed = {
+    let mut sizes = SizeCx::new(&context);
+    let len = list_len::<SingleOf<u8>, u8, _, _>(
+      &ids,
+      &list_payload[..],
+      &grost_proto::codec::Whole,
+      &mut sizes,
+    );
+    let mut out_bytes = vec![0_u8; len];
+    let mut cx = WriteCx::after(sizes).expect("sizes");
+    let mut out = Out::new(&mut out_bytes);
+    write_list::<SingleOf<u8>, u8, _, _>(
+      &ids,
+      &list_payload[..],
+      &grost_proto::codec::Whole,
+      &mut out,
+      &mut cx,
+    )
+    .expect("write");
+    cx.finish().expect("finish");
+    assert_eq!(out.finish().len(), len);
+    out_bytes
+  };
+  let merging = merging();
+  let twice = [streamed.as_slice(), streamed.as_slice()].concat();
+  global_refusals!(
+    "bytes::Bytes stream grow",
+    {
+      let cx = &mut DecodeCx::new(&merging);
+      let mut slot: Option<ByteBuf> = None;
+      read_fields::<1, _, _>(
+        &mut Reader::new(&twice),
+        cx,
+        |key| {
+          list_form::<SingleOf<u8>>(key)
+            .filter(|_| key.tag() == 3)
+            .map(|form| (At::<0>, form))
+        },
+        |_, mut record| {
+          record.container(
+            &ids,
+            &mut slot,
+            <ByteBuf as Decode<'_, Groto, FixedU8>>::decode,
+            <u8 as Decode<'_, Groto, SingleOf<u8>>>::decode,
+            <u8 as Decode<'_, Groto, SingleOf<u8>>>::null,
+          )
+        },
+      )?;
+      slot.expect("streamed")
+    },
+    |made| made.as_ref() == [1, 2, 3, 4, 5, 1, 2, 3, 4, 5]
+  );
+  let packed_twice = [
+    ids.packed().as_bytes(),
+    wire_list,
+    ids.packed().as_bytes(),
+    wire_list,
+  ]
+  .concat();
+  global_refusals!(
+    "bytes::Bytes packed join",
+    {
+      let cx = &mut DecodeCx::new(&merging);
+      let mut slot: Option<ByteBuf> = None;
+      read_fields::<1, _, _>(
+        &mut Reader::new(&packed_twice),
+        cx,
+        |key| {
+          list_form::<SingleOf<u8>>(key)
+            .filter(|_| key.tag() == 3)
+            .map(|form| (At::<0>, form))
+        },
+        |_, mut record| {
+          record.container(
+            &ids,
+            &mut slot,
+            <ByteBuf as Decode<'_, Groto, FixedU8>>::decode,
+            <u8 as Decode<'_, Groto, SingleOf<u8>>>::decode,
+            <u8 as Decode<'_, Groto, SingleOf<u8>>>::null,
+          )
+        },
+      )?;
+      slot.expect("joined")
+    },
+    |made| made.as_ref() == [1, 2, 3, 4, 5, 1, 2, 3, 4, 5]
+  );
+
+  // `IntoOwnedShape` from `&[u8]`, `Numbers<'_, u8>`, and an arena `Vec<u8, &Arena>`.
+  let arena = Arena::new();
+  let mut in_arena: Vec<u8, &Arena> = Vec::new_in(&arena);
+  in_arena.extend_from_slice(&list_payload);
+  let view = Numbers::from_slice(&list_payload);
+  global_refusals!(
+    "bytes::Bytes from &[u8]",
+    IntoOwnedShape::<Groto, ByteBuf>::to_owned_shape(&&payload[..], &mut DecodeCx::new(&context),)?,
+    |made| made.as_ref() == payload
+  );
+  global_refusals!(
+    "bytes::Bytes from Numbers",
+    IntoOwnedShape::<Groto, ByteBuf>::to_owned_shape(&view, &mut DecodeCx::new(&context))?,
+    |made| made.as_ref() == list_payload
+  );
+  global_refusals!(
+    "bytes::Bytes from arena Vec",
+    IntoOwnedShape::<Groto, ByteBuf>::to_owned_shape(&in_arena, &mut DecodeCx::new(&context))?,
+    |made| made.as_ref() == list_payload
+  );
+  drop(in_arena);
+  assert!(arena.is_even());
+
+  // `MemoryLimit` refuses before asking `Global`.
+  let (refused, asked) = heap_granting(0, || {
+    <ByteBuf as Decode<'_, Groto, BytesMarker>>::decode(
+      &mut Reader::new(wire_bytes),
+      &mut DecodeCx::new(&within(payload.len() - 1)),
+    )
+  });
+  assert_eq!(
+    refused.err().map(|error| error.kind()),
+    Some(DecodeErrorKind::MemoryLimit)
+  );
+  assert_eq!(asked, 0);
+}
+
+#[cfg(feature = "cower_0_1")]
+#[test]
+fn cower_under_policy_allocator() {
+  use core::marker::PhantomData;
+  use cower_0_1::{Cow as CowerCow, CowRepr, ToOwned as CowerToOwned};
+
+  struct PackedPolicy<A>(PhantomData<A>);
+  impl<A: Allocator> CowerToOwned<PackedPolicy<A>> for str {
+    type Owned = Utf8Bytes<A>;
+    type Storage<'a> = CowRepr<'a, Self, PackedPolicy<A>>;
+  }
+  impl<A: Allocator> CowerToOwned<PackedPolicy<A>> for [u8] {
+    type Owned = Bytes<A>;
+    type Storage<'a> = CowRepr<'a, Self, PackedPolicy<A>>;
+  }
+
+  let mut text_slot = [MaybeUninit::uninit(); 128];
+  let mut bytes_slot = [MaybeUninit::uninit(); 128];
+  let text_wire = written::<StringMarker>(LONG, &mut text_slot);
+  let bytes_wire = written::<BytesMarker>(LONG.as_bytes(), &mut bytes_slot);
+  let context = Context::default();
+
+  // Policy owning `packvec` handles reads under that handle's allocator with zero global heap use.
+  refusals!(
+    "cower::Cow<str, PackedPolicy>",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      <CowerCow<'static, str, PackedPolicy<_>> as Decode<'_, Groto, StringMarker, _>>::decode(
+        &mut Reader::new(text_wire),
+        cx,
+      )?
+    },
+    |made| made.is_owned() && made.as_ref() == LONG
+  );
+  refusals!(
+    "cower::Cow<[u8], PackedPolicy>",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      <CowerCow<'static, [u8], PackedPolicy<_>> as Decode<'_, Groto, BytesMarker, _>>::decode(
+        &mut Reader::new(bytes_wire),
+        cx,
+      )?
+    },
+    |made| made.is_owned() && made.as_ref() == LONG.as_bytes()
+  );
+  refusals!(
+    "cower::Cow<str, PackedPolicy> copy",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      IntoOwnedShape::<Groto, CowerCow<'static, str, PackedPolicy<_>>, _>::to_owned_shape(
+        &LONG, cx,
+      )?
+    },
+    |made| made.is_owned() && made.as_ref() == LONG
+  );
+  refusals!(
+    "cower::Cow<[u8], PackedPolicy> copy",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      IntoOwnedShape::<Groto, CowerCow<'static, [u8], PackedPolicy<_>>, _>::to_owned_shape(
+        &LONG.as_bytes(),
+        cx,
+      )?
+    },
+    |made| made.is_owned() && made.as_ref() == LONG.as_bytes()
+  );
+
+  // Default policy (`String` / `Vec<u8>`) reads under `Global` and answers `OutOfMemory`.
+  for n in 0..=1 {
+    let (made, _) = heap_granting(n, || {
+      <CowerCow<'static, str> as Decode<'_, Groto, StringMarker>>::decode(
+        &mut Reader::new(text_wire),
+        &mut DecodeCx::new(&context),
+      )
+    });
+    if n == 0 {
+      assert_eq!(
+        made.err().map(|error| error.kind()),
+        Some(DecodeErrorKind::OutOfMemory)
+      );
+    } else {
+      let value = made.expect("decoded");
+      assert!(value.is_owned() && value.as_ref() == LONG);
+    }
+
+    let (made, _) = heap_granting(n, || {
+      <CowerCow<'static, [u8]> as Decode<'_, Groto, BytesMarker>>::decode(
+        &mut Reader::new(bytes_wire),
+        &mut DecodeCx::new(&context),
+      )
+    });
+    if n == 0 {
+      assert_eq!(
+        made.err().map(|error| error.kind()),
+        Some(DecodeErrorKind::OutOfMemory)
+      );
+    } else {
+      let value = made.expect("decoded");
+      assert!(value.is_owned() && value.as_ref() == LONG.as_bytes());
+    }
+  }
+}
