@@ -1,11 +1,12 @@
 //! packvec's handles: what a text and a string of bytes are in a message, unless its type chooses others.
 //!
-//! A short value stands in the handle itself, and a longer one in one block. Each of the four is written
-//! over every allocator, and read over the default one.
+//! A short value stands in the handle itself, and a longer one in one block of the handle's
+//! allocator. Each of the four is written over every allocator, and read under its own.
 
-use packvec::{Allocator, InlineSize, Utf8Vec, Utf8VecMut};
+use packvec::{InlineSize, Utf8Vec, Utf8VecMut};
 
 use crate::{
+  alloc::Allocator,
   codec::{Encode, PartialEncode},
   context::{SizeCx, WriteCx},
   error::{CompleteError, Edited, EncodeError},
@@ -50,6 +51,8 @@ macro_rules! written {
       fn complete_value(partial: Self, _: &mut Budget<A>) -> Result<Self, CompleteError> {
         Ok(partial)
       }
+
+      crate::__leaf_lists!(A);
     }
 
     impl<S: InlineSize, A: Allocator> Keep<()> for $ty {
@@ -105,8 +108,6 @@ written! {
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod owned {
-  use std::alloc::Global;
-
   use packvec::{TryReserveError, WritableSize};
 
   use super::*;
@@ -152,39 +153,44 @@ mod owned {
     DecodeError::new(kind, at)
   }
 
-  /// How a handle of the budget `S` is read: from any input, and as a copy. It borrows as a `$lent`,
-  /// and keeps a `$block` beside bytes that do not stand in it.
+  /// How a handle of the budget `S` is read: from any input, and as a copy, in memory of its own
+  /// allocator. It borrows as a `$lent`, and keeps a `$block` beside bytes that do not stand in it.
   macro_rules! read {
     ($($ty:ty, [$($size:tt)*]: $lent:ty, $marker:ty, $copy:ident, $block:ident;)*) => {$(
-      impl<'de, S: $($size)*> Decode<'de, Groto, $marker> for $ty {
-        fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+      impl<'de, S: $($size)*, A: Allocator + Clone> Decode<'de, Groto, $marker, A> for $ty {
+        fn decode(
+          r: &mut Reader<'de>,
+          cx: &mut DecodeCx<'_, Groto, A>,
+        ) -> Result<Self, DecodeError> {
           let at = r.offset();
-          let lent = <&'de $lent as Decode<'de, Groto, $marker>>::decode(r, cx)?;
-          let taken = taken::<$block<Global>>(lent.len(), Self::INLINE_CAPACITY);
-          cx.budget().charge_elements(taken, 1, at)?;
-          Self::$copy(lent, Global).map_err(|error| refused(error, at))
+          let lent = <&'de $lent as Decode<'de, Groto, $marker, A>>::decode(r, cx)?;
+          let budget = cx.budget();
+          let taken = taken::<$block<A>>(lent.len(), packvec::Vec::<u8, S>::INLINE_CAPACITY);
+          budget.charge_elements(taken, 1, at)?;
+          <$ty>::$copy(lent, budget.allocator().clone()).map_err(|error| refused(error, at))
         }
       }
 
-      impl<'de, S: $($size)*> PartialDecode<'de, Groto, $marker> for $ty {
+      impl<'de, S: $($size)*, A: Allocator + Clone> PartialDecode<'de, Groto, $marker, A> for $ty {
         #[inline]
         fn partial_decode(
           r: &mut Reader<'de>,
           _: &(),
-          cx: &mut DecodeCx<'_, Groto>,
+          cx: &mut DecodeCx<'_, Groto, A>,
         ) -> Result<Self, DecodeError> {
-          <Self as Decode<'de, Groto, $marker>>::decode(r, cx)
+          <Self as Decode<'de, Groto, $marker, A>>::decode(r, cx)
         }
       }
 
-      impl<S: $($size)*> IntoOwnedShape<Groto, $ty> for &$lent {
-        fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<$ty, DecodeError> {
-          cx.charge_copy(taken::<$block<Global>>(self.len(), <$ty>::INLINE_CAPACITY), 1)?;
-          <$ty>::$copy(self, Global).map_err(|error| refused(error, 0))
+      impl<S: $($size)*, A: Allocator + Clone> IntoOwnedShape<Groto, $ty, A> for &$lent {
+        fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto, A>) -> Result<$ty, DecodeError> {
+          let taken = taken::<$block<A>>(self.len(), packvec::Vec::<u8, S>::INLINE_CAPACITY);
+          cx.charge_copy(taken, 1)?;
+          <$ty>::$copy(self, cx.budget().allocator().clone()).map_err(|error| refused(error, 0))
         }
       }
 
-      impl<S: $($size)*> Shape<Groto> for $ty {
+      impl<S: $($size)*, A: Allocator + Clone> Shape<Groto, A> for $ty {
         type Ref<'a>
           = &'a $lent
         where
@@ -197,38 +203,38 @@ mod owned {
           = &'a $lent
         where
           Self: 'a;
-        vec_lists!();
-        one_form!(Groto);
+        vec_lists!(A);
+        one_form!(Groto, A);
 
         #[inline]
         fn decode_ref<'a>(
           r: &mut Reader<'a>,
-          cx: &mut DecodeCx<'_, Groto>,
+          cx: &mut DecodeCx<'_, Groto, A>,
         ) -> Result<&'a $lent, DecodeError>
         where
           Self: 'a,
         {
-          <&'a $lent as Decode<'a, Groto, $marker>>::decode(r, cx)
+          <&'a $lent as Decode<'a, Groto, $marker, A>>::decode(r, cx)
         }
 
         #[inline]
         fn decode_partial_ref<'a>(
           r: &mut Reader<'a>,
           _: &(),
-          cx: &mut DecodeCx<'_, Groto>,
+          cx: &mut DecodeCx<'_, Groto, A>,
         ) -> Result<&'a $lent, DecodeError>
         where
           Self: 'a,
         {
-          <&'a $lent as Decode<'a, Groto, $marker>>::decode(r, cx)
+          <&'a $lent as Decode<'a, Groto, $marker, A>>::decode(r, cx)
         }
       }
     )*};
   }
   read! {
-    Utf8Vec<S>, [InlineSize]: str, StringMarker, try_copy_from_str_in, Shared;
-    Utf8VecMut<S>, [WritableSize<u8>]: str, StringMarker, try_copy_from_str_in, Window;
-    packvec::Vec<u8, S>, [InlineSize]: [u8], BytesMarker, try_copy_from_slice_in, Shared;
-    packvec::VecMut<u8, S>, [WritableSize<u8>]: [u8], BytesMarker, try_copy_from_slice_in, Window;
+    Utf8Vec<S, A>, [InlineSize]: str, StringMarker, try_copy_from_str_in, Shared;
+    Utf8VecMut<S, A>, [WritableSize<u8>]: str, StringMarker, try_copy_from_str_in, Window;
+    packvec::Vec<u8, S, A>, [InlineSize]: [u8], BytesMarker, try_copy_from_slice_in, Shared;
+    packvec::VecMut<u8, S, A>, [WritableSize<u8>]: [u8], BytesMarker, try_copy_from_slice_in, Window;
   }
 }

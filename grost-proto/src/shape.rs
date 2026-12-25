@@ -10,7 +10,11 @@
 //! | any other `&T`; `&mut T`; `str`, `[T]` | yes | no: an input holds bytes, and no `T` to point to | no |
 
 use core::{fmt::Debug, hash::Hash};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::vec::Vec;
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::alloc::Allocator;
 use crate::{
   alloc::Global,
   codec::{Decode, EachRef, Grow, PartialDecode, PartialEncode, ReadList},
@@ -115,6 +119,10 @@ pub trait OwnedShape: Selectable + Sized {
 /// A part can be larger than its whole, and a whole larger than its part. So each way is given a
 /// `budget`, which pays for what the new value takes more than the old one did, and says no where too
 /// little is left.
+///
+/// What takes the place of a list or a box takes its memory from the same allocator, whatever that
+/// of the budget is. The budget's own gives what is made out of nothing, such as the box of a
+/// missing null.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` has no partial form",
   note = "a reference, or a type with a lifetime parameter, has one form, its own. It is written, whole or in part, and read where the input can lend what it holds",
@@ -125,7 +133,8 @@ pub trait Complete<A = Global>: OwnedShape {
   ///
   /// # Errors
   ///
-  /// [`MemoryLimit`](CompleteError::MemoryLimit) when the budget has too little left.
+  /// [`MemoryLimit`](CompleteError::MemoryLimit) when the budget has too little left, and
+  /// [`OutOfMemory`](CompleteError::OutOfMemory) when the allocator has.
   fn into_partial(self, budget: &mut Budget<A>) -> Result<Self::Partial, CompleteError>;
 
   /// The value at a field of a partial message. `None` for a null.
@@ -147,8 +156,9 @@ pub trait Complete<A = Global>: OwnedShape {
   ///
   /// # Errors
   ///
-  /// [`Incomplete`](CompleteError::Incomplete) when a field is missing that may not be null, and
-  /// [`MemoryLimit`](CompleteError::MemoryLimit) when the budget has too little left.
+  /// [`Incomplete`](CompleteError::Incomplete) when a field is missing that may not be null,
+  /// [`MemoryLimit`](CompleteError::MemoryLimit) when the budget has too little left, and
+  /// [`OutOfMemory`](CompleteError::OutOfMemory) when the allocator has.
   fn complete(partial: Self::Partial, budget: &mut Budget<A>) -> Result<Self, CompleteError>;
 
   /// The way back from [`into_partial_value`](Self::into_partial_value).
@@ -170,11 +180,48 @@ pub trait Complete<A = Global>: OwnedShape {
   /// # Errors
   ///
   /// [`MemoryLimit`](CompleteError::MemoryLimit) when a pointer needs more memory for the null than is
-  /// left.
+  /// left, and [`OutOfMemory`](CompleteError::OutOfMemory) when the allocator has none.
   #[inline]
   fn absent(budget: &mut Budget<A>) -> Result<Option<Self>, CompleteError> {
     let _ = budget;
     Ok(None)
+  }
+
+  /// A whole list, each value as an element of a partial one. Where a value is its own part, as
+  /// each leaf is, this is the list itself.
+  ///
+  /// # Errors
+  ///
+  /// As for [`into_partial`](Self::into_partial).
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[doc(hidden)]
+  fn list_into_partial(
+    list: Vec<Self, A>,
+    budget: &mut Budget<A>,
+  ) -> Result<Vec<Self::Partial, A>, CompleteError>
+  where
+    A: Allocator + Clone,
+  {
+    budget.charge_growth::<Self, Self::Partial>(list.len())?;
+    list::mapped(list, |item| item.into_partial(budget))
+  }
+
+  /// The way back from [`list_into_partial`](Self::list_into_partial).
+  ///
+  /// # Errors
+  ///
+  /// As for [`complete`](Self::complete).
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[doc(hidden)]
+  fn complete_list(
+    list: Vec<Self::Partial, A>,
+    budget: &mut Budget<A>,
+  ) -> Result<Vec<Self, A>, CompleteError>
+  where
+    A: Allocator + Clone,
+  {
+    budget.charge_growth::<Self::Partial, Self>(list.len())?;
+    list::mapped(list, |item| Self::complete(item, budget))
   }
 }
 
@@ -222,10 +269,14 @@ pub trait Encodable<F: Flavor>:
 ///
 /// Every bound that generic code needs for reading is written here, once. A later version may add a
 /// function to it, and each such function has a body.
+///
+/// `A` is the allocator that the lists and boxes of each shape lie in. A type has its borrowed
+/// shapes under an allocator exactly where it is read under it itself.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` has no borrowed and no lazy form under `{F}`",
   note = "a reference, or a type with a lifetime parameter, has one form, its own. It is written, whole or in part, and read where the input can lend what it holds",
-  note = "derive the type with owned fields, and it has a partial form, a borrowed one that reads without a copy, and a lazy one"
+  note = "derive the type with owned fields, and it has a partial form, a borrowed one that reads without a copy, and a lazy one",
+  note = "here its memory would come from `{A}`. A type is read under the allocator that its own lists and boxes have, so whatever holds it needs the same one. A `String` and a tree of std are read under `Global` alone, and a `packvec::Utf8Bytes<A>` is a text under any"
 )]
 // The bounds on `Partial` and `PartialValue` stand in the supertrait, because there they are implied
 // wherever `Shape<F>` is used, and in a `where` clause they are not. Above the brace a marker is
@@ -382,14 +433,18 @@ pub trait Shape<F: Flavor, A = Global>:
 
 /// From a borrowed value to an owned one. It names its target, because `&str` becomes a
 /// `packvec::Utf8Bytes`, a `String` or another text.
+///
+/// `A` is the allocator of the copy. The lists and boxes of the borrowed value may lie in another
+/// one. So what was read into an arena can be copied into what outlives it.
 pub trait IntoOwnedShape<F: Flavor, T, A = Global> {
   /// Copies what is borrowed.
   ///
   /// # Errors
   ///
-  /// [`MemoryLimit`](crate::error::DecodeErrorKind::MemoryLimit) when the copy needs more memory than
-  /// is left. No byte of the input is at fault here, so such an error has no position. Its offset is
-  /// always 0, and says nothing.
+  /// [`MemoryLimit`](crate::error::DecodeErrorKind::MemoryLimit) when the copy needs more memory
+  /// than is left, and [`OutOfMemory`](crate::error::DecodeErrorKind::OutOfMemory) when the
+  /// allocator has none. No byte of the input is at fault here, so such an error has no position.
+  /// Its offset is always 0, and says nothing.
   fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F, A>) -> Result<T, DecodeError>;
 }
 

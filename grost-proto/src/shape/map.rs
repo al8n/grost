@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, vec::Vec};
 
 use crate::{
+  alloc::{Allocator, Global},
   codec::{
     Decode, EachEntry, Encode, Grow, Pairs, PartialDecode, PartialEncode, PutEntry, Select, Whole,
   },
@@ -11,15 +12,16 @@ use crate::{
   marker::{KeyMarker, MapMarker, Wire},
   shape::{
     Complete, Encodable, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
-    list::{add, one_form, vec_lists},
+    list::{add, one_form, push, vec_lists},
     tree,
   },
 };
 
-/// What is written as a map. `$iter` gives a reference to each key and one to its value.
+/// What is written as a map. `$iter` gives a reference to each key and one to its value. `$alloc`
+/// is the parameter for its allocator, with a comma in front, where it has one.
 macro_rules! written_map {
-  ($ty:ty, |$map:ident| $iter:expr) => {
-    impl<F, KM, VM, K, V> Encode<F, MapMarker<KM, VM>> for $ty
+  ([$($alloc:tt)*] $ty:ty, |$map:ident| $iter:expr) => {
+    impl<F, KM, VM, K, V $($alloc)*> Encode<F, MapMarker<KM, VM>> for $ty
     where
       F: Flavor,
       KM: Wire<F>,
@@ -42,7 +44,7 @@ macro_rules! written_map {
       }
     }
 
-    impl<F, KM, VM, K, V> PartialEncode<F, MapMarker<KM, VM>> for $ty
+    impl<F, KM, VM, K, V $($alloc)*> PartialEncode<F, MapMarker<KM, VM>> for $ty
     where
       F: Flavor,
       KM: Wire<F>,
@@ -67,8 +69,8 @@ macro_rules! written_map {
     }
   };
 }
-written_map!(BTreeMap<K, V>, |map| map.iter());
-written_map!(Vec<(K, V)>, |map| map
+written_map!([] BTreeMap<K, V>, |map| map.iter());
+written_map!([, A: Allocator] Vec<(K, V), A>, |map| map
   .iter()
   .map(|entry| (&entry.0, &entry.1)));
 
@@ -87,7 +89,7 @@ impl<K, V> EachEntry<K, V> for [(K, V)] {
 }
 
 /// A borrowed map.
-impl<K, V> EachEntry<K, V> for Vec<(K, V)> {
+impl<K, V, A: Allocator> EachEntry<K, V> for Vec<(K, V), A> {
   #[inline]
   fn each<X>(&self, f: impl FnMut(&K, &V) -> Result<(), X>) -> Result<(), X> {
     self.as_slice().each(f)
@@ -122,7 +124,7 @@ fn mapped<K: Ord, V, W>(
   Ok(mapped)
 }
 
-impl<K: Complete + Selectable<Null = Never> + Ord, V: Complete> Complete for BTreeMap<K, V> {
+impl<K: OwnedShape + Selectable<Null = Never> + Ord, V: Complete> Complete for BTreeMap<K, V> {
   fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
     mapped(self, budget, V::into_partial)
   }
@@ -173,17 +175,15 @@ where
 }
 
 /// A borrowed map. It keeps what comes twice, because to look for it would need memory.
-impl<K, V> PutEntry<K, V> for &mut Vec<(K, V)> {
+impl<K, V, A: Allocator> PutEntry<K, V> for &mut Vec<(K, V), A> {
   #[inline]
-  fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
-    budget.charge_elements(n, size_of::<(K, V)>(), at)?;
-    self.reserve_exact(n);
-    Ok(())
+  fn reserve<B>(&mut self, n: usize, at: usize, budget: &mut Budget<B>) -> Result<(), DecodeError> {
+    budget.make_exact_room(self, n, at)
   }
 
   #[inline]
-  fn room_for(&mut self, _: &K, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
-    budget.make_room(self, 1, 0, at)
+  fn room_for<B>(&mut self, _: &K, at: usize, budget: &mut Budget<B>) -> Result<(), DecodeError> {
+    budget.make_room(self, 1, at)
   }
 
   #[inline]
@@ -192,8 +192,8 @@ impl<K, V> PutEntry<K, V> for &mut Vec<(K, V)> {
   }
 
   #[inline]
-  fn put(&mut self, key: K, value: V) {
-    self.push((key, value));
+  fn put(&mut self, key: K, value: V, at: usize) -> Result<(), DecodeError> {
+    push(self, (key, value), at)
   }
 }
 
@@ -204,7 +204,7 @@ struct Unique<'m, K, V> {
 }
 
 impl<'m, K, V> Unique<'m, K, V> {
-  fn new<F: Flavor>(map: &'m mut BTreeMap<K, V>, cx: &DecodeCx<'_, F>) -> Self {
+  fn new<F: Flavor, A>(map: &'m mut BTreeMap<K, V>, cx: &DecodeCx<'_, F, A>) -> Self {
     Self {
       map,
       refuse: cx.has(Flags::ERR_ON_DUPLICATED_MAP_KEYS),
@@ -226,13 +226,13 @@ impl<K: Ord, V> Unique<'_, K, V> {
 impl<K: Ord, V> PutEntry<K, V> for Unique<'_, K, V> {
   /// A tree makes its nodes as they are needed, and all of them are paid for here.
   #[inline]
-  fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+  fn reserve<A>(&mut self, n: usize, at: usize, budget: &mut Budget<A>) -> Result<(), DecodeError> {
     budget.charge_elements(1, tree::memory::<K, V>(n), at)
   }
 
   /// Most entries find room in a node that is there. A key that comes again takes none.
   #[inline]
-  fn room_for(&mut self, key: &K, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+  fn room_for<A>(&mut self, key: &K, at: usize, budget: &mut Budget<A>) -> Result<(), DecodeError> {
     let growth = tree::growth::<K, V>(self.map.len());
     if growth == 0 || self.map.contains_key(key) {
       return Ok(());
@@ -246,8 +246,9 @@ impl<K: Ord, V> PutEntry<K, V> for Unique<'_, K, V> {
   }
 
   #[inline]
-  fn put(&mut self, key: K, value: V) {
+  fn put(&mut self, key: K, value: V, _: usize) -> Result<(), DecodeError> {
     self.map.insert(key, value);
+    Ok(())
   }
 }
 
@@ -306,43 +307,45 @@ where
   }
 }
 
-impl<'de, F, KM, VM, K, V> Decode<'de, F, MapMarker<KM, VM>> for Vec<(K, V)>
+impl<'de, F, KM, VM, K, V, A> Decode<'de, F, MapMarker<KM, VM>, A> for Vec<(K, V), A>
 where
   F: Flavor,
   KM: Wire<F>,
   VM: Wire<F>,
-  K: Decode<'de, F, KM>,
-  V: Decode<'de, F, VM>,
+  K: Decode<'de, F, KM, A>,
+  V: Decode<'de, F, VM, A>,
+  A: Allocator + Clone,
 {
-  fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
-    let mut entries = Vec::new();
+  fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>) -> Result<Self, DecodeError> {
+    let mut entries = cx.budget().list();
     let mut sink = Pairs::new(K::decode, V::null, V::decode, &mut entries);
     F::read_map::<KM, VM, _, _>(r, &mut sink, cx)?;
     Ok(entries)
   }
 
-  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>) -> Result<Self, DecodeError> {
     let at = F::offset(r);
-    let more = <Self as Decode<'de, F, MapMarker<KM, VM>>>::decode(r, cx)?;
+    let more = <Self as Decode<'de, F, MapMarker<KM, VM>, A>>::decode(r, cx)?;
     add(self, more, at, cx.budget())
   }
 }
 
-impl<'de, F, KM, VM, K, V> PartialDecode<'de, F, MapMarker<KM, VM>> for Vec<(K, V)>
+impl<'de, F, KM, VM, K, V, A> PartialDecode<'de, F, MapMarker<KM, VM>, A> for Vec<(K, V), A>
 where
   F: Flavor,
   KM: Wire<F>,
   VM: Wire<F>,
-  K: Decode<'de, F, KM>,
-  V: PartialDecode<'de, F, VM>,
+  K: Decode<'de, F, KM, A>,
+  V: PartialDecode<'de, F, VM, A>,
+  A: Allocator + Clone,
 {
   fn partial_decode(
     r: &mut F::Reader<'de>,
     sel: &VM::Selector,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self, DecodeError> {
-    let mut entries = Vec::new();
-    let value = |r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>| V::partial_decode(r, sel, cx);
+    let mut entries = cx.budget().list();
+    let value = |r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>| V::partial_decode(r, sel, cx);
     let mut sink = Pairs::new(K::decode, V::null, value, &mut entries);
     F::read_map::<KM, VM, _, _>(r, &mut sink, cx)?;
     Ok(entries)
@@ -352,10 +355,10 @@ where
     self,
     r: &mut F::Reader<'de>,
     sel: &VM::Selector,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self, DecodeError> {
     let at = F::offset(r);
-    let more = <Self as PartialDecode<'de, F, MapMarker<KM, VM>>>::partial_decode(r, sel, cx)?;
+    let more = <Self as PartialDecode<'de, F, MapMarker<KM, VM>, A>>::partial_decode(r, sel, cx)?;
     add(self, more, at, cx.budget())
   }
 }
@@ -405,13 +408,15 @@ impl<'a, F: Flavor, K: Ord, V> Grow<'a, F, (K, V)> for BTreeMap<K, V> {
   }
 }
 
-/// A repeat is refused at the offset 0, because a conversion reads no input.
-impl<F, K, V, KR, VR> IntoOwnedShape<F, BTreeMap<K, V>> for Vec<(KR, VR)>
+/// A repeat is refused at the offset 0, because a conversion reads no input. The list may lie in
+/// any allocator, and the tree lies in the default one.
+impl<F, K, V, KR, VR, A> IntoOwnedShape<F, BTreeMap<K, V>> for Vec<(KR, VR), A>
 where
   F: Flavor,
   K: Ord,
   KR: IntoOwnedShape<F, K>,
   VR: IntoOwnedShape<F, V>,
+  A: Allocator,
 {
   fn to_owned_shape(&self, cx: &mut DecodeCx<'_, F>) -> Result<BTreeMap<K, V>, DecodeError> {
     cx.charge_copy(1, tree::memory::<K, V>(self.len()))?;
@@ -444,8 +449,8 @@ where
     = Vec<(K::Ref<'a>, V::PartialRef<'a>)>
   where
     Self: 'a;
-  vec_lists!();
-  one_form!(F);
+  vec_lists!(Global);
+  one_form!(F, Global);
 
   fn decode_ref<'a>(
     r: &mut F::Reader<'a>,

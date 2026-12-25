@@ -24,14 +24,14 @@ impl Leaf<Groto> for BytesMarker {
     Self: 'a;
 
   #[inline]
-  fn decode_ref<'a>(
+  fn decode_ref<'a, A>(
     r: &mut Reader<'a>,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<&'a [u8], DecodeError>
   where
     Self: 'a,
   {
-    <&'a [u8] as Decode<'a, Groto, Self>>::decode(r, cx)
+    <&'a [u8] as Decode<'a, Groto, Self, A>>::decode(r, cx)
   }
 }
 
@@ -50,9 +50,9 @@ impl Encode<Groto, BytesMarker> for [u8] {
 
 leaf_partial_encode!(Groto, BytesMarker, [u8]);
 
-impl<'de: 'a, 'a> Decode<'de, Groto, BytesMarker> for &'a [u8] {
+impl<'de: 'a, 'a, A> Decode<'de, Groto, BytesMarker, A> for &'a [u8] {
   #[inline]
-  fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+  fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto, A>) -> Result<Self, DecodeError> {
     r.delimited().map(|bytes| bytes.rest())
   }
 }
@@ -62,12 +62,17 @@ mod owned {
   use std::{borrow::Cow, vec::Vec};
 
   use super::*;
-  use crate::shape::leaf::leaf_partial_decode;
+  use crate::{
+    alloc::{Allocator, Global},
+    codec::PartialEncode,
+    shape::leaf::leaf_partial_decode,
+  };
 
-  /// A string of bytes that owns them: written as a slice is, and read from any input as a copy.
+  /// A string of bytes that owns them: written as a slice is, and read from any input as a copy, in
+  /// memory from `$by`. The parameters stand in brackets, for who writes it and for who reads it.
   macro_rules! owned_bytes {
-    ($($ty:ty: |$bytes:ident| $from:expr;)*) => {$(
-      impl Encode<Groto, BytesMarker> for $ty {
+    ($([$($written:tt)*] [$($read:tt)*] $ty:ty, $by:ty: |$bytes:ident| $from:expr;)*) => {$(
+      impl<$($written)*> Encode<Groto, BytesMarker> for $ty {
         #[inline]
         fn encoded_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {
           <[u8] as Encode<Groto, BytesMarker>>::encoded_len(self, cx)
@@ -83,23 +88,43 @@ mod owned {
         }
       }
 
-      leaf_partial_encode!(Groto, BytesMarker, $ty);
+      impl<$($written)*> PartialEncode<Groto, BytesMarker> for $ty {
+        #[inline]
+        fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, Groto>) -> usize {
+          <[u8] as Encode<Groto, BytesMarker>>::encoded_len(self, cx)
+        }
 
-      impl<'de> Decode<'de, Groto, BytesMarker> for $ty {
-        fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+        #[inline]
+        fn partial_encode(
+          &self,
+          _: &(),
+          out: &mut Out<'_>,
+          cx: &mut WriteCx<'_, Groto>,
+        ) -> Result<(), EncodeError> {
+          <[u8] as Encode<Groto, BytesMarker>>::encode(self, out, cx)
+        }
+      }
+
+      impl<'de, $($read)*> Decode<'de, Groto, BytesMarker, $by> for $ty {
+        fn decode(
+          r: &mut Reader<'de>,
+          cx: &mut DecodeCx<'_, Groto, $by>,
+        ) -> Result<Self, DecodeError> {
           let at = r.offset();
-          let $bytes = <&'de [u8] as Decode<'de, Groto, BytesMarker>>::decode(r, cx)?;
-          cx.budget().charge_elements($bytes.len(), 1, at)?;
+          let bytes = <&'de [u8] as Decode<'de, Groto, BytesMarker, $by>>::decode(r, cx)?;
+          let mut $bytes = cx.budget().list();
+          cx.budget().make_exact_room(&mut $bytes, bytes.len(), at)?;
+          $bytes.extend_from_slice(bytes);
           Ok($from)
         }
       }
 
-      leaf_partial_decode!(Groto, BytesMarker, $ty);
+      leaf_partial_decode!([, $($read)*] Groto, BytesMarker, $ty, $by);
     )*};
   }
   owned_bytes! {
-    Vec<u8>: |bytes| Vec::from(bytes);
-    Cow<'_, [u8]>: |bytes| Cow::Owned(Vec::from(bytes));
+    [A: Allocator] [A: Allocator + Clone] Vec<u8, A>, A: |bytes| bytes;
+    [] [] Cow<'_, [u8]>, Global: |bytes| Cow::Owned(bytes);
   }
 }
 

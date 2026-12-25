@@ -20,14 +20,14 @@ impl Leaf<Groto> for StringMarker {
     Self: 'a;
 
   #[inline]
-  fn decode_ref<'a>(
+  fn decode_ref<'a, A>(
     r: &mut Reader<'a>,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<&'a str, DecodeError>
   where
     Self: 'a,
   {
-    <&'a str as Decode<'a, Groto, Self>>::decode(r, cx)
+    <&'a str as Decode<'a, Groto, Self, A>>::decode(r, cx)
   }
 }
 
@@ -53,9 +53,9 @@ impl Encodable<Groto> for str {
   const STREAM_ELEMENT: Option<WireType> = None;
 }
 
-impl<'de: 'a, 'a> Decode<'de, Groto, StringMarker> for &'a str {
+impl<'de: 'a, 'a, A> Decode<'de, Groto, StringMarker, A> for &'a str {
   #[inline]
-  fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+  fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto, A>) -> Result<Self, DecodeError> {
     let text = r.delimited()?;
     core::str::from_utf8(text.rest())
       .map_err(|_| DecodeError::new(DecodeErrorKind::InvalidUtf8, text.offset()))
@@ -66,9 +66,10 @@ impl<'de: 'a, 'a> Decode<'de, Groto, StringMarker> for &'a str {
 mod owned {
   #[cfg(target_has_atomic = "ptr")]
   use std::sync::Arc;
-  use std::{borrow::Cow, boxed::Box, rc::Rc, string::String};
+  use std::{borrow::Cow, boxed::Box, collections::TryReserveError, rc::Rc, string::String};
 
   use super::*;
+  use crate::alloc::Global;
   use crate::shape::{
     IntoOwnedShape, Shape,
     leaf::leaf_partial_decode,
@@ -107,8 +108,17 @@ mod owned {
   }
   written_text!(String, Cow<'_, str>);
 
+  /// A copy of the text, in memory for exactly as many bytes.
+  fn copied(text: &str) -> Result<String, TryReserveError> {
+    let mut copy = String::new();
+    copy.try_reserve_exact(text.len())?;
+    copy.push_str(text);
+    Ok(copy)
+  }
+
   /// How a text that owns its bytes is read: from any input, and as a copy. It borrows as a `&str`.
-  /// `$beside` is what the type allocates beside the bytes.
+  /// `$beside` is what the type allocates beside the bytes. Each of these types takes its memory
+  /// from the default allocator, whatever a caller says, so each is read under that one alone.
   ///
   /// The type is written twice. The return type of a function cannot say `'_` for a lifetime of its
   /// impl, so the second time a lifetime has a name.
@@ -119,17 +129,19 @@ mod owned {
           let at = r.offset();
           let $text = <&'de str as Decode<'de, Groto, StringMarker>>::decode(r, cx)?;
           cx.budget().charge_elements($text.len() + size_of::<$beside>(), 1, at)?;
-          Ok($from)
+          let copy: Result<Self, TryReserveError> = $from;
+          copy.map_err(|_| DecodeError::new(DecodeErrorKind::OutOfMemory, at))
         }
       }
 
-      leaf_partial_decode!(Groto, StringMarker, $ty);
+      leaf_partial_decode!([] Groto, StringMarker, $ty, Global);
 
       impl<$($lifetime)?> IntoOwnedShape<Groto, $named> for &str {
         fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<$named, DecodeError> {
           let $text: &str = self;
           cx.charge_copy($text.len() + size_of::<$beside>(), 1)?;
-          Ok($from)
+          let copy: Result<$named, TryReserveError> = $from;
+          copy.map_err(|_| DecodeError::new(DecodeErrorKind::OutOfMemory, 0))
         }
       }
 
@@ -146,8 +158,8 @@ mod owned {
           = &'a str
         where
           Self: 'a;
-        vec_lists!();
-        one_form!(Groto);
+        vec_lists!(Global);
+        one_form!(Groto, Global);
 
         #[inline]
         fn decode_ref<'a>(
@@ -175,14 +187,16 @@ mod owned {
     )*};
   }
   owned_text! {
-    String, [] String, (): |text| String::from(text);
-    Cow<'_, str>, ['t] Cow<'t, str>, (): |text| Cow::Owned(String::from(text));
-    Box<str>, [] Box<str>, (): |text| Box::from(text);
-    Rc<str>, [] Rc<str>, Counted<()>: |text| Rc::from(text);
+    String, [] String, (): |text| copied(text);
+    Cow<'_, str>, ['t] Cow<'t, str>, (): |text| copied(text).map(Cow::Owned);
+    // It has no more room than it needs, so nothing is given back.
+    Box<str>, [] Box<str>, (): |text| copied(text).map(String::into_boxed_str);
+    // std has no function for these two that could say that there is no memory.
+    Rc<str>, [] Rc<str>, Counted<()>: |text| Ok(Rc::from(text));
   }
   // What points to a `str` is written by the impls of the pointers, as `Selectable` is.
   #[cfg(target_has_atomic = "ptr")]
   owned_text! {
-    Arc<str>, [] Arc<str>, Counted<()>: |text| Arc::from(text);
+    Arc<str>, [] Arc<str>, Counted<()>: |text| Ok(Arc::from(text));
   }
 }
