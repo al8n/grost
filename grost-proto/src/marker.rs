@@ -201,6 +201,8 @@ macro_rules! key_scalars {
 key_scalars!(
   bool, char, u8, u16, u32, u64, u128, i8, i16, i32, i64, i128, [u8; 16], [u8; 32]
 );
+#[cfg(feature = "uuid_1")]
+impl<W> KeyMarker for ScalarMarker<uuid_1::Uuid, W> {}
 impl KeyMarker for StringMarker {}
 impl KeyMarker for BytesMarker {}
 impl<E> KeyMarker for EnumMarker<E> {}

@@ -21,6 +21,8 @@ std = [
   "vitrina/std",
   "bytes_1?/std",
   "cower_0_1?/std",
+  "half_2?/std",
+  "uuid_1?/std",
 ]
 alloc = [
   "buffo/alloc",
@@ -28,17 +30,22 @@ alloc = [
   "varing/alloc",
   "vitrina/alloc",
   "cower_0_1?/alloc",
+  "half_2?/alloc",
 ]
 bytes_1 = ["dep:bytes_1"]
 cower_0_1 = ["dep:cower_0_1"]
+half_2 = ["dep:half_2"]
+uuid_1 = ["dep:uuid_1"]
 
 [dependencies]
 bitflags.workspace = true
 buffo.workspace = true
 bytes_1 = { workspace = true, optional = true }
 cower_0_1 = { workspace = true, optional = true }
+half_2 = { workspace = true, optional = true }
 packvec.workspace = true
 thiserror.workspace = true
+uuid_1 = { workspace = true, optional = true }
 varing.workspace = true
 vitrina.workspace = true
 
