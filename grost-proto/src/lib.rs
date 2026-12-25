@@ -28,6 +28,7 @@ extern crate alloc as std;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod alloc;
 pub mod codec;
 pub mod context;
 pub mod enumeration;

@@ -3,7 +3,12 @@
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::vec::Vec;
 
-use crate::error::{CompleteError, DecodeError, DecodeErrorKind};
+use core::fmt;
+
+use crate::{
+  alloc::Global,
+  error::{CompleteError, DecodeError, DecodeErrorKind},
+};
 
 /// What one input may cost. Each limit is checked before the cost is paid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,26 +101,77 @@ impl Default for Limits {
   }
 }
 
-/// What is left of the [`Limits`] while one input is read, or while partial values are completed.
+/// What is left of the [`Limits`] while one input is read, or while partial values are completed, and
+/// the allocator that the memory comes from.
 ///
 /// A refused charge takes nothing. The `offset` of each charge is the place in the input that the
 /// error names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Budget {
+#[derive(Clone)]
+pub struct Budget<A = Global> {
   depth: u32,
   element_memory: usize,
   unknown_fields: u32,
+  alloc: A,
 }
 
 impl Budget {
-  /// All of the `limits`.
+  /// All of the `limits`, over the default allocator.
+  #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
   pub const fn new(limits: Limits) -> Self {
+    Self::new_in(limits, Global)
+  }
+
+  /// All of the `limits`, over the default allocator.
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  #[inline]
+  pub fn new(limits: Limits) -> Self {
+    Self::new_in(limits, Global::default())
+  }
+}
+
+// Over the default allocator it is no larger than what it counts.
+const _: () = assert!(size_of::<Budget>() == size_of::<Limits>());
+
+/// What is left of the limits. The allocator is not shown, for it need not have a `Debug`.
+impl<A> fmt::Debug for Budget<A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Budget")
+      .field("depth", &self.depth)
+      .field("element_memory", &self.element_memory)
+      .field("unknown_fields", &self.unknown_fields)
+      .finish_non_exhaustive()
+  }
+}
+
+/// Whether as much is left of each limit. The allocators are not compared.
+impl<A> PartialEq for Budget<A> {
+  #[inline]
+  fn eq(&self, other: &Self) -> bool {
+    self.depth == other.depth
+      && self.element_memory == other.element_memory
+      && self.unknown_fields == other.unknown_fields
+  }
+}
+
+impl<A> Eq for Budget<A> {}
+
+impl<A> Budget<A> {
+  /// All of the `limits`, over `alloc`.
+  #[inline]
+  pub const fn new_in(limits: Limits, alloc: A) -> Self {
     Self {
       depth: limits.depth,
       element_memory: limits.element_memory,
       unknown_fields: limits.unknown_fields,
+      alloc,
     }
+  }
+
+  /// Where the memory comes from.
+  #[inline]
+  pub const fn allocator(&self) -> &A {
+    &self.alloc
   }
 
   /// Takes the memory of `count` elements of `size` bytes each. Call it before you make room for
