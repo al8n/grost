@@ -8,17 +8,26 @@
 //! field that is left out of what is written, kept or merged does not compile.
 #![deny(unsafe_code)]
 
-use packvec::Utf8Bytes;
+use grost_proto::alloc::Allocator;
+use packvec::{Bytes, Utf8Bytes};
 use vitrina::Nullness;
 
+pub mod bookmark;
 pub mod comment;
 pub mod event;
+pub mod fill;
 pub mod page;
+pub mod price;
 pub mod sample;
 pub mod scalars;
+pub mod sheet;
 pub mod thread;
+pub mod trade;
 pub mod tree;
+mod url;
 pub mod user;
+
+pub use url::Url;
 
 #[cfg(doctest)]
 mod refusals;
@@ -41,11 +50,40 @@ macro_rules! never_null {
 }
 never_null!(
   u32,
-  Utf8Bytes,
-  Vec<Option<Utf8Bytes>>,
+  i64,
   String,
   Vec<Option<String>>,
+  Url,
+  price::Price,
   user::User,
   &str,
   &user::User,
 );
+
+impl<A: Allocator> Nullness<Scope> for Utf8Bytes<A> {
+  type NonNull = Self;
+}
+
+impl<A: Allocator> Nullness<Scope> for Bytes<A> {
+  type NonNull = Self;
+}
+
+impl<A: Allocator> Nullness<Scope> for Vec<Option<Utf8Bytes<A>>, A> {
+  type NonNull = Self;
+}
+
+impl<A: Allocator> Nullness<Scope> for fill::Fill<A> {
+  type NonNull = Self;
+}
+
+impl<A: Allocator> Nullness<Scope> for trade::Trade<A> {
+  type NonNull = Self;
+}
+
+impl<A: Allocator> Nullness<Scope> for bookmark::Bookmark<A> {
+  type NonNull = Self;
+}
+
+impl<T: Nullness<Scope>, A: Allocator> Nullness<Scope> for sheet::Sheet<T, A> {
+  type NonNull = Self;
+}
