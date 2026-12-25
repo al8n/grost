@@ -2,8 +2,8 @@
 //! feature `indexmap_2`.
 //!
 //! Both keep their hasher type `S`, preserve entry insertion order, and take memory from
-//! [`Global`] alone. When decoding untrusted input, use a keyed hasher (the default `RandomState`
-//! under `std` is one) so key lookups stay linear.
+//! [`Global`](crate::alloc::Global) alone. When decoding untrusted input, use a keyed hasher (the
+//! default `RandomState` under `std` is one) so key lookups stay linear.
 
 use core::hash::Hash;
 

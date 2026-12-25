@@ -1,8 +1,8 @@
 //! Atomically reference-counted pointers without weak counts (`triomphe::Arc`), behind feature
 //! `triomphe_0_1`.
 //!
-//! `triomphe::Arc` takes memory from [`Global`] alone, and every decoding and completion path
-//! uses its fallible constructors (`try_new`, `try_from_header_and_str`,
+//! `triomphe::Arc` takes memory from [`Global`](crate::alloc::Global) alone, and every decoding
+//! and completion path uses its fallible constructors (`try_new`, `try_from_header_and_str`,
 //! `try_from_header_and_vec`, `try_from_header_and_slice`), returning `OutOfMemory` rather than
 //! aborting when allocation is refused.
 

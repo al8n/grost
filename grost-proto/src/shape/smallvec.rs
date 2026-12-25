@@ -1,8 +1,8 @@
 //! Inline-with-spill vectors (`smallvec::SmallVec<[T; N]>`), behind feature `smallvec_1`.
 //!
-//! `SmallVec` takes its heap memory from [`Global`] alone when it spills past `N`, so it is read
-//! under [`Global`] alone. Elements that fit inline (`len <= N`) take nothing from the memory
-//! budget and make no heap allocation.
+//! `SmallVec` takes its heap memory from [`Global`](crate::alloc::Global) alone when it spills
+//! past `N`, so it is read under [`Global`](crate::alloc::Global) alone. Elements that fit inline
+//! (`len <= N`) take nothing from the memory budget and make no heap allocation.
 
 use smallvec_1::SmallVec;
 
