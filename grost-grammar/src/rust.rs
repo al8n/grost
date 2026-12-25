@@ -289,7 +289,11 @@ fn grouped(
   if depth == 0 && word.value() == "reserved" {
     return Value::Integers(integers(group.stream()).unwrap_or_default());
   }
-  if depth == 0 && word.value() == "implementors" {
+  // `allocator` never takes a parenthesized group; leaving it empty keeps one error at `allocator`.
+  if depth == 0 && word.value() == "allocator" {
+    return Value::Group(Vec::new());
+  }
+  if depth == 0 && matches!(word.value().as_str(), "implementors" | "needs") {
     let before = refusals.len();
     let mut paths = Vec::new();
     for (part, _) in split_types(group.stream()) {
@@ -299,7 +303,7 @@ fn grouped(
         Err(_) => refusals.push(Refusal::new(RefusalKind::ExpectedValue, span)),
       }
     }
-    // A list with no type in it is refused as `implementors()` is, and once.
+    // A list with no type in it is refused as `implementors()` or `needs()` is, and once.
     if paths.is_empty() {
       refusals.truncate(before);
     }
@@ -369,7 +373,7 @@ fn assigned(word: &str, tokens: &[TokenTree]) -> Option<Value<Span>> {
     }
     [TokenTree::Literal(literal)] => literal_value(literal.clone()),
     [] => None,
-    [TokenTree::Ident(ident)] if !matches!(word, "as" | "crate" | "default") => {
+    [TokenTree::Ident(ident)] if !matches!(word, "as" | "crate" | "default" | "allocator") => {
       Some(Value::Word(Spanned::new(plain(ident), ident.span())))
     }
     [first, ..] => {
@@ -824,4 +828,108 @@ pub(crate) fn primitive_name(path: &syn::Path) -> Option<String> {
     _ => return None,
   };
   last.arguments.is_none().then(|| plain(&last.ident))
+}
+
+/// Whether `ty` names the type parameter `param` anywhere inside its tokens.
+pub(crate) fn mentions_param(ty: &Type, param: &Ident) -> bool {
+  match ty {
+    Type::Array(array) => mentions_param(&array.elem, param),
+    Type::FnPtr(fn_ptr) => {
+      fn_ptr
+        .inputs
+        .iter()
+        .any(|arg| mentions_param(&arg.ty, param))
+        || return_mentions_param(&fn_ptr.output, param)
+    }
+    Type::Group(group) => mentions_param(&group.elem, param),
+    Type::ImplTrait(impl_trait) => impl_trait
+      .bounds
+      .iter()
+      .any(|bound| bound_mentions_param(bound, param)),
+    Type::Paren(paren) => mentions_param(&paren.elem, param),
+    Type::Path(TypePath { qself, path }) => {
+      if qself
+        .as_ref()
+        .is_some_and(|qself| mentions_param(&qself.ty, param))
+      {
+        return true;
+      }
+      if qself.is_none()
+        && path.leading_colon.is_none()
+        && path
+          .segments
+          .first()
+          .is_some_and(|first| first.ident == *param && first.arguments.is_none())
+      {
+        return true;
+      }
+      path
+        .segments
+        .iter()
+        .any(|segment| args_mention_param(&segment.arguments, param))
+    }
+    Type::Ptr(ptr) => mentions_param(&ptr.elem, param),
+    Type::Reference(reference) => mentions_param(&reference.elem, param),
+    Type::Slice(slice) => mentions_param(&slice.elem, param),
+    Type::TraitObject(object) => object
+      .bounds
+      .iter()
+      .any(|bound| bound_mentions_param(bound, param)),
+    Type::Tuple(tuple) => tuple.elems.iter().any(|elem| mentions_param(elem, param)),
+    _ => false,
+  }
+}
+
+fn return_mentions_param(output: &syn::ReturnType, param: &Ident) -> bool {
+  match output {
+    syn::ReturnType::Default => false,
+    syn::ReturnType::Type(_, out) => mentions_param(out, param),
+  }
+}
+
+fn angle_args_mention_param(args: &syn::AngleBracketedGenericArguments, param: &Ident) -> bool {
+  args.args.iter().any(|arg| match arg {
+    GenericArgument::Type(ty) => mentions_param(ty, param),
+    GenericArgument::AssocType(assoc) => {
+      mentions_param(&assoc.ty, param)
+        || assoc
+          .generics
+          .as_ref()
+          .is_some_and(|generics| angle_args_mention_param(generics, param))
+    }
+    GenericArgument::Constraint(constraint) => {
+      constraint
+        .bounds
+        .iter()
+        .any(|bound| bound_mentions_param(bound, param))
+        || constraint
+          .generics
+          .as_ref()
+          .is_some_and(|generics| angle_args_mention_param(generics, param))
+    }
+    _ => false,
+  })
+}
+
+fn args_mention_param(arguments: &PathArguments, param: &Ident) -> bool {
+  match arguments {
+    PathArguments::None => false,
+    PathArguments::AngleBracketed(args) => angle_args_mention_param(args, param),
+    PathArguments::Parenthesized(args) => {
+      args.inputs.iter().any(|arg| mentions_param(&arg.ty, param))
+        || return_mentions_param(&args.output, param)
+    }
+  }
+}
+
+fn bound_mentions_param(bound: &syn::TypeParamBound, param: &Ident) -> bool {
+  matches!(
+    bound,
+    syn::TypeParamBound::Trait(trait_bound)
+      if trait_bound
+        .path
+        .segments
+        .iter()
+        .any(|segment| args_mention_param(&segment.arguments, param))
+  )
 }

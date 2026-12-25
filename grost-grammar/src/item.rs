@@ -11,8 +11,19 @@ use crate::{
   layer::{Layer, TypeShape},
   places::{Carrier, Number, Numbered, Places, check},
   refusal::{Opened, Place, Refusal, RefusalKind, Takes, TypeWordFault},
-  rust::{Lending, primitive_name},
+  rust::{Lending, mentions_param, primitive_name},
 };
+
+/// What `allocator` on a type says about where the type takes its memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllocatorWord {
+  /// `#[grost(allocator)]`: owns no memory itself, and is read under every allocator.
+  Any,
+  /// `#[grost(allocator = A)]`: `A` is a declared type parameter of the item.
+  Parameter(Ident),
+  /// `#[grost(allocator = crate::Lane)]`: a concrete allocator type.
+  Fixed(syn::Path),
+}
 
 /// What an item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +123,8 @@ pub struct TypeOptions<S> {
   pub(crate) reserved_at: Option<S>,
   keep_source: Option<S>,
   non_exhaustive: Option<S>,
+  allocator: Option<Spanned<AllocatorWord, S>>,
+  needs: Vec<Spanned<syn::Path, S>>,
 }
 
 impl<S> TypeOptions<S> {
@@ -172,6 +185,16 @@ impl<S> TypeOptions<S> {
   /// The type's id.
   pub const fn id(&self) -> Option<&Spanned<u32, S>> {
     self.id.as_ref()
+  }
+
+  /// What `allocator` says about where the type takes its memory.
+  pub const fn allocator(&self) -> Option<&Spanned<AllocatorWord, S>> {
+    self.allocator.as_ref()
+  }
+
+  /// The field types whose allocator bounds `needs(..)` carries forward.
+  pub fn needs(&self) -> &[Spanned<syn::Path, S>] {
+    &self.needs
   }
 }
 
@@ -605,6 +628,8 @@ struct TypeWords<'e, S> {
   non_exhaustive: Option<&'e Entry<S>>,
   interface: Option<&'e Entry<S>>,
   implementors: Option<&'e Entry<S>>,
+  allocator: Option<&'e Entry<S>>,
+  needs: Option<&'e Entry<S>>,
 }
 
 impl<'e, S: Clone> TypeWords<'e, S> {
@@ -621,6 +646,8 @@ impl<'e, S: Clone> TypeWords<'e, S> {
       non_exhaustive: None,
       interface: None,
       implementors: None,
+      allocator: None,
+      needs: None,
     };
     let rust = front == Front::Rust;
     for entry in words {
@@ -639,6 +666,8 @@ impl<'e, S: Clone> TypeWords<'e, S> {
         "nonExhaustive" if !rust => &mut sorted.non_exhaustive,
         "interface" if rust => &mut sorted.interface,
         "implementors" if rust => &mut sorted.implementors,
+        "allocator" if rust => &mut sorted.allocator,
+        "needs" if rust => &mut sorted.needs,
         _ => {
           let place = if rust { Place::Type } else { Place::SchemaType };
           out.word(RefusalKind::UnknownWord(word.to_owned(), place), entry);
@@ -681,6 +710,8 @@ impl<'e, S: Clone> TypeWords<'e, S> {
         refuse(&mut self.reserved, Fault::ReservedOnEnum);
         refuse(&mut self.interface, Fault::InterfaceOnEnum);
         refuse(&mut self.implementors, Fault::ImplementorsWithoutInterface);
+        refuse(&mut self.allocator, Fault::AllocatorOnEnum);
+        refuse(&mut self.needs, Fault::NeedsOnEnum);
       }
       ItemKind::Union => {
         refuse(&mut self.id, Fault::IdOnUnion);
@@ -816,6 +847,8 @@ fn read_reserved<S: Clone>(
 struct TypeRead<'e, S> {
   options: TypeOptions<S>,
   implementors: Option<&'e Entry<S>>,
+  allocator: Option<&'e Entry<S>>,
+  needs: Option<&'e Entry<S>>,
 }
 
 fn read_type<'e, S: Clone>(
@@ -910,9 +943,91 @@ fn read_type<'e, S: Clone>(
       reserved_at: words.reserved.map(|entry| entry.word().span().clone()),
       keep_source,
       non_exhaustive,
+      allocator: None,
+      needs: Vec::new(),
     },
     implementors: words.implementors,
+    allocator: words.allocator,
+    needs: words.needs,
   }
+}
+
+/// If `path` is a bare declared type parameter of the item, returns its identifier.
+fn declared_param(path: &syn::Path, params: &[String]) -> Option<Ident> {
+  if path.leading_colon.is_some() || path.segments.len() != 1 {
+    return None;
+  }
+  let only = path.segments.first()?;
+  (only.arguments.is_none() && params.contains(&only.ident.to_string())).then(|| only.ident.clone())
+}
+
+fn read_allocator(
+  entry: Option<&Entry<Span>>,
+  params: &[String],
+  out: &mut Refusals<'_, Span>,
+) -> Option<Spanned<AllocatorWord, Span>> {
+  let entry = entry?;
+  match entry.value() {
+    Value::Bare => Some(Spanned::new(AllocatorWord::Any, *entry.word().span())),
+    Value::Path(path) => {
+      let word = match declared_param(path.value(), params) {
+        Some(ident) => AllocatorWord::Parameter(ident),
+        None => AllocatorWord::Fixed(path.value().clone()),
+      };
+      Some(Spanned::new(word, *path.span()))
+    }
+    _ => {
+      out.wrong_value(entry, Takes::Allocator);
+      None
+    }
+  }
+}
+
+fn read_needs(
+  entry: Option<&Entry<Span>>,
+  had_allocator: bool,
+  allocator: Option<&Spanned<AllocatorWord, Span>>,
+  params: &[String],
+  out: &mut Refusals<'_, Span>,
+) -> Vec<Spanned<syn::Path, Span>> {
+  let Some(entry) = entry else {
+    return Vec::new();
+  };
+  if !had_allocator {
+    out.word(
+      RefusalKind::MisplacedTypeWord(TypeWordFault::NeedsWithoutAllocator),
+      entry,
+    );
+    return Vec::new();
+  }
+  if let Some(allocator) = allocator
+    && matches!(allocator.value(), AllocatorWord::Fixed(_))
+  {
+    out.word(
+      RefusalKind::MisplacedTypeWord(TypeWordFault::NeedsWithFixedAllocator),
+      entry,
+    );
+    return Vec::new();
+  }
+  let paths = match entry.value() {
+    Value::Paths(paths) if !paths.is_empty() => paths,
+    _ => {
+      out.wrong_value(entry, Takes::Types);
+      return Vec::new();
+    }
+  };
+  for path in paths {
+    let mut segments = path.value().segments.iter();
+    if path.value().leading_colon.is_none()
+      && let Some(first) = segments.next()
+      && params.contains(&first.ident.to_string())
+      && segments.next().is_none_or(|next| next.ident == "NonNull")
+      && segments.next().is_none()
+    {
+      out.add(RefusalKind::ParameterNeed(plain(&first.ident)), path.span());
+    }
+  }
+  paths.clone()
 }
 
 fn implementors(
@@ -1229,9 +1344,19 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
     !item.lifetimes.is_empty(),
   );
   let TypeRead {
-    options,
+    mut options,
     implementors: implementors_word,
+    allocator: allocator_word,
+    needs: needs_word,
   } = read_type(&entries, &cx, out.0);
+  options.allocator = read_allocator(allocator_word, &item.params, &mut out);
+  options.needs = read_needs(
+    needs_word,
+    allocator_word.is_some(),
+    options.allocator.as_ref(),
+    &item.params,
+    &mut out,
+  );
   let flavors = options.flavors;
   let body = std::mem::replace(&mut item.body, Body::Unnamed);
   let mut lending = Lending::new(&name, &item.lifetimes);
@@ -1240,6 +1365,20 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
     Body::Variants(items) => {
       let read = variants(&items, &item, &options, &mut out);
       if kind == ItemKind::Union {
+        if let Some(allocator) = &options.allocator
+          && let AllocatorWord::Parameter(param) = allocator.value()
+        {
+          let used = items
+            .iter()
+            .flat_map(|variant| &variant.types)
+            .any(|ty| mentions_param(ty, param));
+          if !used {
+            out.add(
+              RefusalKind::UnusedAllocatorParameter(plain(param), Carrier::Members),
+              allocator.span(),
+            );
+          }
+        }
         for variant in &items {
           let unknown = is_unknown(variant);
           for (index, ty) in variant.types.iter().enumerate() {
@@ -1273,6 +1412,20 @@ pub(crate) fn read(mut item: Item, refusals: &mut Vec<Refusal<Span>>) -> ItemMod
       let implementors = implementors(implementors_word, &item.params, &mut out);
       let (fields, numbered) = match body {
         Body::Named(items) => {
+          if let Some(allocator) = &options.allocator
+            && let AllocatorWord::Parameter(param) = allocator.value()
+          {
+            let used = items.iter().any(|field| {
+              let skipped = field.words.iter().any(|word| word.word().value() == "skip");
+              !skipped && mentions_param(&field.ty, param)
+            });
+            if !used {
+              out.add(
+                RefusalKind::UnusedAllocatorParameter(plain(param), Carrier::Fields),
+                allocator.span(),
+              );
+            }
+          }
           let borrows = !item.lifetimes.is_empty();
           fields(items, flavors, &mut lending, borrows, out.0)
         }

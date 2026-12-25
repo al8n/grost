@@ -83,9 +83,7 @@ impl Place {
       Self::SchemaLayer => "A layer takes: `nullable`, `list`, `set`, `map`, `wire` and `packed`",
       Self::Type => {
         "A type takes: `flavors`, `lazy`, `unknown_inline`, `crate`, `id`, `repr`, \
-         `reserved`, \
-         `keep_source`, `interface` \
-         and `implementors`"
+         `reserved`, `keep_source`, `interface`, `implementors`, `allocator` and `needs`"
       }
       Self::SchemaType => {
         "A type takes: `reserved`, `unknownInline`, `keepSource`, `repr` and `nonExhaustive`"
@@ -117,6 +115,8 @@ pub(crate) enum Takes {
   Types,
   /// Numbers in parentheses.
   Numbers,
+  /// Nothing, a type parameter, or a path.
+  Allocator,
 }
 
 /// A layer whose inside is one leaf, and is never null.
@@ -158,6 +158,14 @@ pub(crate) enum TypeWordFault {
   ReservedOnEnum,
   /// `nonExhaustive` on a message or an interface.
   NonExhaustiveOffEnum,
+  /// `allocator` on an enum.
+  AllocatorOnEnum,
+  /// `needs(..)` on an enum.
+  NeedsOnEnum,
+  /// `needs(..)` without `allocator`.
+  NeedsWithoutAllocator,
+  /// `needs(..)` beside a concrete `allocator = Path`.
+  NeedsWithFixedAllocator,
 }
 
 /// Why words were refused.
@@ -329,6 +337,10 @@ pub(crate) enum RefusalKind {
   /// A type parameter as a member of a union or an interface. Its name, and whether Rust wrote
   /// it.
   ParameterMember(String, bool),
+  /// `allocator = A`, where no kept field or union member names `A`.
+  UnusedAllocatorParameter(String, Carrier),
+  /// A type parameter named directly in `needs(..)`.
+  ParameterNeed(String),
   /// A type's id outside its range.
   IdRange,
   /// A word of a type that the type's form does not take.
@@ -487,6 +499,11 @@ impl fmt::Display for RefusalKind {
         Takes::Types => write!(
           f,
           "`{word}` takes types in parentheses: `{word}(User, Post)`"
+        ),
+        Takes::Allocator => write!(
+          f,
+          "`{word}` takes nothing, a type parameter, or a path: `{word}`, `{word} = A`, or \
+           `{word} = some::Lane`"
         ),
       },
       Self::BorrowedForm { word, name } => write!(
@@ -649,6 +666,19 @@ impl fmt::Display for RefusalKind {
         }
         Ok(())
       }
+      Self::UnusedAllocatorParameter(name, carrier) => write!(
+        f,
+        "no {} takes memory from `{name}`. Take the parameter away, and write `#[grost(allocator)]`",
+        match carrier {
+          Carrier::Fields => "field",
+          Carrier::Members => "member",
+        }
+      ),
+      Self::ParameterNeed(name) => write!(
+        f,
+        "`{name}` is a type parameter. `needs(..)` names concrete field types, not parameters of \
+         this type"
+      ),
       Self::IdRange => f.write_str("a type's id runs from 1 to 4294967295"),
       Self::MisplacedTypeWord(fault) => f.write_str(match fault {
         TypeWordFault::IdOnEnum => "`id` belongs to a message, and an enum has none",
@@ -671,6 +701,22 @@ impl fmt::Display for RefusalKind {
         TypeWordFault::NonExhaustiveOffEnum => "`nonExhaustive` opens an enum or a union",
         TypeWordFault::ImplementorsWithoutInterface => {
           "`implementors(..)` names the types of an interface: write `interface` beside it"
+        }
+        TypeWordFault::AllocatorOnEnum => {
+          "`allocator` is for a type that may hold memory, and an enum is read under every \
+           allocator already"
+        }
+        TypeWordFault::NeedsOnEnum => {
+          "`needs(..)` carries allocator bounds forward, and an enum is read under every \
+           allocator already"
+        }
+        TypeWordFault::NeedsWithoutAllocator => {
+          "`needs(..)` carries allocator bounds forward: write `allocator` or `allocator = A` \
+           beside it"
+        }
+        TypeWordFault::NeedsWithFixedAllocator => {
+          "`needs(..)` carries bounds over an allocator parameter, and this type names a fixed \
+           allocator"
         }
       }),
       Self::UnknownFlavor => f.write_str("the flavors are `groto` and `json`"),
