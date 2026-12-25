@@ -974,7 +974,7 @@ fn row_01_the_words_of_a_type() {
     "#[grost(«bogus»)] struct S {}",
     &[
       "unknown word `bogus`. A type takes: `flavors`, `lazy`, `unknown_inline`, `crate`, `id`, \
-       `repr`, `reserved`, `keep_source`, `interface` and `implementors`",
+       `repr`, `reserved`, `keep_source`, `interface`, `implementors`, `allocator` and `needs`",
     ],
   );
   let entries = [word("lazy", 7, Value::Bare)];
@@ -1450,4 +1450,167 @@ fn words_nest_no_deeper_than_a_type() {
   let words = format!("tag = 1, {}{}", "list(".repeat(40), ")".repeat(40));
   let error = common::parse_src(&one(&words, "u32")).expect_err("too deep");
   assert_eq!(error.to_string(), "the words nest too deeply");
+}
+
+#[test]
+fn allocator_and_needs_refusals() {
+  let wrong_alloc = "`allocator` takes nothing, a type parameter, or a path: `allocator`, \
+                     `allocator = A`, or `allocator = some::Lane`";
+  let wrong_needs = "`needs` takes types in parentheses: `needs(User, Post)`";
+  let alloc_on_enum = "`allocator` is for a type that may hold memory, and an enum is read under \
+                       every allocator already";
+  let needs_on_enum = "`needs(..)` carries allocator bounds forward, and an enum is read under \
+                       every allocator already";
+  let needs_without = "`needs(..)` carries allocator bounds forward: write `allocator` or \
+                       `allocator = A` beside it";
+  let needs_fixed = "`needs(..)` carries bounds over an allocator parameter, and this type names \
+                     a fixed allocator";
+
+  // Duplicate `allocator` or `needs` is refused at the second word.
+  check(
+    "#[grost(allocator, «allocator»)] struct S {}",
+    &["`allocator` stands twice"],
+  );
+  check(
+    "#[grost(allocator = A)] #[grost(«allocator» = B)] struct S<A, B> { #[grost(tag = 1)] x: Vec<u32, A> }",
+    &["`allocator` stands twice"],
+  );
+  check(
+    "#[grost(allocator, needs(Url), «needs»(Other))] struct S { #[grost(tag = 1)] u: Url }",
+    &["`needs` stands twice"],
+  );
+  check(
+    "#[grost(allocator, needs(Url))] #[grost(«needs»(Other))] struct S { #[grost(tag = 1)] u: Url }",
+    &["`needs` stands twice"],
+  );
+
+  // Wrong value shapes on `allocator` (one error per mistake, no cascading on `needs`).
+  for bad in [
+    "«allocator» = 1",
+    "«allocator» = \"A\"",
+    "«allocator»()",
+    "«allocator»(A)",
+    "«allocator»(1)",
+  ] {
+    check(&format!("#[grost({bad})] struct S<A> {{}}"), &[wrong_alloc]);
+  }
+  check(
+    "#[grost(«allocator» = 1, needs(Url))] struct S { #[grost(tag = 1)] u: Url }",
+    &[wrong_alloc],
+  );
+  check(
+    "#[grost(allocator «=»)] struct S {}",
+    &["expected a value: a number, a string, a word or a path"],
+  );
+
+  // `allocator` and `needs` on an enum.
+  check(
+    "#[grost(«allocator»)] enum E { #[grost(number = 0)] A }",
+    &[alloc_on_enum],
+  );
+  check(
+    "#[grost(«allocator» = A)] enum E<A> { #[grost(number = 0)] A }",
+    &[alloc_on_enum],
+  );
+  check(
+    "#[grost(«needs»(Url))] enum E { #[grost(number = 0)] A }",
+    &[needs_on_enum],
+  );
+  check(
+    "#[grost(«allocator», «needs»(Url))] enum E {}",
+    &[alloc_on_enum, needs_on_enum],
+  );
+
+  // `allocator = A` where no kept field or union member mentions `A`.
+  let unused_field =
+    "no field takes memory from `A`. Take the parameter away, and write `#[grost(allocator)]`";
+  let unused_member =
+    "no member takes memory from `A`. Take the parameter away, and write `#[grost(allocator)]`";
+  check("#[grost(allocator = «A»)] struct S<A> {}", &[unused_field]);
+  check(
+    "#[grost(allocator = «A»)] struct S<A> { #[grost(tag = 1)] id: u32 }",
+    &[unused_field],
+  );
+  check(
+    "#[grost(allocator = «A»)] struct S<A> { #[grost(tag = 1)] id: u32, #[grost(skip)] m: PhantomData<A> }",
+    &[unused_field],
+  );
+  check(
+    "#[grost(allocator = «A»)] struct S<A> { #[grost(tag = 1)] x: Vec<u32, my::A> }",
+    &[unused_field],
+  );
+  check(
+    "#[grost(interface, allocator = «A», implementors(Foo<A>))] struct N<A> { #[grost(tag = 1)] id: u64 }",
+    &[unused_field],
+  );
+  check(
+    "#[grost(allocator = «A»)] enum U<A> { #[grost(number = 1)] First(Foo) }",
+    &[unused_member],
+  );
+  check(
+    "#[grost(allocator = «A»)] #[non_exhaustive] enum U<A> { #[grost(unknown)] Unknown(u32, Bytes) }",
+    &[unused_member],
+  );
+
+  // `needs(..)` without `allocator` or beside a fixed allocator.
+  check(
+    "#[grost(«needs»(Url))] struct S { #[grost(tag = 1)] u: Url }",
+    &[needs_without],
+  );
+  check("#[grost(«needs»())] struct S {}", &[needs_without]);
+  check(
+    "#[grost(allocator = Lane, «needs»(Url))] struct S { #[grost(tag = 1)] u: Url }",
+    &[needs_fixed],
+  );
+  check(
+    "#[grost(allocator = crate::Lane, «needs»(Url))] struct S { #[grost(tag = 1)] u: Url }",
+    &[needs_fixed],
+  );
+
+  // Wrong value shapes and invalid items in `needs(..)`.
+  for bad in ["«needs»", "«needs» = Url", "«needs»()", "«needs»(1)"] {
+    check(
+      &format!("#[grost(allocator, {bad})] struct S {{}}"),
+      &[wrong_needs],
+    );
+  }
+  check(
+    "#[grost(allocator, needs(Url, «1»))] struct S {}",
+    &["expected a value: a number, a string, a word or a path"],
+  );
+
+  // Bare type parameters inside `needs(..)`.
+  check(
+    "#[grost(allocator = A, needs(«T»))] struct S<T, A> { #[grost(tag = 1)] x: Vec<T, A> }",
+    &[
+      "`T` is a type parameter. `needs(..)` names concrete field types, not parameters of this type",
+    ],
+  );
+  check(
+    "#[grost(allocator = A, needs(«A»))] struct S<A> { #[grost(tag = 1)] x: Vec<u32, A> }",
+    &[
+      "`A` is a type parameter. `needs(..)` names concrete field types, not parameters of this type",
+    ],
+  );
+  check(
+    "#[grost(allocator = A, needs(«T»::NonNull))] struct S<T, A> { #[grost(tag = 1)] x: Vec<T, A> }",
+    &[
+      "`T` is a type parameter. `needs(..)` names concrete field types, not parameters of this type",
+    ],
+  );
+
+  // Schema `type_words` rejects `allocator` and `needs` as unknown words.
+  for name in ["allocator", "needs"] {
+    let entries = [word(name, 7, Value::Bare)];
+    assert_eq!(
+      schema_type(ItemKind::Message, &entries),
+      [(
+        7,
+        format!(
+          "unknown word `{name}`. A type takes: `reserved`, `unknownInline`, `keepSource`, `repr` \
+           and `nonExhaustive`"
+        )
+      )]
+    );
+  }
 }
