@@ -113,6 +113,10 @@ fn error_text() {
       "elements need more memory than the limit allows, at byte 7",
     ),
     (
+      DecodeErrorKind::OutOfMemory,
+      "the allocator gave no memory, at byte 7",
+    ),
+    (
       DecodeErrorKind::UnknownFieldLimit,
       "there are more unknown fields than the limit allows, at byte 7",
     ),
