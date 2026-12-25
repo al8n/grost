@@ -261,18 +261,16 @@ impl Window<'_> {
   /// Runs `f` over a window on the room behind the contents of `buf`, and lengthens `buf` by what was
   /// written.
   ///
-  /// The window has at least `room` bytes, or all that `buf` can have when it cannot grow so far.
-  /// Nothing else depends on `room`. When `f` fails or panics, `buf` keeps its length.
+  /// The window has at least `room` bytes, or all that `buf` can have when it cannot grow so far,
+  /// or when its allocator gives no memory. Nothing else depends on `room`. When `f` fails or
+  /// panics, `buf` keeps its length.
   ///
-  /// It makes room as `Vec::reserve` does, so many appends to one buffer take linear time.
+  /// It makes room as `Vec::try_reserve` does, so many appends to one buffer take linear time.
   ///
   /// # Errors
   ///
-  /// As for [`fill`](Self::fill).
-  ///
-  /// # Panics
-  ///
-  /// Where `Vec::reserve` does: when the buffer would have to hold more than `isize::MAX` bytes.
+  /// As for [`fill`](Self::fill). A write that has no room is a [`NoRoom`], whatever the reason is
+  /// that there is none.
   #[allow(
     unsafe_code,
     reason = "lengthens the buffer by what `fill` found written"

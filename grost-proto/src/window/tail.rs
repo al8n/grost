@@ -2,8 +2,10 @@ use core::mem::MaybeUninit;
 
 use packvec::{InlineSize, TryReserveError, VecMut};
 
-/// A buffer that [`Window::append`](super::Window::append) can lengthen: `packvec::VecMut<u8, S>`,
-/// and, with `std` or `alloc`, `Vec<u8>`.
+use crate::alloc::Allocator;
+
+/// A buffer that [`Window::append`](super::Window::append) can lengthen:
+/// `packvec::VecMut<u8, S, A>`, and, with `std` or `alloc`, `Vec<u8, A>`, each over any allocator.
 ///
 /// The trait is sealed.
 pub trait Tail: sealed::Tail {}
@@ -22,8 +24,9 @@ mod sealed {
   /// and moves and changes nothing.
   #[allow(unsafe_code, reason = "`append` relies on both methods")]
   pub unsafe trait Tail {
-    /// Makes room for `room` more bytes. A buffer that cannot have so many makes all the room that it
-    /// can have.
+    /// Makes room for `room` more bytes, and never ends the process. A buffer that cannot have so
+    /// many makes all the room that it can have, and one whose allocator gives no memory stays as
+    /// it is.
     fn reserve(&mut self, room: usize);
 
     /// The room behind the contents.
@@ -42,11 +45,13 @@ mod sealed {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[allow(unsafe_code, reason = "a buffer says where its spare capacity begins")]
 // SAFETY: `spare_capacity_mut` lends what lies between the length and the capacity, so it begins
-// right behind the contents. `set_len` moves the length and nothing else.
-unsafe impl sealed::Tail for std::vec::Vec<u8> {
+// right behind the contents. `set_len` moves the length and nothing else. Neither asks the
+// allocator.
+unsafe impl<A: Allocator> sealed::Tail for std::vec::Vec<u8, A> {
   #[inline]
   fn reserve(&mut self, room: usize) {
-    std::vec::Vec::reserve(self, room);
+    // Where there is no memory the room is too small, and the window says so.
+    let _ = self.try_reserve(room);
   }
 
   #[inline]
@@ -67,19 +72,14 @@ unsafe impl sealed::Tail for std::vec::Vec<u8> {
 #[allow(unsafe_code, reason = "a buffer says where its spare capacity begins")]
 // SAFETY: As for `Vec`: `spare_capacity_mut` lends what lies between the length and the capacity,
 // whether that is in the handle or in a block, and `set_len` moves the length and nothing else.
-unsafe impl<S: InlineSize> sealed::Tail for VecMut<u8, S> {
+unsafe impl<S: InlineSize, A: Allocator> sealed::Tail for VecMut<u8, S, A> {
   fn reserve(&mut self, room: usize) {
-    match self.try_reserve(room) {
-      Ok(()) => {}
+    // Where there is no memory the room is too small, and the window says so.
+    if let Err(TryReserveError::Bounded(refused)) = self.try_reserve(room) {
       // This buffer cannot grow, and `available` is all the room that it can ever have. A part of it
       // may lie in front of the contents, and then this call moves them there. It answers `true`,
       // because so much room exists. If it did not, the window would say what does not fit.
-      Err(TryReserveError::Bounded(refused)) => {
-        let _ = self.try_reclaim(refused.available);
-      }
-      // Ends as `Vec::reserve` does: a panic when the length overflows, and the handler for a failed
-      // allocation otherwise.
-      Err(_) => VecMut::reserve(self, room),
+      let _ = self.try_reclaim(refused.available);
     }
   }
 

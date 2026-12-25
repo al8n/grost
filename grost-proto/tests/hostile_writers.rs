@@ -6,9 +6,14 @@
 //! after each error.
 
 use core::mem::{self, MaybeUninit};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use core::{alloc::Layout, ptr::NonNull};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+use grost_proto::alloc::{AllocError, Global};
 use grost_proto::{
+  alloc::Allocator,
   error::{EncodeError, NoRoom},
   groto::Out,
   window::{Tail, Window},
@@ -28,9 +33,9 @@ trait Buffer: Tail + Sized {
 }
 
 /// It begins with some room, in the handle itself.
-impl Buffer for BytesMut {
+impl<A: Allocator + Default> Buffer for BytesMut<A> {
   fn holding(contents: &[u8]) -> Self {
-    let mut buffer = Self::new();
+    let mut buffer = Self::new_in(A::default());
     buffer.extend_from_slice(contents);
     buffer
   }
@@ -46,9 +51,12 @@ impl Buffer for BytesMut {
 
 /// It begins full.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl Buffer for Vec<u8> {
+impl<A: Allocator + Default> Buffer for Vec<u8, A> {
   fn holding(contents: &[u8]) -> Self {
-    contents.to_vec()
+    let mut buffer = Self::new_in(A::default());
+    buffer.reserve_exact(contents.len());
+    buffer.extend_from_slice(contents);
+    buffer
   }
 
   fn contents(&self) -> &[u8] {
@@ -60,12 +68,34 @@ impl Buffer for Vec<u8> {
   }
 }
 
+/// Another allocator than the default one.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[derive(Debug, Clone, Copy, Default)]
+struct Mine;
+
+// SAFETY: every call goes to `Global` as it came.
+#[cfg(any(feature = "std", feature = "alloc"))]
+unsafe impl Allocator for Mine {
+  fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+    Global.allocate(layout)
+  }
+
+  unsafe fn deallocate(&self, block: NonNull<u8>, layout: Layout) {
+    // SAFETY: the caller keeps the contract of `deallocate`, which is the same.
+    unsafe { Global.deallocate(block, layout) };
+  }
+}
+
 /// Runs a check over each kind of buffer that this build has.
 macro_rules! each_buffer {
   ($check:ident) => {
     $check::<BytesMut>();
     #[cfg(any(feature = "std", feature = "alloc"))]
-    $check::<Vec<u8>>();
+    {
+      $check::<Vec<u8>>();
+      $check::<Vec<u8, Mine>>();
+      $check::<BytesMut<Mine>>();
+    }
   };
 }
 
@@ -471,19 +501,55 @@ fn many_appends_grow_a_few_times() {
   each_buffer!(check);
 }
 
-/// It ends as `Vec::reserve` does, before the encoder runs.
+/// There is no such room, so the window is over the room that there is. What does not fit is
+/// refused.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn a_size_that_no_buffer_can_have() {
   fn check<B: Buffer>() {
     let mut buffer = B::holding(&[9]);
-    let caught = catch_unwind(AssertUnwindSafe(|| {
-      Window::append(&mut buffer, usize::MAX, |out| out.put(b"a"))
-    }));
-    assert!(caught.is_err());
+    let room = buffer.room();
+    let refused = Window::append(&mut buffer, usize::MAX, |out| out.put(&vec![7; room + 1]));
+    assert_eq!(refused, Err(no_room(room + 1, room)));
     assert_eq!(buffer.contents(), [9]);
+
+    Window::append(&mut buffer, usize::MAX, |out| out.put(&vec![7; room])).unwrap();
+    assert_eq!(buffer.contents(), [&[9][..], &vec![7; room]].concat());
   }
   each_buffer!(check);
+}
+
+/// An allocator that gives nothing.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[derive(Debug, Clone, Copy, Default)]
+struct Empty;
+
+// SAFETY: it gives no block, so none can come back.
+#[cfg(any(feature = "std", feature = "alloc"))]
+unsafe impl Allocator for Empty {
+  fn allocate(&self, _: Layout) -> Result<NonNull<[u8]>, AllocError> {
+    Err(AllocError)
+  }
+
+  unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+}
+
+/// That there is no memory is an error of the write that needs it, and no end of the process.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn a_buffer_without_memory() {
+  fn check<B: Buffer>() {
+    let mut buffer = B::holding(&[]);
+    let room = buffer.room();
+    let refused = Window::append(&mut buffer, room + 1, |out| out.put(&vec![7; room + 1]));
+    assert_eq!(refused, Err(no_room(room + 1, room)));
+    assert!(buffer.contents().is_empty());
+
+    Window::append(&mut buffer, room, |out| out.put(&vec![7; room])).unwrap();
+    assert_eq!(buffer.contents(), vec![7; room]);
+  }
+  check::<Vec<u8, Empty>>();
+  check::<BytesMut<Empty>>();
 }
 
 /// Nobody owns the address of an empty slice, so the two may be equal. Nothing is claimed either

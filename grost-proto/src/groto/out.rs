@@ -134,10 +134,6 @@ impl Out<'_> {
   /// # Errors
   ///
   /// As for [`Window::append`].
-  ///
-  /// # Panics
-  ///
-  /// As [`Window::append`] does.
   pub fn append<B: Tail + ?Sized, E: From<EncodeError>>(
     buf: &mut B,
     room: usize,
