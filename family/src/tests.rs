@@ -30,6 +30,7 @@ use crate::{
   user::{PartialUser, PartialUserRef, User, UserRef, UserSelector},
 };
 
+mod marked;
 mod properties;
 
 /// The bytes that hexadecimal digits stand for, with any spaces between.

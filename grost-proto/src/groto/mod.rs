@@ -16,9 +16,9 @@ pub mod selector;
 #[doc(hidden)]
 pub mod stream;
 
-use core::marker::PhantomData;
+use core::{fmt, marker::PhantomData};
 
-use crate::shape::Encodable;
+use crate::{alloc::Global, shape::Encodable};
 
 pub use entry::read_entry;
 pub use flavor::{Context, Groto, Record};
@@ -40,16 +40,38 @@ pub type SingleOf<T> = <T as Encodable<Groto>>::Single;
 #[doc(hidden)]
 pub type ValueOf<T> = <T as Encodable<Groto>>::Value;
 
-/// What a borrowed message keeps beside its fields: the lifetime of its input.
+/// What a borrowed message keeps beside its fields: the lifetime of its input, and the allocator
+/// parameter of the message where no field of the borrowed shape names it.
 #[doc(hidden)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Meta<'a>(PhantomData<&'a [u8]>);
+pub struct Meta<'a, A = Global>(PhantomData<(&'a [u8], fn() -> A)>);
 
-impl Meta<'_> {
+impl<A> Meta<'_, A> {
   /// Of a message that was just read.
   #[inline]
   pub const fn new() -> Self {
     Self(PhantomData)
+  }
+}
+
+impl<A> Clone for Meta<'_, A> {
+  #[inline]
+  fn clone(&self) -> Self {
+    *self
+  }
+}
+
+impl<A> Copy for Meta<'_, A> {}
+
+impl<A> Default for Meta<'_, A> {
+  #[inline]
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+impl<A> fmt::Debug for Meta<'_, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_tuple("Meta").finish()
   }
 }
 

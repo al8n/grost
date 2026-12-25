@@ -478,42 +478,43 @@ macro_rules! groto_codec {
   };
   (
     shapes [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $a:lifetime
-      $message:ty = $part:ty, $lent:ty, $lent_part:ty;
+      $message:ty = $part:ty, $lent:ty, $lent_part:ty $(where [$($where:tt)*])?;
     $($rest:tt)*
   ) => {
     $crate::groto_codec! {
-      @shape [$($generics)*] $(for [$($reader)*])? in $alloc: $a $message = $part, $lent, $lent_part;
-      read [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $message as $message;
-      write [$($generics)*] $part as $message;
-      read_part [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $part as $message;
-      write [$a, $($generics)*] $lent as $message;
-      write [$a, $($generics)*] $lent_part as $message;
+      @shape [$($generics)*] $(for [$($reader)*])? in $alloc: $a $message = $part, $lent, $lent_part $(where [$($where)*])?;
+      read [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $message as $message $(where [$($where)*])?;
+      write [$($generics)*] $part as $message $(where [$($where)*])?;
+      read_part [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $part as $message $(where [$($where)*])?;
+      write [$a, $($generics)*] $lent as $message $(where [$($where)*])?;
+      write [$a, $($generics)*] $lent_part as $message $(where [$($where)*])?;
       $($rest)*
     }
   };
   (
     shapes [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $a:lifetime
       $message:ty = $part:ty, $lent:ty, $lent_part:ty
-      as [$($sel:tt)*] $marker:ty;
+      as [$($sel:tt)*] $marker:ty $(where [$($where:tt)*])?;
     $($rest:tt)*
   ) => {
     $crate::groto_codec! {
-      @shape [$($generics)*] $(for [$($reader)*])? in $alloc: $a $message = $part, $lent, $lent_part;
-      read [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $message as $message;
-      write [$($generics)* $($sel)*] $part as $marker;
-      read_part [$a, $($generics)* $($sel)*] for [$($($reader)*)?] in $alloc: $a $part as $marker;
-      write [$a, $($generics)* $($sel)*] $lent as $marker;
-      write [$a, $($generics)* $($sel)*] $lent_part as $marker;
+      @shape [$($generics)*] $(for [$($reader)*])? in $alloc: $a $message = $part, $lent, $lent_part $(where [$($where)*])?;
+      read [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $message as $message $(where [$($where)*])?;
+      write [$($generics)* $($sel)*] $part as $marker $(where [$($where)*])?;
+      read_part [$a, $($generics)* $($sel)*] for [$($($reader)*)?] in $alloc: $a $part as $marker $(where [$($where)*])?;
+      write [$a, $($generics)* $($sel)*] $lent as $marker $(where [$($where)*])?;
+      write [$a, $($generics)* $($sel)*] $lent_part as $marker $(where [$($where)*])?;
       $($rest)*
     }
   };
   (
     @shape [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $a:lifetime
-      $message:ty = $part:ty, $lent:ty, $lent_part:ty;
+      $message:ty = $part:ty, $lent:ty, $lent_part:ty $(where [$($where:tt)*])?;
     $($rest:tt)*
   ) => {
     impl<$($generics)* $($($reader)*)?> $crate::shape::Shape<$crate::groto::Groto, $alloc>
       for $message
+    $(where $($where)*)?
     {
       type Ref<$a>
         = $lent
@@ -617,11 +618,12 @@ macro_rules! groto_codec {
 
     $crate::groto_codec! { $($rest)* }
   };
-  (write [$($generics:tt)*] $shape:ty as $message:ty; $($rest:tt)*) => {
+  (write [$($generics:tt)*] $shape:ty as $message:ty $(where [$($where:tt)*])?; $($rest:tt)*) => {
     // `shapes` gives the lifetime of the input to each of these, and an impl can name it once alone.
     #[allow(single_use_lifetimes)]
     impl<$($generics)*>
       $crate::codec::Encode<$crate::groto::Groto, $crate::marker::ObjectMarker<$message>> for $shape
+    $(where $($where)*)?
     {
       fn encoded_len(
         &self,
@@ -643,6 +645,7 @@ macro_rules! groto_codec {
     impl<$($generics)*>
       $crate::codec::PartialEncode<$crate::groto::Groto, $crate::marker::ObjectMarker<$message>>
       for $shape
+    $(where $($where)*)?
     {
       fn partial_encoded_len(
         &self,
@@ -666,15 +669,15 @@ macro_rules! groto_codec {
 
     $crate::groto_codec! { $($rest)* }
   };
-  (read [$($generics:tt)*] $de:lifetime $shape:ty as $message:ty; $($rest:tt)*) => {
+  (read [$($generics:tt)*] $de:lifetime $shape:ty as $message:ty $(where [$($where:tt)*])?; $($rest:tt)*) => {
     $crate::groto_codec! {
-      read [$($generics)*] in $crate::alloc::Global: $de $shape as $message;
+      read [$($generics)*] in $crate::alloc::Global: $de $shape as $message $(where [$($where)*])?;
       $($rest)*
     }
   };
   (
     read [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $de:lifetime
-      $shape:ty as $message:ty;
+      $shape:ty as $message:ty $(where [$($where:tt)*])?;
     $($rest:tt)*
   ) => {
     #[allow(single_use_lifetimes)]
@@ -685,6 +688,7 @@ macro_rules! groto_codec {
         $crate::marker::ObjectMarker<$message>,
         $alloc,
       > for $shape
+    $(where $($where)*)?
     {
       fn decode(
         r: &mut $crate::groto::Reader<$de>,
@@ -706,15 +710,15 @@ macro_rules! groto_codec {
 
     $crate::groto_codec! { $($rest)* }
   };
-  (read_part [$($generics:tt)*] $de:lifetime $shape:ty as $message:ty; $($rest:tt)*) => {
+  (read_part [$($generics:tt)*] $de:lifetime $shape:ty as $message:ty $(where [$($where:tt)*])?; $($rest:tt)*) => {
     $crate::groto_codec! {
-      read_part [$($generics)*] in $crate::alloc::Global: $de $shape as $message;
+      read_part [$($generics)*] in $crate::alloc::Global: $de $shape as $message $(where [$($where)*])?;
       $($rest)*
     }
   };
   (
     read_part [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $de:lifetime
-      $shape:ty as $message:ty;
+      $shape:ty as $message:ty $(where [$($where:tt)*])?;
     $($rest:tt)*
   ) => {
     #[allow(single_use_lifetimes)]
@@ -725,6 +729,7 @@ macro_rules! groto_codec {
         $crate::marker::ObjectMarker<$message>,
         $alloc,
       > for $shape
+    $(where $($where)*)?
     {
       fn partial_decode(
         r: &mut $crate::groto::Reader<$de>,

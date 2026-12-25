@@ -68,6 +68,29 @@ pub fn into_part<T: Complete>(whole: T) -> Result<T::Partial, CompleteError> {
   ))
 }
 
+/// A whole value as a part of it, with `alloc` as the budget's allocator.
+///
+/// # Errors
+///
+/// Those of [`Complete::into_partial`].
+#[doc(hidden)]
+pub fn into_part_in<T: Complete<A>, A>(whole: T, alloc: A) -> Result<T::Partial, CompleteError> {
+  whole.into_partial(&mut Budget::new_in(
+    Limits::DEFAULT.with_element_memory(usize::MAX),
+    alloc,
+  ))
+}
+
+/// Completes a partial shape under the default limits with `alloc`.
+///
+/// # Errors
+///
+/// Those of [`Complete::complete`].
+#[doc(hidden)]
+pub fn complete_part_in<T: Complete<A>, A>(part: T::Partial, alloc: A) -> Result<T, CompleteError> {
+  T::complete(part, &mut Budget::new_in(Limits::DEFAULT, alloc))
+}
+
 /// Lets go of what `want` does not want. `had` is what the shape was read through, because a shape
 /// does not hold it.
 ///

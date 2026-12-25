@@ -847,7 +847,7 @@ pub(crate) fn mentions_param(ty: &Type, param: &Ident) -> bool {
       .iter()
       .any(|bound| bound_mentions_param(bound, param)),
     Type::Paren(paren) => mentions_param(&paren.elem, param),
-    Type::Path(TypePath { qself, path }) => {
+    Type::Path(TypePath { qself, path, .. }) => {
       if qself
         .as_ref()
         .is_some_and(|qself| mentions_param(&qself.ty, param))
