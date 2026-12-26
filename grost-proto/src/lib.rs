@@ -51,6 +51,7 @@ pub mod limits;
 pub mod marker;
 pub mod narrow;
 pub mod numbers;
+pub mod proxy;
 pub mod selector;
 pub mod shape;
 pub mod window;
