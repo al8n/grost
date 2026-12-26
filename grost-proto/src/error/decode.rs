@@ -64,6 +64,9 @@ pub enum DecodeErrorKind {
   /// The slot of a null holds something else than zeros.
   #[error("the slot of a null is not zero")]
   NonZeroNullSlot,
+  /// A `Null` record under a field that may not be null.
+  #[error("a null record where the field may not be null")]
+  UnexpectedNull,
   /// An element is null where none may be: the Rust type of the elements has no null, or the field
   /// holds one value.
   #[error("a null element where none may be")]

@@ -129,6 +129,7 @@ jobs:
           does not live long enough
           here its memory would come from
           without a label an array of bytes is a list
+          presence(..)
           END
       # The profile that users ship. A suite that runs in debug alone cannot see where the two differ.
       - name: cargo test --workspace --release --all-features

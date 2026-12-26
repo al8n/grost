@@ -40,7 +40,7 @@ macro_rules! message_parts {
     impl<$($generics)*> ::core::default::Default for $part {
       #[inline]
       fn default() -> Self {
-        Self { $($field: ::core::option::Option::None,)* }
+        Self { $($field: ::core::default::Default::default(),)* }
       }
     }
 
@@ -124,7 +124,7 @@ macro_rules! message_parts {
     impl<$($def_generics)*> ::core::default::Default for $def_part {
       #[inline]
       fn default() -> Self {
-        Self { $($field: ::core::option::Option::None,)* }
+        Self { $($field: ::core::default::Default::default(),)* }
       }
     }
 

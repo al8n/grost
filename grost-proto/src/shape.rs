@@ -41,6 +41,7 @@ mod map;
 mod option;
 mod packed;
 pub(crate) mod pointer;
+mod presence;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod set;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -124,7 +125,8 @@ pub const fn ascending(tags: &'static [u32]) -> &'static [u32] {
 #[diagnostic::on_unimplemented(
   message = "`{Self}` has no partial form",
   note = "a reference, or a type with a lifetime parameter, has one form, its own. It is written, whole or in part, and read where the input can lend what it holds",
-  note = "derive the type with owned fields, and it has a partial form, a borrowed one that reads without a copy, and a lazy one"
+  note = "derive the type with owned fields, and it has a partial form, a borrowed one that reads without a copy, and a lazy one",
+  note = "a `Presence<T>` stands at a field with the label `presence(..)` and nowhere else"
 )]
 pub trait OwnedShape: Selectable + Sized {
   /// The partial shape as an element: `Option<T::Partial>` for `Option<T>`, so a list keeps its nulls.
@@ -262,7 +264,8 @@ pub trait Keep<S> {
 /// [`NullMarker`] of each of the other two.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` has no encoding of its own under `{F}`",
-  note = "a type of another crate is written through a label at its field, such as `as = ..`, or through a newtype"
+  note = "a type of another crate is written through a label at its field, such as `as = ..`, or through a newtype",
+  note = "a `Presence<T>` stands at a field with the label `presence(..)` and nowhere else"
 )]
 pub trait Encodable<F: Flavor>:
   Selectable
@@ -295,7 +298,8 @@ pub trait Encodable<F: Flavor>:
   message = "`{Self}` has no borrowed and no lazy form under `{F}`",
   note = "a reference, or a type with a lifetime parameter, has one form, its own. It is written, whole or in part, and read where the input can lend what it holds",
   note = "derive the type with owned fields, and it has a partial form, a borrowed one that reads without a copy, and a lazy one",
-  note = "here its memory would come from `{A}`. A type is read under the allocator that its own lists and boxes have, so whatever holds it needs the same one. A `String` and a tree of std are read under `Global` alone, and a `packvec::Utf8Bytes<A>` is a text under any"
+  note = "here its memory would come from `{A}`. A type is read under the allocator that its own lists and boxes have, so whatever holds it needs the same one. A `String` and a tree of std are read under `Global` alone, and a `packvec::Utf8Bytes<A>` is a text under any",
+  note = "a `Presence<T>` stands at a field with the label `presence(..)` and nowhere else"
 )]
 // The bounds on `Partial` and `PartialValue` stand in the supertrait, because there they are implied
 // wherever `Shape<F>` is used, and in a `where` clause they are not. Above the brace a marker is
