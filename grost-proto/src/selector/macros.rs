@@ -14,10 +14,15 @@
 ///   is for two. Give it each parameter, also one that no line names.
 /// - `[; A]` or `[S; A]` adds an allocator parameter `A: Allocator + Clone = Global` for the boxes of
 ///   nested parts. Each field line then names both `set_*` (over `Global`) and `set_*_in` (over `A`).
-///   Leave `; A` out when no field holds a boxed part.
+///   Leave `; A` out when no field holds a boxed part. Every concrete field selector in a `[; A]` or
+///   `[S; A]` message must take `A` or hold no `Global`-only boxes (a leaf, an `inside` selector, or
+///   a selector whose fields hold none); a concrete `Global`-only boxed selector cannot stand inside
+///   an allocator-generic selector.
 /// - `inside` in front of the visibility holds this selector in place inside its holder
 ///   ([`InPlace`](crate::selector::InPlace)) rather than behind a pointer
-///   ([`Part`](crate::selector::Part)). Only a message that owns no memory may say so.
+///   ([`Part`](crate::selector::Part)). It takes `[]` alone (no type parameters and no allocator
+///   parameter): only a concrete message that owns no memory may say so, and a message with a type
+///   parameter goes the ordinary way.
 /// - The number behind the index is that of the bytes in the set of places: `n / 8 + 1` for `n`
 ///   places, the reserved ones counted.
 /// - Each line has the name of a field, those of its methods, the selector of its type, and its
@@ -37,13 +42,13 @@
 macro_rules! message_selector {
   (
     $(#[$meta:meta])*
-    tagged inside $vis:vis $name:ident [$($s:ident),* $(,)?] $index:ident $bytes:literal { $($fields:tt)* }
+    tagged inside $vis:vis $name:ident [] $index:ident $bytes:literal { $($fields:tt)* }
   ) => {
     $crate::message_selector! {
-      @no_alloc $(#[$meta])* inside $vis $name [$($s),*] $index $bytes { $($fields)* }
+      @no_alloc $(#[$meta])* inside $vis $name [] $index $bytes { $($fields)* }
     }
     $crate::message_selector! {
-      @wire_no_alloc $name [$($s),*] $index $bytes { $($fields)* }
+      @wire_no_alloc $name [] $index $bytes { $($fields)* }
     }
   };
   (
@@ -70,10 +75,10 @@ macro_rules! message_selector {
   };
   (
     $(#[$meta:meta])*
-    inside $vis:vis $name:ident [$($s:ident),* $(,)?] $index:ident $bytes:literal { $($fields:tt)* }
+    inside $vis:vis $name:ident [] $index:ident $bytes:literal { $($fields:tt)* }
   ) => {
     $crate::message_selector! {
-      @no_alloc $(#[$meta])* inside $vis $name [$($s),*] $index $bytes { $($fields)* }
+      @no_alloc $(#[$meta])* inside $vis $name [] $index $bytes { $($fields)* }
     }
   };
   (
