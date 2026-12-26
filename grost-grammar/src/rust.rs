@@ -265,7 +265,7 @@ fn value(
       Some(grouped(word, group, depth, refusals))
     }
     [TokenTree::Punct(punct), after @ ..] if punct.as_char() == '=' => {
-      let value = assigned(word.value(), after);
+      let value = assigned(word.value(), depth, after);
       if value.is_none() {
         let span = after.first().map_or_else(|| punct.span(), TokenTree::span);
         refusals.push(Refusal::new(RefusalKind::ExpectedValue, span));
@@ -326,7 +326,7 @@ fn grouped(
 fn integers(tokens: TokenStream) -> Option<Vec<Spanned<i128, Span>>> {
   split(tokens)
     .into_iter()
-    .map(|(part, _)| match assigned("reserved", &flatten(part)) {
+    .map(|(part, _)| match assigned("reserved", 0, &flatten(part)) {
       Some(Value::Integer(number)) => Some(number),
       _ => None,
     })
@@ -359,7 +359,7 @@ fn split_types(tokens: TokenStream) -> Vec<(Vec<TokenTree>, Option<Span>)> {
 }
 
 /// Reads what follows `word =`.
-fn assigned(word: &str, tokens: &[TokenTree]) -> Option<Value<Span>> {
+fn assigned(word: &str, depth: usize, tokens: &[TokenTree]) -> Option<Value<Span>> {
   match tokens {
     [TokenTree::Punct(minus), TokenTree::Literal(literal)] if minus.as_char() == '-' => {
       let Value::Integer(number) = literal_value(literal.clone())? else {
@@ -373,7 +373,9 @@ fn assigned(word: &str, tokens: &[TokenTree]) -> Option<Value<Span>> {
     }
     [TokenTree::Literal(literal)] => literal_value(literal.clone()),
     [] => None,
-    [TokenTree::Ident(ident)] if !matches!(word, "as" | "crate" | "default" | "allocator") => {
+    [TokenTree::Ident(ident)]
+      if !matches!(word, "as" | "crate" | "default") && !(depth == 0 && word == "allocator") =>
+    {
       Some(Value::Word(Spanned::new(plain(ident), ident.span())))
     }
     [first, ..] => {

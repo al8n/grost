@@ -947,8 +947,22 @@ fn allocator_and_needs_on_messages_interfaces_and_unions() {
     }
   }
 
-  // Inside `json(..)`, `allocator` and `needs` are ordinary json words.
+  // Inside `json(..)`, `allocator` and `needs` are ordinary json words (including keywords).
   let json_src = "#[grost(flavors(groto, json))] struct S { \
                   #[grost(tag = 1, json(allocator = x, needs(y)))] a: u32 }";
   assert_eq!(first_field(json_src), "1 _ json[allocator,needs]");
+  let json_field = kept(json_src);
+  assert!(matches!(
+    json_field.json()[0].value(),
+    Value::Word(word) if word.value() == "x"
+  ));
+
+  let json_kw = kept(
+    "#[grost(flavors(json))] struct M { #[grost(json(allocator = true))] x: u8 }",
+  );
+  assert_eq!(json_kw.json()[0].word().value(), "allocator");
+  assert!(matches!(
+    json_kw.json()[0].value(),
+    Value::Word(word) if word.value() == "true"
+  ));
 }
