@@ -99,11 +99,11 @@ grost_proto::borrowed_shape! {
 
 grost_proto::message_selector! {
   /// What is wanted of a [`Page`].
-  tagged pub PageSelector [S; A] PageIndex 1 {
-    items want_items set_items set_items_in: S = Items 0,
-    maybe want_maybe set_maybe set_maybe_in: S = Maybe 1,
-    first want_first set_first set_first_in: S = First 2,
-    feed want_feed set_feed set_feed_in: S = Feed 3,
+  tagged pub PageSelector [S] PageIndex 1 {
+    items want_items set_items: S = Items 0,
+    maybe want_maybe set_maybe: S = Maybe 1,
+    first want_first set_first: S = First 2,
+    feed want_feed set_feed: S = Feed 3,
   }
 }
 

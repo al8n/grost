@@ -70,6 +70,7 @@ mod owned {
 
   use super::*;
   use crate::alloc::Global;
+  use crate::limits::header_and_items;
   use crate::shape::{
     IntoOwnedShape, Shape,
     leaf::leaf_partial_decode,
@@ -128,7 +129,8 @@ mod owned {
         fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
           let at = r.offset();
           let $text = <&'de str as Decode<'de, Groto, StringMarker>>::decode(r, cx)?;
-          cx.budget().charge_elements($text.len() + size_of::<$beside>(), 1, at)?;
+          let bytes = header_and_items::<$beside, u8>($text.len(), at)?;
+          cx.budget().charge_elements(bytes, 1, at)?;
           let copy: Result<Self, TryReserveError> = $from;
           copy.map_err(|_| DecodeError::new(DecodeErrorKind::OutOfMemory, at))
         }
@@ -139,7 +141,8 @@ mod owned {
       impl<$($lifetime)?> IntoOwnedShape<Groto, $named> for &str {
         fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<$named, DecodeError> {
           let $text: &str = self;
-          cx.charge_copy($text.len() + size_of::<$beside>(), 1)?;
+          let bytes = header_and_items::<$beside, u8>($text.len(), 0)?;
+          cx.charge_copy(bytes, 1)?;
           let copy: Result<$named, TryReserveError> = $from;
           copy.map_err(|_| DecodeError::new(DecodeErrorKind::OutOfMemory, 0))
         }

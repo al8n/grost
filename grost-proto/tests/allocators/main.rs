@@ -823,6 +823,75 @@ fn a_selector_in_the_call() {
     assert_eq!(bytes(&lent), body);
   }
   assert!(stored_arena.asked() > 0 && stored_arena.is_even());
+
+  // Non-generic selectors whose fields are leaves or `inside` (`InPlace`) decode under any
+  // allocator, both directly and nested inside an allocator-generic parent selector.
+  #[allow(dead_code)]
+  mod fill_in_arena {
+    use super::PriceSelector;
+
+    grost_proto::message_selector! {
+      /// A leaf-and-inline selector without an allocator parameter.
+      tagged pub FillSel [] FillIndex 1 {
+        price want_price set_price: PriceSelector = Price 0,
+        note want_note set_note: () = Note 1,
+      }
+    }
+
+    grost_proto::message_selector! {
+      /// An allocator-generic selector holding `FillSel` behind `Part` and itself recursively.
+      tagged pub HolderSel [; A] HolderIndex 1 {
+        fill want_fill set_fill set_fill_in: FillSel = Fill 0,
+        next want_next set_next set_next_in: HolderSel<A> = Next 1,
+      }
+    }
+
+    grost_proto::message_selector! {
+      /// A generic selector whose parameter names match `H` and `V`.
+      tagged pub BinderNoAlloc [H, V] BinderNoAllocIndex 1 {
+        head want_head set_head: H = Head 0,
+        value want_value set_value: V = Value 1,
+      }
+    }
+
+    grost_proto::message_selector! {
+      /// An allocator-generic selector whose parameter names match `H`, `V`, and `HeldAlloc`.
+      tagged pub BinderWithAlloc [H, V; HeldAlloc] BinderWithAllocIndex 1 {
+        head want_head set_head set_head_in: H = Head 0,
+        value want_value set_value set_value_in: V = Value 1,
+      }
+    }
+  }
+
+  let _: fill_in_arena::BinderNoAlloc<(), ()> = fill_in_arena::BinderNoAlloc::NONE;
+  let _: fill_in_arena::BinderWithAlloc<(), (), &Arena> = fill_in_arena::BinderWithAlloc::none();
+
+  let mut fill = fill_in_arena::FillSel::NONE;
+  fill
+    .set_price(PriceSelector::of(&[PriceIndex::Amount]))
+    .expect("in place");
+  let fill_bytes = selector::to_vec(&fill).expect("fill wire");
+
+  let mut holder = fill_in_arena::HolderSel::NONE;
+  holder.set_fill(fill.clone()).expect("boxed fill");
+  let holder_bytes = selector::to_vec(&holder).expect("holder wire");
+
+  let arena = Arena::new();
+  without_heap(|| {
+    let (decoded_fill, unknown) =
+      selector::decode_in::<fill_in_arena::FillSel, _>(&fill_bytes, &context, &arena)
+        .expect("fill in arena");
+    assert!(unknown.is_none());
+    assert_eq!(decoded_fill, fill);
+    assert_eq!(arena.asked(), 0);
+
+    let (decoded_holder, unknown) =
+      selector::decode_in::<fill_in_arena::HolderSel<&Arena>, _>(&holder_bytes, &context, &arena)
+        .expect("holder in arena");
+    assert!(unknown.is_none());
+    assert_eq!(decoded_holder.want_fill(), Want::Part(&fill));
+  });
+  assert!(arena.asked() > 0 && arena.is_even());
 }
 
 /// An enum of a user's.
@@ -1102,10 +1171,12 @@ fn the_limit_is_asked_first() {
 /// Reads texts and strings of bytes of many lengths as a `T`, from `alloc`. What it takes, which
 /// `given` says, the limit has allowed first. Nothing is taken for up to `inline` bytes, which
 /// stand in the handle.
-fn a_handle_pays<M, T, A>(alloc: &A, given: &dyn Fn() -> usize, inline: usize)
+fn a_handle_pays<M, T, L, A>(alloc: &A, given: &dyn Fn() -> usize, inline: usize)
 where
   M: Wire<Groto>,
   T: for<'de> Decode<'de, Groto, M, A>,
+  L: ?Sized,
+  for<'de> &'de L: Decode<'de, Groto, M, A> + IntoOwnedShape<Groto, T, A>,
   A: Allocator + Clone,
 {
   let mut slot = [MaybeUninit::uninit(); 256];
@@ -1119,9 +1190,21 @@ where
       let refused = T::decode(&mut Reader::new(bytes), cx).err();
       (refused.map(|error| error.kind()), given() - before)
     };
+    let copy = |context: &Context| {
+      let lent = <&L as Decode<'_, Groto, M, A>>::decode(
+        &mut Reader::new(bytes),
+        &mut DecodeCx::new_in(&Context::default(), alloc.clone()),
+      )
+      .expect("borrowed leaf");
+      let before = given();
+      let cx = &mut DecodeCx::new_in(context, alloc.clone());
+      let refused = <&L as IntoOwnedShape<Groto, T, A>>::to_owned_shape(&lent, cx).err();
+      (refused.map(|error| error.kind()), given() - before)
+    };
     let (refused, taken) = read(&Context::default());
     assert_eq!(refused, None, "{what}");
     assert_eq!(taken == 0, len <= inline, "{what}");
+    assert_eq!(copy(&Context::default()), (None, taken), "{what}");
     if taken > 0 {
       let limit = Some(DecodeErrorKind::MemoryLimit);
       assert_eq!(
@@ -1129,11 +1212,21 @@ where
         (limit, 0),
         "{what}: it takes {taken}"
       );
+      assert_eq!(
+        copy(&within(taken - 1)),
+        (limit, 0),
+        "{what}: copy takes {taken}"
+      );
     }
     assert_eq!(
       read(&within(2 * taken)),
       (None, taken),
       "{what}: it takes {taken}"
+    );
+    assert_eq!(
+      copy(&within(2 * taken)),
+      (None, taken),
+      "{what}: copy takes {taken}"
     );
   }
 }
@@ -1143,10 +1236,10 @@ where
 fn what_a_handle_pays() {
   fn handles_pay<S: WritableSize<u8>, A: Allocator + Clone>(alloc: A, given: &dyn Fn() -> usize) {
     let inline = Utf8Vec::<S>::INLINE_CAPACITY;
-    a_handle_pays::<StringMarker, Utf8Vec<S, A>, A>(&alloc, given, inline);
-    a_handle_pays::<StringMarker, Utf8VecMut<S, A>, A>(&alloc, given, inline);
-    a_handle_pays::<BytesMarker, packvec::Vec<u8, S, A>, A>(&alloc, given, inline);
-    a_handle_pays::<BytesMarker, packvec::VecMut<u8, S, A>, A>(&alloc, given, inline);
+    a_handle_pays::<StringMarker, Utf8Vec<S, A>, str, A>(&alloc, given, inline);
+    a_handle_pays::<StringMarker, Utf8VecMut<S, A>, str, A>(&alloc, given, inline);
+    a_handle_pays::<BytesMarker, packvec::Vec<u8, S, A>, [u8], A>(&alloc, given, inline);
+    a_handle_pays::<BytesMarker, packvec::VecMut<u8, S, A>, [u8], A>(&alloc, given, inline);
   }
   fn each_budget<A: Allocator + Clone>(alloc: &A, given: &dyn Fn() -> usize) {
     handles_pay::<U0, A>(alloc.clone(), given);

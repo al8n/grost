@@ -350,6 +350,22 @@ impl<A: Allocator + Clone> Budget<A> {
   }
 }
 
+/// Size in bytes of a single allocation holding a header `H` followed by `count` elements of `T`,
+/// padded to the combined layout's alignment as Rust lays out dynamically sized structs such as
+/// `Rc<str>`, `Arc<str>`, `Rc<[T]>`, and `Arc<[T]>`.
+///
+/// # Errors
+///
+/// [`MemoryLimit`](DecodeErrorKind::MemoryLimit) at `offset` when the layout overflows.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[inline]
+pub(crate) fn header_and_items<H, T>(count: usize, offset: usize) -> Result<usize, DecodeError> {
+  core::alloc::Layout::array::<T>(count)
+    .and_then(|items| core::alloc::Layout::new::<H>().extend(items))
+    .map(|(combined, _)| combined.pad_to_align().size())
+    .map_err(|_| DecodeError::new(DecodeErrorKind::MemoryLimit, offset))
+}
+
 /// How many bytes of a message in memory count as one level.
 ///
 /// A message lies on the stack while it is read, several times: as its slots, as an earlier body, and as

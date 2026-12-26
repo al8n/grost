@@ -11,13 +11,21 @@
 /// ```
 ///
 /// - `[S]` stands there for a message with a type parameter, and `S` is the selector of that. `[S, R]`
-///   is for two. Give it each parameter, also one that no line names.
+///   is for two. Give it each parameter, also one that no line names. Without `; A`, a generic
+///   selector reads under `Global` alone, even when every type argument is `()`. An allocator-generic
+///   message takes all of its memory from its allocator, so any generic field message it holds must
+///   carry `; A` as well.
 /// - `[; A]` or `[S; A]` adds an allocator parameter `A: Allocator + Clone = Global` for the boxes of
 ///   nested parts. Each field line then names both `set_*` (over `Global`) and `set_*_in` (over `A`).
-///   Leave `; A` out when no field holds a boxed part.
+///   Leave `; A` out when no field holds a boxed part. Every concrete field selector in a `[; A]` or
+///   `[S; A]` message must take `A` or hold no `Global`-only boxes (a leaf, an `inside` selector, or
+///   a non-generic selector whose fields hold none); a `Global`-only selector (including an
+///   allocator-free `[S]` selector) cannot stand inside an allocator-generic selector.
 /// - `inside` in front of the visibility holds this selector in place inside its holder
 ///   ([`InPlace`](crate::selector::InPlace)) rather than behind a pointer
-///   ([`Part`](crate::selector::Part)). Only a message that owns no memory may say so.
+///   ([`Part`](crate::selector::Part)). It takes `[]` alone (no type parameters and no allocator
+///   parameter): only a concrete message that owns no memory may say so, and a message with a type
+///   parameter goes the ordinary way.
 /// - The number behind the index is that of the bytes in the set of places: `n / 8 + 1` for `n`
 ///   places, the reserved ones counted.
 /// - Each line has the name of a field, those of its methods, the selector of its type, and its
@@ -37,13 +45,13 @@
 macro_rules! message_selector {
   (
     $(#[$meta:meta])*
-    tagged inside $vis:vis $name:ident [$($s:ident),* $(,)?] $index:ident $bytes:literal { $($fields:tt)* }
+    tagged inside $vis:vis $name:ident [] $index:ident $bytes:literal { $($fields:tt)* }
   ) => {
     $crate::message_selector! {
-      @no_alloc $(#[$meta])* inside $vis $name [$($s),*] $index $bytes { $($fields)* }
+      @no_alloc $(#[$meta])* inside $vis $name [] $index $bytes { $($fields)* }
     }
     $crate::message_selector! {
-      @wire_no_alloc $name [$($s),*] $index $bytes { $($fields)* }
+      @wire_no_alloc $name [] $index $bytes { $($fields)* }
     }
   };
   (
@@ -70,10 +78,10 @@ macro_rules! message_selector {
   };
   (
     $(#[$meta:meta])*
-    inside $vis:vis $name:ident [$($s:ident),* $(,)?] $index:ident $bytes:literal { $($fields:tt)* }
+    inside $vis:vis $name:ident [] $index:ident $bytes:literal { $($fields:tt)* }
   ) => {
     $crate::message_selector! {
-      @no_alloc $(#[$meta])* inside $vis $name [$($s),*] $index $bytes { $($fields)* }
+      @no_alloc $(#[$meta])* inside $vis $name [] $index $bytes { $($fields)* }
     }
   };
   (
@@ -93,11 +101,11 @@ macro_rules! message_selector {
     }
   };
   (@held behind) => {
-    type Held<HeldAlloc: $crate::alloc::Allocator + ::core::clone::Clone> =
-      $crate::selector::Part<Self, HeldAlloc>;
+    type Held<__HeldAlloc: $crate::alloc::Allocator + ::core::clone::Clone> =
+      $crate::selector::Part<Self, __HeldAlloc>;
   };
   (@held inside) => {
-    type Held<HeldAlloc: $crate::alloc::Allocator + ::core::clone::Clone> =
+    type Held<__HeldAlloc: $crate::alloc::Allocator + ::core::clone::Clone> =
       $crate::selector::InPlace<Self>;
   };
   (
@@ -183,45 +191,60 @@ macro_rules! message_selector {
         self.__places.iter()
       }
 
-      fn each<V: $crate::groto::selector::Visit>(
+      fn each<__V: $crate::groto::selector::Visit>(
         &self,
-        visit: &mut V,
-      ) -> ::core::result::Result<(), V::Stop> {
+        visit: &mut __V,
+      ) -> ::core::result::Result<(), __V::Stop> {
         $(visit.field(self.$want())?;)*
         let _ = visit;
         ::core::result::Result::Ok(())
       }
     }
 
-    impl<
-      $($s: $crate::groto::selector::ReadSelector<HeldAlloc>,)*
-      HeldAlloc: $crate::alloc::Allocator + ::core::clone::Clone,
-    > $crate::groto::selector::ReadSelector<HeldAlloc> for $name<$($s),*>
+    $crate::message_selector! {
+      @wire_read_no_alloc $name [$($s),*] $index $bytes {
+        $($field $want $set: $part = $variant $place),*
+      }
+    }
+  };
+  (
+    @wire_read_no_alloc $name:ident [] $index:ident $bytes:literal {
+      $($field:ident $want:ident $set:ident: $part:ty = $variant:ident $place:literal),* $(,)?
+    }
+  ) => {
+    impl<__HeldAlloc: $crate::alloc::Allocator + ::core::clone::Clone>
+      $crate::groto::selector::ReadSelector<__HeldAlloc> for $name
     where
       $(
         <$part as $crate::selector::Selector>::Held<$crate::alloc::Global>:
-          $crate::selector::Hold<$part, HeldAlloc>,
+          $crate::selector::Hold<$part, __HeldAlloc>,
+        __HeldAlloc: $crate::groto::selector::SameAlloc<
+          <<$part as $crate::selector::Selector>::Held<$crate::alloc::Global>
+            as $crate::selector::ReadAlloc>::Target<__HeldAlloc>,
+        >,
       )*
     {
       #[inline]
       fn read(
         &mut self,
         r: &mut $crate::groto::Reader<'_>,
-        unknown: &mut $crate::groto::selector::UnknownPart<HeldAlloc>,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, HeldAlloc>,
+        unknown: &mut $crate::groto::selector::UnknownPart<__HeldAlloc>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, __HeldAlloc>,
       ) -> ::core::result::Result<(), $crate::error::DecodeError> {
-        $crate::groto::selector::read_message::<$bytes, Self, HeldAlloc>(self, r, unknown, cx)
+        $crate::groto::selector::read_message::<$bytes, Self, __HeldAlloc>(self, r, unknown, cx)
       }
     }
 
-    impl<
-      $($s: $crate::groto::selector::ReadSelector<HeldAlloc>,)*
-      HeldAlloc: $crate::alloc::Allocator + ::core::clone::Clone,
-    > $crate::groto::selector::ReadFields<$bytes, HeldAlloc> for $name<$($s),*>
+    impl<__HeldAlloc: $crate::alloc::Allocator + ::core::clone::Clone>
+      $crate::groto::selector::ReadFields<$bytes, __HeldAlloc> for $name
     where
       $(
         <$part as $crate::selector::Selector>::Held<$crate::alloc::Global>:
-          $crate::selector::Hold<$part, HeldAlloc>,
+          $crate::selector::Hold<$part, __HeldAlloc>,
+        __HeldAlloc: $crate::groto::selector::SameAlloc<
+          <<$part as $crate::selector::Selector>::Held<$crate::alloc::Global>
+            as $crate::selector::ReadAlloc>::Target<__HeldAlloc>,
+        >,
       )*
     {
       #[inline]
@@ -251,11 +274,78 @@ macro_rules! message_selector {
         &mut self,
         place: ::core::primitive::u32,
         r: &mut $crate::groto::Reader<'_>,
-        unknown: &mut $crate::groto::selector::UnknownPart<HeldAlloc>,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, HeldAlloc>,
+        unknown: &mut $crate::groto::selector::UnknownPart<__HeldAlloc>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, __HeldAlloc>,
       ) -> ::core::result::Result<::core::primitive::bool, $crate::error::DecodeError> {
         $(if place == $place {
-          <$part as $crate::groto::selector::ReadSelector<HeldAlloc>>::read_own(
+          <__HeldAlloc as $crate::groto::selector::SameAlloc<
+            <<$part as $crate::selector::Selector>::Held<$crate::alloc::Global>
+              as $crate::selector::ReadAlloc>::Target<__HeldAlloc>,
+          >>::read_held::<$part, _>(&mut self.$field, r, unknown, cx)?;
+          self.__places = self.__places.with($place);
+          return ::core::result::Result::Ok(true);
+        })*
+        let _ = (place, r, unknown, cx);
+        ::core::result::Result::Ok(false)
+      }
+    }
+  };
+  (
+    @wire_read_no_alloc $name:ident [$($s:ident),+] $index:ident $bytes:literal {
+      $($field:ident $want:ident $set:ident: $part:ty = $variant:ident $place:literal),* $(,)?
+    }
+  ) => {
+    impl<$($s: $crate::groto::selector::ReadSelector<$crate::alloc::Global>),+>
+      $crate::groto::selector::ReadSelector<$crate::alloc::Global> for $name<$($s),+>
+    {
+      #[inline]
+      fn read(
+        &mut self,
+        r: &mut $crate::groto::Reader<'_>,
+        unknown: &mut $crate::groto::selector::UnknownPart<$crate::alloc::Global>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $crate::alloc::Global>,
+      ) -> ::core::result::Result<(), $crate::error::DecodeError> {
+        $crate::groto::selector::read_message::<$bytes, Self, $crate::alloc::Global>(
+          self, r, unknown, cx,
+        )
+      }
+    }
+
+    impl<$($s: $crate::groto::selector::ReadSelector<$crate::alloc::Global>),+>
+      $crate::groto::selector::ReadFields<$bytes, $crate::alloc::Global> for $name<$($s),+>
+    {
+      #[inline]
+      fn knows(place: ::core::primitive::u32) -> ::core::primitive::bool {
+        let _ = place;
+        false $(|| place == $place)*
+      }
+
+      fn clear(&mut self) {
+        self.__places = $crate::selector::Places::NONE;
+        $(self.$field = <<$part as $crate::selector::Selector>::Held<$crate::alloc::Global>
+          as $crate::selector::Held<$part>>::WHOLE;)*
+      }
+
+      fn insert_place(&mut self, place: ::core::primitive::u32) -> ::core::primitive::bool {
+        $(if place == $place {
+          self.insert($index::$variant);
+          return true;
+        })*
+        let _ = place;
+        false
+      }
+
+      // The part is read where it stays. One in which nothing is known is held as it is, and the field
+      // stays wanted.
+      fn read_part(
+        &mut self,
+        place: ::core::primitive::u32,
+        r: &mut $crate::groto::Reader<'_>,
+        unknown: &mut $crate::groto::selector::UnknownPart<$crate::alloc::Global>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $crate::alloc::Global>,
+      ) -> ::core::result::Result<::core::primitive::bool, $crate::error::DecodeError> {
+        $(if place == $place {
+          <$part as $crate::groto::selector::ReadSelector<$crate::alloc::Global>>::read_own(
             &mut self.$field,
             r,
             unknown,
@@ -306,10 +396,10 @@ macro_rules! message_selector {
         self.__places.iter()
       }
 
-      fn each<V: $crate::groto::selector::Visit>(
+      fn each<__V: $crate::groto::selector::Visit>(
         &self,
-        visit: &mut V,
-      ) -> ::core::result::Result<(), V::Stop> {
+        visit: &mut __V,
+      ) -> ::core::result::Result<(), __V::Stop> {
         $(visit.field(self.$want())?;)*
         let _ = visit;
         ::core::result::Result::Ok(())
@@ -702,7 +792,7 @@ macro_rules! message_selector {
     impl<$($g)*> ::core::cmp::Eq for $name<$($arg)*> {}
 
     impl<$($g)*> ::core::hash::Hash for $name<$($arg)*> {
-      fn hash<H: ::core::hash::Hasher>(&self, state: &mut H) {
+      fn hash<__H: ::core::hash::Hasher>(&self, state: &mut __H) {
         ::core::hash::Hash::hash(&self.__places, state);
         $(::core::hash::Hash::hash(&self.$field, state);)*
       }

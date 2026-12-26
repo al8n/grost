@@ -85,10 +85,10 @@ grost_proto::borrowed_shape! {
 
 grost_proto::message_selector! {
   /// What is wanted of a [`Tree`].
-  tagged pub TreeSelector [S; A] TreeIndex 1 {
-    value want_value set_value set_value_in: S = Value 0,
-    kids want_kids set_kids set_kids_in: TreeSelector<S, A> = Kids 1,
-    next want_next set_next set_next_in: TreeSelector<S, A> = Next 2,
+  tagged pub TreeSelector [S] TreeIndex 1 {
+    value want_value set_value: S = Value 0,
+    kids want_kids set_kids: TreeSelector<S> = Kids 1,
+    next want_next set_next: TreeSelector<S> = Next 2,
   }
 }
 
