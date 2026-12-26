@@ -10,11 +10,11 @@
 use grost_family::{comment::CommentSelector, thread::ThreadSelector, user::UserSelector};
 use grost_proto::groto::{
   Context,
-  selector::{self, WireSelector},
+  selector::{self, ReadSelector},
 };
 use libfuzzer_sys::fuzz_target;
 
-fn read<S: WireSelector>(input: &[u8]) {
+fn read<S: ReadSelector>(input: &[u8]) {
   let context = Context::default();
   let Ok((sel, unknown)) = selector::decode::<S>(input, &context) else {
     return;

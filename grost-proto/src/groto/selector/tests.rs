@@ -126,14 +126,14 @@ fn within(memory: usize) -> Context {
   with(Limits::DEFAULT.with_element_memory(memory))
 }
 
-fn read_with<S: WireSelector>(
+fn read_with<S: ReadSelector>(
   bytes: &[u8],
   context: &Context,
 ) -> Result<(S, UnknownPart), Refusal> {
   decode(bytes, context).map_err(|error| (error.kind(), error.offset()))
 }
 
-fn read<S: WireSelector>(bytes: &[u8]) -> Result<(S, UnknownPart), Refusal> {
+fn read<S: ReadSelector>(bytes: &[u8]) -> Result<(S, UnknownPart), Refusal> {
   read_with(bytes, &Context::default())
 }
 
@@ -147,7 +147,7 @@ fn reports(unknown: &UnknownPart, bytes: &[u8]) {
 
 /// `sel` and `bytes` are the same.
 #[track_caller]
-fn same<S: WireSelector>(sel: S, bytes: &[u8]) {
+fn same<S: ReadSelector>(sel: S, bytes: &[u8]) {
   written(&sel, bytes);
   let (read, unknown) = read::<S>(bytes).unwrap();
   assert_eq!(read, sel);
@@ -163,13 +163,13 @@ fn on_the_wire() {
   sel.remove(NineIndex::Inner);
   same(sel, &[0xde, 0x07]);
   let mut sel = NineSelector::of(&[NineIndex::A]);
-  sel.set_inner(TWO);
+  sel.set_inner(TWO).unwrap();
   same(sel, &[0x45, 0x02, 0x04]);
   let mut sel = NineSelector::NONE;
-  sel.set_inner(TWO);
+  sel.set_inner(TWO).unwrap();
   same(sel, &[0x41, 0x01, 0x04]);
   let mut sel = NineSelector::ALL;
-  sel.set_inner(TWO);
+  sel.set_inner(TWO).unwrap();
   same(sel, &[0xfd, 0x0f, 0x10, 0x04]);
   same(EVERY_FIELD, &[0xfe, 0x07]);
 }
@@ -179,7 +179,7 @@ fn on_the_wire() {
 fn from_a_newer_caller() {
   let a = NineSelector::of(&[NineIndex::A]);
   let mut a_and_two = a.clone();
-  a_and_two.set_inner(TWO);
+  a_and_two.set_inner(TWO).unwrap();
   // What is taken from it, and then the bytes: what came, what is written again, and the report.
   let cases: [(&NineSelector, [&[u8]; 3]); 4] = [
     (&a, [&[0x82, 0x10], &[0x02], &[0x80, 0x10]]),
@@ -232,10 +232,10 @@ fn a_field_with_nothing_known_inside() {
 
   // Together with a part it is that part, on either side.
   let mut two = NineSelector::NONE;
-  two.set_inner(TWO);
+  two.set_inner(TWO).unwrap();
   let (mut one, mut other) = (read.clone(), two.clone());
-  one.merge(&two);
-  other.merge(&read);
+  one.merge(two.clone());
+  other.merge(read.clone());
   assert_eq!((&one, &other), (&two, &two));
 
   // Its flip wants each field inside by its name.
@@ -355,8 +355,10 @@ fn a_message_without_fields() {
 #[test]
 fn a_gap_between_two_messages() {
   let mut sel = PairSelector::NONE;
-  sel.set_second(InnerSelector::of(&[InnerIndex::Three]));
-  sel.set_first(TWO);
+  sel
+    .set_second(InnerSelector::of(&[InnerIndex::Three]))
+    .unwrap();
+  sel.set_first(TWO).unwrap();
   same(sel.clone(), &[0x15, 0x03, 0x04, 0x08]);
   sel.insert(PairIndex::First);
   same(sel, &[0x15, 0x02, 0x08]);
@@ -378,7 +380,7 @@ fn a_gap_between_two_messages() {
 fn a_type_parameter() {
   same(PageSelector::<()>::of(&[PageIndex::First]), &[0x04]);
   let mut sel = PageSelector::<InnerSelector>::of(&[PageIndex::Items]);
-  sel.set_first(TWO);
+  sel.set_first(TWO).unwrap();
   same(sel, &[0x0d, 0x02, 0x04]);
   let leaf = read::<PageSelector<()>>(&[0x0d, 0x02, 0x04]);
   assert_eq!(leaf.err(), Some((DecodeErrorKind::InvalidSelector, 2)));
@@ -446,7 +448,7 @@ fn nothing_is_lost() {
     let (mut together, rest) = read::<LaterSelector>(write(&sel, &mut memory)).unwrap();
     assert!(rest.is_none(), "{input:02x?}");
     let (report, _) = read::<LaterSelector>(unknown.as_bytes()).unwrap();
-    together.merge(&report);
+    together.merge(report);
     assert_eq!(together, later, "{input:02x?}");
   });
   assert!(both_read > 1_000);
@@ -459,7 +461,9 @@ fn read_in_place_of_another_one() {
   for bytes in [&[0x00][..], &[0x01], &[0x02], &[0x45, 0x02, 0x04]] {
     let (want, _) = read::<NineSelector>(bytes).unwrap();
     let mut sel = EVERY_FIELD;
-    sel.set_inner(InnerSelector::of(&[InnerIndex::One, InnerIndex::Three]));
+    sel
+      .set_inner(InnerSelector::of(&[InnerIndex::One, InnerIndex::Three]))
+      .unwrap();
     let mut unknown = UnknownPart::default();
     sel
       .read(
@@ -496,7 +500,7 @@ fn what_a_failed_read_leaves() {
     if let Some((_, _, sel)) = left(input) {
       refused += 1;
       let mut wanted = PairSelector::NONE;
-      wanted.merge(&sel);
+      wanted.merge(sel.clone());
       assert_eq!(wanted, sel, "{input:02x?}");
     }
   });
@@ -581,7 +585,7 @@ fn a_report_of_many_levels() {
 #[test]
 fn entry_points() {
   let mut sel = NineSelector::of(&[NineIndex::A]);
-  sel.set_inner(TWO);
+  sel.set_inner(TWO).unwrap();
   let mut memory = [MaybeUninit::uninit(); 4];
   assert_eq!(encode(&sel, &mut memory).unwrap(), &[0x45, 0x02, 0x04]);
   assert_eq!(

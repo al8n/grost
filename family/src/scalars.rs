@@ -16,7 +16,8 @@ use grost_proto::{
   enumeration::Enum,
   error::{CompleteError, DecodeError, Edited, Incomplete},
   groto::{
-    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, WriteFields,
+    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, Whole,
+    WriteFields,
     encoding::{Fixed64, Fixed128, Fixed256, Varint},
     field::{Form, Head, finish_field, finish_field_ref, null_element, read_fields},
     stream::StreamIds,
@@ -507,9 +508,11 @@ fn field_of(key: Key) -> Option<(ScalarsIndex, Form)> {
   }
 }
 
-impl WriteFields for Scalars {
+impl Whole for Scalars {
   type Selector = ScalarsSelector;
+}
 
+impl WriteFields<ScalarsSelector> for Scalars {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ScalarsSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -554,9 +557,11 @@ impl WriteFields for Scalars {
   }
 }
 
-impl WriteFields for PartialScalars {
+impl Whole for PartialScalars {
   type Selector = ScalarsSelector;
+}
 
+impl WriteFields<ScalarsSelector> for PartialScalars {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ScalarsSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -597,9 +602,11 @@ impl WriteFields for PartialScalars {
   }
 }
 
-impl WriteFields for ScalarsRef<'_> {
+impl Whole for ScalarsRef<'_> {
   type Selector = ScalarsSelector;
+}
 
+impl WriteFields<ScalarsSelector> for ScalarsRef<'_> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ScalarsSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -645,9 +652,11 @@ impl WriteFields for ScalarsRef<'_> {
   }
 }
 
-impl WriteFields for PartialScalarsRef<'_> {
+impl Whole for PartialScalarsRef<'_> {
   type Selector = ScalarsSelector;
+}
 
+impl WriteFields<ScalarsSelector> for PartialScalarsRef<'_> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ScalarsSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {

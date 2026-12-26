@@ -15,23 +15,26 @@
 //! No rule asks how many fields a message has. So what is wanted has one encoding under every version
 //! of a schema that can name it, and every reader refuses the same bytes, whatever it knows.
 
-use core::{convert::Infallible, mem::MaybeUninit};
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+use core::marker::PhantomData;
+use core::{convert::Infallible, fmt, mem::MaybeUninit};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::vec::Vec;
 
 use super::{Context, Groto, Out, Reader, message::exactly};
 use crate::{
+  alloc::{Allocator, Global},
   context::DecodeCx,
   error::{DecodeError, DecodeErrorKind, EncodeError, NoRoom},
-  selector::{Held, Places, Selector, Want},
+  selector::{Hold, Places, Selector, Want},
   window::Tail,
 };
 
 #[cfg(test)]
 mod tests;
 
-/// A selector that can be sent. A function that sends one asks for it, and calls [`encode`], [`append`] or
-/// [`decode`].
+/// A selector that can be written to the wire. A function that writes one asks for it, and calls
+/// [`encode`] or [`append`].
 ///
 /// The selector of a message whose tags are declared has it, and that of a leaf.
 pub trait WireSelector: Selector {
@@ -54,7 +57,11 @@ pub trait WireSelector: Selector {
   /// known.
   #[doc(hidden)]
   fn says_nothing(&self) -> bool;
+}
 
+/// A selector that can be read from the wire, taking its memory and that of its report from `A`.
+/// A function that reads one asks for it, and calls [`decode`] or [`decode_in`].
+pub trait ReadSelector<A: Allocator + Clone = Global>: WireSelector {
   /// Reads one where the reader stands, and nothing behind it, in place of this one. What is not known
   /// of it goes to the end of `unknown`: a new one, or that of the selector around this one. After an
   /// error neither means anything, though this one is a selector still.
@@ -70,18 +77,20 @@ pub trait WireSelector: Selector {
   /// - [`DepthLimit`](DecodeErrorKind::DepthLimit) where a selector begins that stands inside too many
   ///   others;
   /// - [`MemoryLimit`](DecodeErrorKind::MemoryLimit) where a selector begins that takes too much, or
-  ///   whose report does.
+  ///   whose report does;
+  /// - [`OutOfMemory`](DecodeErrorKind::OutOfMemory) when the allocator has no memory for a part or
+  ///   for the report.
   #[doc(hidden)]
   fn read(
     &mut self,
     r: &mut Reader<'_>,
-    unknown: &mut UnknownPart,
-    cx: &mut DecodeCx<'_, Groto>,
+    unknown: &mut UnknownPart<A>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<(), DecodeError>;
 
   /// Reads the own selector of a field into `held`, which stands beside the field's bit. It is neither
-  /// nothing nor everything, because the bit says that. It is one level deeper, and its size in memory
-  /// is charged before there is room for it.
+  /// nothing nor everything, because the bit says that. It is one level deeper, and where it takes a
+  /// box its size in memory is charged before there is room for it.
   ///
   /// It is read where it stays. So a level takes little of the stack, however many fields the message
   /// has.
@@ -90,22 +99,63 @@ pub trait WireSelector: Selector {
   ///
   /// As for [`read`](Self::read).
   #[doc(hidden)]
-  fn read_own(
-    held: &mut Self::Held,
+  fn read_own<H: Hold<Self, A>>(
+    held: &mut H,
     r: &mut Reader<'_>,
-    unknown: &mut UnknownPart,
-    cx: &mut DecodeCx<'_, Groto>,
+    unknown: &mut UnknownPart<A>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<(), DecodeError> {
     let at = begin_own(r)?;
     let read = cx.deeper::<(), _>(at, |cx| {
-      cx.budget().charge_elements(1, size_of::<Self>(), at)?;
-      held.hold_all().read(r, unknown, cx)
+      held.hold_all(at, cx.budget())?.read(r, unknown, cx)
     });
     if read.is_err() {
       // The bit beside it is not set. A part would make of the selector one that equals none.
-      *held = <Self::Held as Held<Self>>::WHOLE;
+      *held = H::WHOLE;
     }
     read
+  }
+}
+
+mod sealed {
+  pub trait Sealed {}
+
+  impl<A: crate::alloc::Allocator + Clone> Sealed for A {}
+}
+
+/// Type-equality witness (`Self == T`) used by [`message_selector!`](crate::message_selector)
+/// when reading a field whose held storage fixes its allocator.
+#[doc(hidden)]
+pub trait SameAlloc<T: Allocator + Clone>: sealed::Sealed + Allocator + Clone {
+  /// Reads a field's selector into `held` using `T`'s [`ReadSelector`] implementation.
+  ///
+  /// # Errors
+  ///
+  /// As for [`ReadSelector::read_own`].
+  fn read_held<S, H>(
+    held: &mut H,
+    r: &mut Reader<'_>,
+    unknown: &mut UnknownPart<Self>,
+    cx: &mut DecodeCx<'_, Groto, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    S: ReadSelector<T>,
+    H: Hold<S, Self>;
+}
+
+impl<A: Allocator + Clone> SameAlloc<A> for A {
+  #[inline]
+  fn read_held<S, H>(
+    held: &mut H,
+    r: &mut Reader<'_>,
+    unknown: &mut UnknownPart<Self>,
+    cx: &mut DecodeCx<'_, Groto, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    S: ReadSelector<Self>,
+    H: Hold<S, Self>,
+  {
+    S::read_own(held, r, unknown, cx)
   }
 }
 
@@ -125,13 +175,15 @@ impl WireSelector for () {
   fn says_nothing(&self) -> bool {
     false
   }
+}
 
+impl<A: Allocator + Clone> ReadSelector<A> for () {
   /// It has one row. What stands behind another one than that is not looked at.
   fn read(
     &mut self,
     r: &mut Reader<'_>,
-    _: &mut UnknownPart,
-    _: &mut DecodeCx<'_, Groto>,
+    _: &mut UnknownPart<A>,
+    _: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<(), DecodeError> {
     let at = r.offset();
     match Bits::read(r)?.0 {
@@ -141,11 +193,11 @@ impl WireSelector for () {
   }
 
   /// A leaf has no parts. That is said before anything is read.
-  fn read_own(
-    _: &mut (),
+  fn read_own<H: Hold<Self, A>>(
+    _: &mut H,
     r: &mut Reader<'_>,
-    _: &mut UnknownPart,
-    _: &mut DecodeCx<'_, Groto>,
+    _: &mut UnknownPart<A>,
+    _: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<(), DecodeError> {
     Err(invalid(r.offset()))
   }
@@ -158,20 +210,69 @@ impl WireSelector for () {
 /// named. A newer caller that wants everything, of a message or of one field, gets what this program
 /// has, and is told nothing.
 ///
-/// It takes no memory where everything is known. Otherwise it is one buffer. What it holds is no longer
-/// than what was read, and each room that it makes is charged to the memory limit.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// It takes no memory where everything is known. Otherwise it is one buffer in `A`. What it holds is
+/// no longer than what was read, and each room that it makes is charged to the memory limit.
+#[derive(Clone)]
 #[must_use = "whoever sent the selector does not know that a part of it was passed over"]
-pub struct UnknownPart {
+pub struct UnknownPart<A: Allocator = Global> {
   /// Empty where everything is known.
   #[cfg(any(feature = "std", feature = "alloc"))]
-  bytes: Vec<u8>,
+  bytes: Vec<u8, A>,
   #[cfg(not(any(feature = "std", feature = "alloc")))]
   any: bool,
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  _alloc: PhantomData<A>,
 }
 
+impl Default for UnknownPart {
+  #[inline]
+  fn default() -> Self {
+    Self::new_in(crate::alloc::global())
+  }
+}
+
+impl<A: Allocator> fmt::Debug for UnknownPart<A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    {
+      f.debug_struct("UnknownPart")
+        .field("bytes", &self.bytes)
+        .finish()
+    }
+    #[cfg(not(any(feature = "std", feature = "alloc")))]
+    {
+      f.debug_struct("UnknownPart")
+        .field("any", &self.any)
+        .finish()
+    }
+  }
+}
+
+impl<A: Allocator> PartialEq for UnknownPart<A> {
+  #[inline]
+  fn eq(&self, other: &Self) -> bool {
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    {
+      self.bytes == other.bytes
+    }
+    #[cfg(not(any(feature = "std", feature = "alloc")))]
+    {
+      self.any == other.any
+    }
+  }
+}
+
+impl<A: Allocator> Eq for UnknownPart<A> {}
+
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl UnknownPart {
+impl<A: Allocator> UnknownPart<A> {
+  #[inline]
+  fn new_in(alloc: A) -> Self {
+    Self {
+      bytes: Vec::new_in(alloc),
+    }
+  }
+
   /// Whether everything is known. Then what was read is written back as it came.
   #[inline]
   pub const fn is_none(&self) -> bool {
@@ -203,7 +304,7 @@ impl UnknownPart {
     &mut self,
     selector: &[u8],
     at: usize,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<(), DecodeError> {
     cx.budget().make_room(&mut self.bytes, selector.len(), at)?;
     self.bytes.extend_from_slice(selector);
@@ -218,7 +319,7 @@ impl UnknownPart {
     last: LastBits,
     named: impl Iterator<Item = (u64, bool)>,
     at: usize,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<(), DecodeError> {
     let (first, second) = last.lens();
     let len = first + second;
@@ -249,7 +350,15 @@ impl UnknownPart {
 }
 
 #[cfg(not(any(feature = "std", feature = "alloc")))]
-impl UnknownPart {
+impl<A: Allocator> UnknownPart<A> {
+  #[inline]
+  fn new_in(_: A) -> Self {
+    Self {
+      any: false,
+      _alloc: PhantomData,
+    }
+  }
+
   /// Whether everything is known. Then what was read is written back as it came.
   #[inline]
   pub const fn is_none(&self) -> bool {
@@ -262,7 +371,12 @@ impl UnknownPart {
   }
 
   #[inline]
-  fn push(&mut self, _: &[u8], _: usize, _: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
+  fn push(
+    &mut self,
+    _: &[u8],
+    _: usize,
+    _: &mut DecodeCx<'_, Groto, A>,
+  ) -> Result<(), DecodeError> {
     self.any = true;
     Ok(())
   }
@@ -274,7 +388,7 @@ impl UnknownPart {
     _: LastBits,
     _: impl Iterator<Item = (u64, bool)>,
     _: usize,
-    _: &mut DecodeCx<'_, Groto>,
+    _: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<(), DecodeError> {
     self.any = true;
     Ok(())
@@ -328,7 +442,8 @@ pub fn to_vec<S: WireSelector>(sel: &S) -> Result<Vec<u8>, EncodeError> {
   Ok(out)
 }
 
-/// The selector as this program knows it, and what it does not know of it.
+/// The selector as this program knows it, and what it does not know of it, over the default
+/// allocator.
 ///
 /// Where everything is known, the selector is written back as it came, byte for byte. Otherwise it is
 /// written as less: a field that is known, with nothing known inside it, has no bytes. Then keep
@@ -345,16 +460,31 @@ pub fn to_vec<S: WireSelector>(sel: &S) -> Result<Vec<u8>, EncodeError> {
 /// - [`DepthLimit`](DecodeErrorKind::DepthLimit) where a selector begins that stands inside too many
 ///   others;
 /// - [`MemoryLimit`](DecodeErrorKind::MemoryLimit) where a selector begins that takes too much, or
-///   whose report does.
-pub fn decode<S: WireSelector>(
+///   whose report does;
+/// - [`OutOfMemory`](DecodeErrorKind::OutOfMemory) when the allocator has no memory for a part or
+///   for the report.
+pub fn decode<S: ReadSelector>(
   input: &[u8],
   context: &Context,
 ) -> Result<(S, UnknownPart), DecodeError> {
+  decode_in(input, context, crate::alloc::global())
+}
+
+/// As [`decode`], taking the memory of any nested parts and of the report from `alloc`.
+///
+/// # Errors
+///
+/// As for [`decode`].
+pub fn decode_in<S: ReadSelector<A>, A: Allocator + Clone>(
+  input: &[u8],
+  context: &Context,
+  alloc: A,
+) -> Result<(S, UnknownPart<A>), DecodeError> {
   let mut r = Reader::new(input);
-  let mut unknown = UnknownPart::default();
+  let mut unknown = UnknownPart::new_in(alloc.clone());
   // The only selector that lies on the stack.
   let mut sel = S::ALL;
-  sel.read(&mut r, &mut unknown, &mut DecodeCx::new(context))?;
+  sel.read(&mut r, &mut unknown, &mut DecodeCx::new_in(context, alloc))?;
   if !r.is_empty() {
     return Err(invalid(r.offset()));
   }
@@ -402,7 +532,7 @@ impl LastBits {
 
 // ---- What the macro writes for a message, and the functions over it that do the work.
 
-/// The selector of a message, as [`read_message`] and [`write_message`] see it.
+/// The selector of a message, as [`write_message`] sees it.
 /// [`message_selector!`](crate::message_selector) writes it. Its set of places has `BYTES` bytes.
 #[doc(hidden)]
 pub trait Fields<const BYTES: usize>: WireSelector {
@@ -412,7 +542,12 @@ pub trait Fields<const BYTES: usize>: WireSelector {
 
   /// Shows what is wanted of each field, in the order of the places.
   fn each<V: Visit>(&self, visit: &mut V) -> Result<(), V::Stop>;
+}
 
+/// The selector of a message, as [`read_message`] sees it, over `A`.
+/// [`message_selector!`](crate::message_selector) writes it. Its set of places has `BYTES` bytes.
+#[doc(hidden)]
+pub trait ReadFields<const BYTES: usize, A: Allocator + Clone = Global>: ReadSelector<A> {
   /// Whether a field has this place.
   fn knows(place: u32) -> bool;
 
@@ -429,8 +564,8 @@ pub trait Fields<const BYTES: usize>: WireSelector {
     &mut self,
     place: u32,
     r: &mut Reader<'_>,
-    unknown: &mut UnknownPart,
-    cx: &mut DecodeCx<'_, Groto>,
+    unknown: &mut UnknownPart<A>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<bool, DecodeError>;
 }
 
@@ -671,11 +806,11 @@ fn want_all<S: Selector>(sel: &mut S) {
 ///
 /// It calls itself for each level, so nothing here holds an `S`, not even for a moment.
 #[doc(hidden)]
-pub fn read_message<const BYTES: usize, S: Fields<BYTES>>(
+pub fn read_message<const BYTES: usize, S: ReadFields<BYTES, A>, A: Allocator + Clone>(
   sel: &mut S,
   r: &mut Reader<'_>,
-  unknown: &mut UnknownPart,
-  cx: &mut DecodeCx<'_, Groto>,
+  unknown: &mut UnknownPart<A>,
+  cx: &mut DecodeCx<'_, Groto, A>,
 ) -> Result<(), DecodeError> {
   let at = r.offset();
   let named = match head(r)? {
@@ -881,16 +1016,19 @@ fn begin_own(r: &Reader<'_>) -> Result<usize, DecodeError> {
 
 /// Reads past the own selector of a field that this version does not have. It is held to every rule,
 /// so that every reader refuses the same bytes.
-fn pass_over_own(r: &mut Reader<'_>, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
+fn pass_over_own<A>(
+  r: &mut Reader<'_>,
+  cx: &mut DecodeCx<'_, Groto, A>,
+) -> Result<(), DecodeError> {
   let at = begin_own(r)?;
   cx.deeper::<(), _>(at, |cx| pass_over(r, false, cx))
 }
 
 /// `typed`: this one speaks of one type already.
-fn pass_over(
+fn pass_over<A>(
   r: &mut Reader<'_>,
   typed: bool,
-  cx: &mut DecodeCx<'_, Groto>,
+  cx: &mut DecodeCx<'_, Groto, A>,
 ) -> Result<(), DecodeError> {
   let at = r.offset();
   let x = match head(r)? {

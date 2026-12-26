@@ -477,6 +477,26 @@ impl<'de, A> Incoming<'_, 'de, '_, A> {
     read.unwrap_or_else(|| self.skip())
   }
 
+  /// What `want` wants of one value of a borrowed shape, under the marker `M`. For a field whose
+  /// selector lies in another allocator than the value.
+  ///
+  /// # Errors
+  ///
+  /// As for [`value`](Self::value).
+  pub fn value_ref_as<M, T>(
+    mut self,
+    slot: &mut Option<T>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<Taken, DecodeError>
+  where
+    M: Wire<Groto>,
+    T: PartialDecode<'de, Groto, M, A>,
+  {
+    let read =
+      want.through(|part| self.one_lent(slot, M::MERGES, |r, cx| T::partial_decode(r, part, cx)));
+    read.unwrap_or_else(|| self.skip())
+  }
+
   /// A list or a set. A packed record of it is written as `MC`, and an element behind an identifier of
   /// its own as `M`.
   ///

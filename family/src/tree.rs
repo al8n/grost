@@ -6,7 +6,8 @@ use grost_proto::{
   context::DecodeCx,
   error::{CompleteError, DecodeError, Edited},
   groto::{
-    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, WriteFields,
+    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, Whole,
+    WriteFields,
     field::{Form, Head, finish_field, finish_field_ref, list_form, read_fields, value_form},
     stream::StreamIds,
   },
@@ -198,9 +199,11 @@ fn field_of<T: EncodeParam<Scope, Groto>>(key: Key) -> Option<(TreeIndex, Form)>
   form.map(|form| (field, form))
 }
 
-impl<T: EncodeParam<Scope, Groto>> WriteFields for Tree<T> {
+impl<T: EncodeParam<Scope, Groto>> Whole for Tree<T> {
   type Selector = TreeSelector<T::Selector>;
+}
 
+impl<T: EncodeParam<Scope, Groto>> WriteFields<TreeSelector<T::Selector>> for Tree<T> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
@@ -215,9 +218,11 @@ impl<T: EncodeParam<Scope, Groto>> WriteFields for Tree<T> {
   }
 }
 
-impl<T: Param<Scope, Groto>> WriteFields for PartialTree<T> {
+impl<T: Param<Scope, Groto>> Whole for PartialTree<T> {
   type Selector = TreeSelector<T::Selector>;
+}
 
+impl<T: Param<Scope, Groto>> WriteFields<TreeSelector<T::Selector>> for PartialTree<T> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
@@ -240,9 +245,11 @@ impl<T: Param<Scope, Groto>> WriteFields for PartialTree<T> {
   }
 }
 
-impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for TreeRef<'a, T> {
+impl<'a, T: Param<Scope, Groto> + 'a> Whole for TreeRef<'a, T> {
   type Selector = TreeSelector<T::Selector>;
+}
 
+impl<'a, T: Param<Scope, Groto> + 'a> WriteFields<TreeSelector<T::Selector>> for TreeRef<'a, T> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,
@@ -262,9 +269,13 @@ impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for TreeRef<'a, T> {
   }
 }
 
-impl<'a, T: Param<Scope, Groto> + 'a> WriteFields for PartialTreeRef<'a, T> {
+impl<'a, T: Param<Scope, Groto> + 'a> Whole for PartialTreeRef<'a, T> {
   type Selector = TreeSelector<T::Selector>;
+}
 
+impl<'a, T: Param<Scope, Groto> + 'a> WriteFields<TreeSelector<T::Selector>>
+  for PartialTreeRef<'a, T>
+{
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(
     &self,

@@ -14,7 +14,8 @@ use grost_proto::{
   context::DecodeCx,
   error::{CompleteError, DecodeError, Edited},
   groto::{
-    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, WriteFields,
+    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, Whole,
+    WriteFields,
     field::{Form, Head, finish_field, finish_field_ref, null_element, read_fields},
     stream::StreamIds,
   },
@@ -303,9 +304,11 @@ fn field_of(key: Key) -> Option<(ThreadIndex, Form)> {
   }
 }
 
-impl WriteFields for Thread {
+impl Whole for Thread {
   type Selector = ThreadSelector;
+}
 
+impl WriteFields<ThreadSelector> for Thread {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ThreadSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -336,9 +339,11 @@ impl WriteFields for Thread {
   }
 }
 
-impl WriteFields for PartialThread {
+impl Whole for PartialThread {
   type Selector = ThreadSelector;
+}
 
+impl WriteFields<ThreadSelector> for PartialThread {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ThreadSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -369,9 +374,11 @@ impl WriteFields for PartialThread {
   }
 }
 
-impl WriteFields for ThreadRef<'_> {
+impl Whole for ThreadRef<'_> {
   type Selector = ThreadSelector;
+}
 
+impl WriteFields<ThreadSelector> for ThreadRef<'_> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ThreadSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -403,9 +410,11 @@ impl WriteFields for ThreadRef<'_> {
   }
 }
 
-impl WriteFields for PartialThreadRef<'_> {
+impl Whole for PartialThreadRef<'_> {
   type Selector = ThreadSelector;
+}
 
+impl WriteFields<ThreadSelector> for PartialThreadRef<'_> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &ThreadSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {

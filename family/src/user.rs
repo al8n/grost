@@ -6,7 +6,8 @@ use grost_proto::{
   context::DecodeCx,
   error::{CompleteError, DecodeError, Edited},
   groto::{
-    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, WriteFields,
+    DecodeBody, Groto, Key, Meta, PartialDecodeBody, Pass, Reader, SingleOf, ValueOf, Whole,
+    WriteFields,
     field::{Form, Head, finish_field, finish_field_ref, null_element, read_fields},
   },
   limits::Budget,
@@ -211,9 +212,11 @@ fn field_of(key: Key) -> Option<(UserIndex, Form)> {
   }
 }
 
-impl WriteFields for User {
+impl Whole for User {
   type Selector = UserSelector;
+}
 
+impl WriteFields<UserSelector> for User {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -230,9 +233,11 @@ impl WriteFields for User {
   }
 }
 
-impl WriteFields for PartialUser {
+impl Whole for PartialUser {
   type Selector = UserSelector;
+}
 
+impl WriteFields<UserSelector> for PartialUser {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -249,9 +254,11 @@ impl WriteFields for PartialUser {
   }
 }
 
-impl WriteFields for UserRef<'_> {
+impl Whole for UserRef<'_> {
   type Selector = UserSelector;
+}
 
+impl WriteFields<UserSelector> for UserRef<'_> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {
@@ -269,9 +276,11 @@ impl WriteFields for UserRef<'_> {
   }
 }
 
-impl WriteFields for PartialUserRef<'_> {
+impl Whole for PartialUserRef<'_> {
   type Selector = UserSelector;
+}
 
+impl WriteFields<UserSelector> for PartialUserRef<'_> {
   #[deny(unused_variables)]
   fn write_fields<P: Pass>(&self, sel: &UserSelector, to: &mut P) -> Result<(), P::Stop> {
     let Self {

@@ -26,10 +26,26 @@ crate::message_selector! {
 }
 
 crate::message_selector! {
+  /// Of a message without memory, held in place inside its holder.
+  inside PriceSelector [] PriceIndex 1 {
+    mantissa want_mantissa set_mantissa: () = Mantissa 0,
+    exponent want_exponent set_exponent: () = Exponent 1,
+  }
+}
+
+crate::message_selector! {
+  /// Of a message without memory, holding two others in place.
+  inside LegSelector [] LegIndex 1 {
+    bid want_bid set_bid: PriceSelector = Bid 0,
+    ask want_ask set_ask: PriceSelector = Ask 1,
+  }
+}
+
+crate::message_selector! {
   /// Of a message with a type parameter.
-  PageSelector [S] PageIndex 1 {
-    items want_items set_items: S = Items 0,
-    first want_first set_first: S = First 1,
+  PageSelector [S; A] PageIndex 1 {
+    items want_items set_items set_items_in: S = Items 0,
+    first want_first set_first set_first_in: S = First 1,
   }
 }
 
@@ -84,37 +100,39 @@ fn every_road_keeps_one_value() {
   let both = OuterSelector::of(&[OuterIndex::Contains, OuterIndex::Inner]);
 
   let mut sel = first.clone();
-  sel.set_inner(InnerSelector::ALL);
+  sel.set_inner(InnerSelector::ALL).unwrap();
   one_value(&sel, &both);
-  sel.set_inner(X);
+  sel.set_inner(X).unwrap();
   assert_eq!(sel.want_inner(), Want::Part(&X));
-  sel.set_inner(InnerSelector::NONE);
+  sel.set_inner(InnerSelector::NONE).unwrap();
   one_value(&sel, &first);
-  sel.set_inner(X);
+  sel.set_inner(X).unwrap();
   sel.remove(OuterIndex::Inner);
   one_value(&sel, &first);
   assert_eq!(sel.want_inner(), Want::None);
-  sel.set_inner(X);
+  sel.set_inner(X).unwrap();
   sel.insert(OuterIndex::Inner);
   one_value(&sel, &both);
   assert_eq!(sel.want_inner(), Want::All);
 
-  sel.set_contains(());
+  sel.set_contains(()).unwrap();
   one_value(&sel, &both);
 
   // Two halves, and a half with the whole.
   let (mut one, mut other) = (first.clone(), OuterSelector::NONE);
-  one.set_inner(X);
-  other.set_inner(Y);
-  one.merge(&other);
+  one.set_inner(X).unwrap();
+  other.set_inner(Y).unwrap();
+  one.merge(other.clone());
   let mut merged = first.clone();
-  merged.set_inner(InnerSelector::of(&[InnerIndex::Y, InnerIndex::X]));
+  merged
+    .set_inner(InnerSelector::of(&[InnerIndex::Y, InnerIndex::X]))
+    .unwrap();
   one_value(&one, &merged);
-  one.merge(&OuterSelector::of(&[OuterIndex::Inner]));
+  one.merge(OuterSelector::of(&[OuterIndex::Inner]));
   one_value(&one, &both);
-  one.merge(&other);
+  one.merge(other);
   one_value(&one, &both);
-  one.merge(&OuterSelector::ALL);
+  one.merge(OuterSelector::ALL);
   one_value(&one, &OuterSelector::ALL);
 }
 
@@ -135,7 +153,7 @@ fn everything_is_more_than_every_field() {
   one_value(&sel, &EVERY_FIELD);
 
   let mut sel = OuterSelector::ALL;
-  sel.set_inner(X);
+  sel.set_inner(X).unwrap();
   assert!(sel.contains(OuterIndex::Contains) && !sel.is_all());
   assert_eq!(sel.want_inner(), Want::Part(&X));
 
@@ -178,7 +196,7 @@ fn flipped() {
   for part in parts {
     for bits in 0..4 {
       let mut sel = OuterSelector::NONE;
-      sel.set_inner(part.clone());
+      sel.set_inner(part.clone()).unwrap();
       if bits & 1 == 1 {
         sel.insert(OuterIndex::Contains);
       }
@@ -200,11 +218,11 @@ fn flipped() {
 #[test]
 fn a_part_of_a_selection() {
   let mut sel = OuterSelector::NONE;
-  sel.set_inner(X);
+  sel.set_inner(X).unwrap();
   assert!(sel.is_subset_of(&EVERY_FIELD) && !EVERY_FIELD.is_subset_of(&sel));
   assert!(OuterSelector::NONE.is_subset_of(&sel));
   let mut other = OuterSelector::NONE;
-  other.set_inner(Y);
+  other.set_inner(Y).unwrap();
   assert!(!sel.is_subset_of(&other));
   assert!(sel.is_subset_of(&sel));
 }
@@ -220,7 +238,7 @@ fn through() {
 #[test]
 fn names() {
   let mut sel = OuterSelector::of(&[OuterIndex::Type]);
-  sel.set_inner(Y);
+  sel.set_inner(Y).unwrap();
   assert_eq!(format!("{sel:?}"), "{type, inner: {y}}");
   assert_eq!(format!("{:?}", OuterSelector::NONE), "{}");
   assert_eq!(format!("{:?}", OuterSelector::ALL), "everything");
@@ -233,7 +251,7 @@ fn a_message_without_fields() {
   assert!(sel.is_none() && !sel.is_all());
   sel.flip();
   one_value(&sel, &EmptySelector::NONE);
-  sel.merge(&EmptySelector::ALL);
+  sel.merge(EmptySelector::ALL);
   one_value(&sel, &EmptySelector::ALL);
   assert_ne!(EmptySelector::of(&[]), EmptySelector::ALL);
   sel.flip();
@@ -251,18 +269,47 @@ fn sizes() {
   assert_eq!(size_of::<InnerSelector>(), 1);
   assert_eq!(size_of::<Part<InnerSelector>>(), inner);
   assert_eq!(size_of::<OuterSelector>(), 2 * inner);
+  assert_eq!(size_of::<PriceSelector>(), 1);
+  assert_eq!(size_of::<InPlace<PriceSelector>>(), 1);
+  assert_eq!(size_of::<LegSelector>(), 3);
   assert_eq!(size_of::<PageSelector<()>>(), 1);
   assert_eq!(size_of::<PageSelector<InnerSelector>>(), 3 * inner);
   assert_eq!(size_of::<WideSelector>(), 2);
 }
 
 #[test]
+fn in_place() {
+  let mantissa = PriceSelector::of(&[PriceIndex::Mantissa]);
+  let exponent = PriceSelector::of(&[PriceIndex::Exponent]);
+  let mut leg = LegSelector::none();
+  leg.set_bid(mantissa.clone()).unwrap();
+  let mut other = LegSelector::none();
+  other.set_bid(exponent.clone()).unwrap();
+  other.set_ask(mantissa.clone()).unwrap();
+  assert!(!leg.is_subset_of(&other));
+  leg.merge(other);
+  assert!(leg.is_subset_of(&LegSelector::ALL));
+  assert!(!LegSelector::ALL.is_subset_of(&leg));
+  assert_eq!(leg.want_ask(), Want::Part(&mantissa));
+  assert_eq!(
+    leg.want_bid(),
+    Want::Part(&PriceSelector::of(&[
+      PriceIndex::Mantissa,
+      PriceIndex::Exponent
+    ]))
+  );
+  leg.flip();
+  assert_eq!(leg.want_bid(), Want::None);
+  assert_eq!(leg.want_ask(), Want::Part(&exponent));
+}
+
+#[test]
 fn a_type_parameter() {
   let mut leaf = PageSelector::<()>::NONE;
-  leaf.set_items(());
+  leaf.set_items(()).unwrap();
   assert_eq!(leaf, PageSelector::of(&[PageIndex::Items]));
   let mut page = PageSelector::<InnerSelector>::NONE;
-  page.set_first(Y);
+  page.set_first(Y).unwrap();
   assert_eq!(page.want_first(), Want::Part(&Y));
   assert_eq!(page.want_items(), Want::None);
 }
@@ -275,8 +322,8 @@ fn a_parameter_that_no_field_names() {
   assert_eq!(size_of::<TagsSelector<InnerSelector>>(), 1);
 
   let mut either = EitherSelector::<InnerSelector, ()>::NONE;
-  either.set_left(X);
-  either.set_right(());
+  either.set_left(X).unwrap();
+  either.set_right(()).unwrap();
   assert_eq!(format!("{either:?}"), "{right, left: {x}}");
 }
 
@@ -303,9 +350,9 @@ mod recursive {
 
   crate::message_selector! {
     /// Of a message that contains itself, and has a type parameter.
-    TreeSelector [S] TreeIndex 1 {
-      value want_value set_value: S = Value 0,
-      kids want_kids set_kids: TreeSelector<S> = Kids 1,
+    TreeSelector [S; A] TreeIndex 1 {
+      value want_value set_value set_value_in: S = Value 0,
+      kids want_kids set_kids set_kids_in: TreeSelector<S, A> = Kids 1,
     }
   }
 
@@ -313,10 +360,10 @@ mod recursive {
   fn a_tree() {
     let value = TreeSelector::<()>::of(&[TreeIndex::Value]);
     let mut kid = TreeSelector::NONE;
-    kid.set_kids(value.clone());
+    kid.set_kids(value.clone()).unwrap();
     let mut tree = TreeSelector::NONE;
-    tree.set_kids(kid.clone());
-    tree.merge(&kid);
+    tree.set_kids(kid.clone()).unwrap();
+    tree.merge(kid.clone());
     assert_eq!(format!("{tree:?}"), "{kids: {value, kids: {value}}}");
     assert!(kid.is_subset_of(&tree) && !tree.is_subset_of(&kid));
     tree.flip();
