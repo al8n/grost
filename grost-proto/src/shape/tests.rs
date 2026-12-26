@@ -748,7 +748,7 @@ fn hash_maps_and_hash_sets() {
   same::<HashMap<String, u32>>(HashMap::new(), &[0x01, 0x00]);
   same(
     HashMap::from([(String::from("a"), 7_u32)]),
-    &[0x08, 0x01, 1, b'a', 7, 0, 0, 0],
+    &[0x07, 0x01, 1, b'a', 7, 0, 0, 0],
   );
   same::<HashSet<u32>>(HashSet::new(), &[0x01, 0x00]);
   same(HashSet::from([7_u32]), &[0x05, 0x01, 7, 0, 0, 0]);
