@@ -1,0 +1,12 @@
+diff --git a/grost-proto/src/proxy.rs b/grost-proto/src/proxy.rs
+--- a/grost-proto/src/proxy.rs
++++ b/grost-proto/src/proxy.rs
+@@ -375,6 +375,7 @@ impl<F, M, E, W> ItemWriter<F, NullMarker<M>, Option<E>> for NullableOf<M, W>
+   #[inline]
+   fn present(&self, item: &Option<E>) -> bool {
+-    item.as_ref().is_some_and(|v| self.inner.present(v))
++    let _ = item;
++    true
+   }
+ 
+   #[inline]

@@ -1,0 +1,17 @@
+--- a/grost-proto/src/shape/packed.rs
++++ b/grost-proto/src/shape/packed.rs
+@@ -214,13 +214,7 @@
+           .map_err(|_| DecodeError::new(DecodeErrorKind::OutOfMemory, at))?;
+       }
+     }
+-    packvec::Vec::try_from_shared_vec(items).map_err(|error| {
+-      let kind = match error.kind() {
+-        ConversionErrorKind::AllocError => DecodeErrorKind::OutOfMemory,
+-        _ => DecodeErrorKind::Rejected(Rejected::new("longer than its type holds")),
+-      };
+-      DecodeError::new(kind, at)
+-    })
++    Ok(packvec::Vec::try_from_shared_vec(items).expect("planted unwrap"))
+   }
+ 
+   /// Unwraps a uniquely owned handle back into its backing vector without cloning.

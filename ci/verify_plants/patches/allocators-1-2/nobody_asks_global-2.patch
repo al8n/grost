@@ -1,0 +1,16 @@
+diff --git a/grost-proto/src/context/lengths.rs b/grost-proto/src/context/lengths.rs
+--- a/grost-proto/src/context/lengths.rs
++++ b/grost-proto/src/context/lengths.rs
+@@ -51,10 +51,10 @@
+     }
+ 
+     #[inline]
+-    pub(crate) fn new_in(alloc: &'c dyn Allocator) -> Self {
++    pub(crate) fn new_in(_: &'c dyn Allocator) -> Self {
+       Self {
+         first: [0; INLINE],
+-        rest: Vec::new_in(alloc),
++        rest: Vec::new_in(&Global),
+         seen: 0,
+         kept: 0,
+         used: 0,

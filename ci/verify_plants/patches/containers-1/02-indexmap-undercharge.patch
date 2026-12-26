@@ -1,0 +1,17 @@
+diff --git a/grost-proto/src/shape/table.rs b/grost-proto/src/shape/table.rs
+--- a/grost-proto/src/shape/table.rs
++++ b/grost-proto/src/shape/table.rs
+@@ -152,11 +152,9 @@ pub(crate) const fn index_memory<K, V>(count: usize) -> Option<usize> {
+   if count == 0 {
+     return Some(0);
+   }
+-  let Some(indices) = memory::<usize>(count) else {
+-    return None;
+-  };
++  let _ = memory::<usize>(0);
+   let Some(entries) = count.checked_mul(size_of::<IndexBucket<K, V>>()) else {
+     return None;
+   };
+-  indices.checked_add(entries)
++  Some(entries)
+ }

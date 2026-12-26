@@ -1,0 +1,13 @@
+diff --git a/grost-proto/src/groto/field.rs b/grost-proto/src/groto/field.rs
+--- a/grost-proto/src/groto/field.rs
++++ b/grost-proto/src/groto/field.rs
+@@ -1267,9 +1267,6 @@ impl<'de, A> Incoming<'_, 'de, '_, A> {
+   ) -> Result<Taken, DecodeError> {
+     let at = self.before.offset();
+     if self.form == Form::Null {
+-      if !slot.is_absent() && policy(self.cx) == DuplicateFieldPolicy::Refuse {
+-        return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+-      }
+       self.r.skip(self.key)?;
+       *slot = Presence::Null;
+       return Ok(Taken(()));

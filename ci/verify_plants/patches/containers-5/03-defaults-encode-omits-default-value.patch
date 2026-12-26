@@ -1,0 +1,16 @@
+diff --git a/family/src/orders_args.rs b/family/src/orders_args.rs
+--- a/family/src/orders_args.rs
++++ b/family/src/orders_args.rs
+@@ -227,7 +227,11 @@ impl WriteFields<OrdersArgsSelector> for OrdersArgs {
+   #[deny(unused_variables)]
+   fn write_fields<P: Pass>(&self, sel: &OrdersArgsSelector, to: &mut P) -> Result<(), P::Stop> {
+     let Self { first, size } = self;
+-    to.field::<SingleOf<i32>, _>(&FIRST, Some(first), sel.want_first())?;
++    to.field::<SingleOf<i32>, _>(
++      &FIRST,
++      (*first != Self::default_first()).then_some(first),
++      sel.want_first(),
++    )?;
+     let size = match size {
+       Some(value) => Presence::Value(value),
+       None => Presence::Null,

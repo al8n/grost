@@ -1,0 +1,26 @@
+diff --git a/family/src/trade.rs b/family/src/trade.rs
+index 353858e7..a9d45aa8 100644
+--- a/family/src/trade.rs
++++ b/family/src/trade.rs
+@@ -653,17 +653,17 @@ impl<A: Allocator + Clone> Trade<A> {
+   }
+ }
+ 
+-impl Trade<Global>
++impl<A: Allocator + Clone> Trade<A>
+ where
+-  for<'x> Global: DefaultIn<'x>,
++  for<'x> A: DefaultIn<'x>,
+ {
+-  /// Reads a [`Trade`] from `input`, taking its memory from the default allocator.
++  /// Reads a [`Trade`] from `input`, taking its memory from `A::default()`.
+   ///
+   /// # Errors
+   ///
+   /// Those of [`grost_proto::groto::decode`].
+   pub fn decode(input: &[u8], context: &Context) -> Result<Self, DecodeError> {
+-    Self::decode_in(input, context, Global)
++    Self::decode_in(input, context, A::default())
+   }
+ }
+ 

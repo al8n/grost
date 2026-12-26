@@ -1,0 +1,13 @@
+diff --git a/family/src/trade.rs b/family/src/trade.rs
+index 353858e7..1feff1b0 100644
+--- a/family/src/trade.rs
++++ b/family/src/trade.rs
+@@ -43,7 +43,7 @@ pub struct Trade<A: Allocator = Global> {
+   pub next: Option<Box<Trade<A>, A>>,
+ }
+ 
+-impl<A: Allocator> fmt::Debug for Trade<A> {
++impl<A: Allocator + fmt::Debug> fmt::Debug for Trade<A> {
+   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+     f.debug_struct("Trade")
+       .field("id", &self.id)

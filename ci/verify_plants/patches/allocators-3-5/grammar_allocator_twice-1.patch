@@ -1,0 +1,11 @@
+--- a/grost-grammar/src/item.rs
++++ b/grost-grammar/src/item.rs
+@@ -674,7 +674,7 @@
+           continue;
+         }
+       };
+-      if slot.is_some() {
++      if slot.is_some() && word != "allocator" {
+         out.word(RefusalKind::Twice(word.to_owned()), entry);
+       } else {
+         *slot = Some(entry);

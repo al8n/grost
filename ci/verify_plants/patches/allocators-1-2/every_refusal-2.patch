@@ -1,0 +1,12 @@
+diff --git a/grost-proto/src/groto/selector.rs b/grost-proto/src/groto/selector.rs
+--- a/grost-proto/src/groto/selector.rs
++++ b/grost-proto/src/groto/selector.rs
+@@ -262,7 +262,7 @@
+     at: usize,
+     cx: &mut DecodeCx<'_, Groto, A>,
+   ) -> Result<(), DecodeError> {
+-    cx.budget().make_room(&mut self.bytes, selector.len(), at)?;
++    let _ = (at, cx);
+     self.bytes.extend_from_slice(selector);
+     Ok(())
+   }

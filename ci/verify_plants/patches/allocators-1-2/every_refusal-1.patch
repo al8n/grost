@@ -1,0 +1,12 @@
+diff --git a/grost-proto/src/selector.rs b/grost-proto/src/selector.rs
+--- a/grost-proto/src/selector.rs
++++ b/grost-proto/src/selector.rs
+@@ -252,7 +252,7 @@
+   #[inline(never)]
+   fn hold_all(&mut self, at: usize, budget: &mut Budget<A>) -> Result<&mut S, DecodeError> {
+     budget.charge_elements(1, size_of::<S>(), at)?;
+-    Ok(self.0.insert(budget.boxed(S::ALL, at)?))
++    Ok(self.0.insert(Box::new_in(S::ALL, budget.allocator().clone())))
+   }
+ }
+ 

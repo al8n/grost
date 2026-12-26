@@ -1,0 +1,14 @@
+diff --git a/grost-proto/src/groto/leaf/half.rs b/grost-proto/src/groto/leaf/half.rs
+--- a/grost-proto/src/groto/leaf/half.rs
++++ b/grost-proto/src/groto/leaf/half.rs
+@@ -25,9 +25,7 @@ varint_codec!(
+   f16 as f16,
+   varint32,
+   |value| u32::from(value.to_bits()),
+-  |number| u16::try_from(number)
+-    .map(f16::from_bits)
+-    .map_err(|_| crate::error::DecodeErrorKind::IntegerOverflow)
++  |number| Ok(f16::from_bits(number as u16))
+ );
+ 
+ fixed_codec!(

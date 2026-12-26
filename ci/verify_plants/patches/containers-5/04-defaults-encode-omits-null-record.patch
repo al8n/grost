@@ -1,0 +1,12 @@
+diff --git a/family/src/orders_args.rs b/family/src/orders_args.rs
+--- a/family/src/orders_args.rs
++++ b/family/src/orders_args.rs
+@@ -230,7 +230,7 @@ impl WriteFields<OrdersArgsSelector> for OrdersArgs {
+     to.field::<SingleOf<i32>, _>(&FIRST, Some(first), sel.want_first())?;
+     let size = match size {
+       Some(value) => Presence::Value(value),
+-      None => Presence::Null,
++      None => Presence::Absent,
+     };
+     to.presence_field::<ValueOf<Option<u32>>, _>(&SIZE, &SIZE_NULL, size, sel.want_size())?;
+     Ok(())

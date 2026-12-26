@@ -8,11 +8,6 @@ on:
   push:
     branches:
       - next
-      # A branch with one deliberate mistake, pushed to see a test catch it.
-      - 'plants/**'
-    paths-ignore:
-      - 'LICENSE-*'
-  pull_request:
     paths-ignore:
       - 'LICENSE-*'
 

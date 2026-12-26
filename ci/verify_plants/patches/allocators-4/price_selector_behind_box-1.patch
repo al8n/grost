@@ -1,0 +1,13 @@
+diff --git a/family/src/price.rs b/family/src/price.rs
+index 677caaf7..de16f9d3 100644
+--- a/family/src/price.rs
++++ b/family/src/price.rs
+@@ -68,7 +68,7 @@ grost_proto::borrowed_shape! {
+ 
+ grost_proto::message_selector! {
+   /// What is wanted of a [`Price`]. Held in place, because `Price` owns no memory.
+-  tagged inside pub PriceSelector [] PriceIndex 1 {
++  tagged pub PriceSelector [] PriceIndex 1 {
+     mantissa want_mantissa set_mantissa: <i64 as Selectable>::Selector = Mantissa 0,
+     exponent want_exponent set_exponent: <Option<u32> as Selectable>::Selector = Exponent 1,
+   }

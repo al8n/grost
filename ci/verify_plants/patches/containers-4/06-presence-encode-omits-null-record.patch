@@ -1,0 +1,27 @@
+diff --git a/grost-proto/src/groto/field.rs b/grost-proto/src/groto/field.rs
+--- a/grost-proto/src/groto/field.rs
++++ b/grost-proto/src/groto/field.rs
+@@ -211,9 +211,9 @@ where
+       "a presence field's inner marker may not be null"
+     )
+   }
++  let _ = null;
+   match value {
+-    Presence::Absent => 0,
+-    Presence::Null => null.as_bytes().len(),
++    Presence::Absent | Presence::Null => 0,
+     Presence::Value(value) => len::<M, T, W>(head, Some(value), how, cx),
+   }
+ }
+@@ -240,9 +240,9 @@ where
+       "a presence field's inner marker may not be null"
+     )
+   }
++  let _ = null;
+   match value {
+-    Presence::Absent => Ok(()),
+-    Presence::Null => out.put(null.as_bytes()),
++    Presence::Absent | Presence::Null => Ok(()),
+     Presence::Value(value) => put::<M, T, W>(head, Some(value), how, out, cx),
+   }
+ }

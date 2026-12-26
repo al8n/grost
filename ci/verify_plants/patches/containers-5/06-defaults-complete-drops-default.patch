@@ -1,0 +1,13 @@
+diff --git a/family/src/orders_args.rs b/family/src/orders_args.rs
+--- a/family/src/orders_args.rs
++++ b/family/src/orders_args.rs
+@@ -156,8 +156,7 @@ impl<A: Allocator + Clone> Complete<A> for OrdersArgs {
+       None => Self::default_first(),
+     };
+     let size = match partial.size {
+-      Presence::Absent => Self::default_size(),
+-      Presence::Null => None,
++      Presence::Absent | Presence::Null => None,
+       Presence::Value(value) => Some(Complete::complete_value(value, budget)?),
+     };
+     Ok(Self { first, size })

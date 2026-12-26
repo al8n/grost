@@ -1,0 +1,13 @@
+diff --git a/grost-proto/src/groto/encoding.rs b/grost-proto/src/groto/encoding.rs
+--- a/grost-proto/src/groto/encoding.rs
++++ b/grost-proto/src/groto/encoding.rs
+@@ -40,7 +40,7 @@ with_wire! {
+   u16 => [Varint];
+   i16 => [Varint];
+   u32 => [Varint, Fixed32];
+   i32 => [Varint, Fixed32];
+-  u64 => [Varint, Fixed64];
++  u64 => [Varint, Fixed32, Fixed64];
+   i64 => [Varint, Fixed64];
+   u128 => [Fixed128];
+   i128 => [Fixed128];

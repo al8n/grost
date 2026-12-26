@@ -1,0 +1,12 @@
+diff --git a/grost-proto/src/shape/triomphe.rs b/grost-proto/src/shape/triomphe.rs
+--- a/grost-proto/src/shape/triomphe.rs
++++ b/grost-proto/src/shape/triomphe.rs
+@@ -45,7 +45,7 @@ mod owned {
+   };
+ 
+   /// What `triomphe::Arc<T>` allocates: one strong count and the value.
+-  type SingleCounted<T> = (usize, T);
++  type SingleCounted<T> = ([usize; 2], T);
+ 
+   /// How many bytes `triomphe::Arc<[T]>` (or `Arc<str>` with `T = u8`) allocates for `count`
+   /// elements: one strong count and the slice behind it, padded to alignment.

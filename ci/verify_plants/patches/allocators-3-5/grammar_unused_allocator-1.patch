@@ -1,0 +1,16 @@
+--- a/grost-grammar/src/item.rs
++++ b/grost-grammar/src/item.rs
+@@ -1419,12 +1419,7 @@
+               let skipped = field.words.iter().any(|word| word.word().value() == "skip");
+               !skipped && mentions_param(&field.ty, param)
+             });
+-            if !used {
+-              out.add(
+-                RefusalKind::UnusedAllocatorParameter(plain(param), Carrier::Fields),
+-                allocator.span(),
+-              );
+-            }
++            let _ = used;
+           }
+           let borrows = !item.lifetimes.is_empty();
+           fields(items, flavors, &mut lending, borrows, out.0)

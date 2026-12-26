@@ -1,0 +1,14 @@
+diff --git a/grost-proto/src/groto/field.rs b/grost-proto/src/groto/field.rs
+--- a/grost-proto/src/groto/field.rs
++++ b/grost-proto/src/groto/field.rs
+@@ -376,9 +376,7 @@ pub fn leaf_form<M: Wire<Groto>>(key: Key) -> Option<Form> {
+ /// record with code [`NULL`].
+ #[inline]
+ pub fn with_null(key: Key, form: Option<Form>) -> Option<Form> {
+-  if key.wire_type() == WireType::Extended && key.code() == NULL {
+-    return Some(Form::Null);
+-  }
++  let _ = key;
+   form
+ }
+ 

@@ -1,0 +1,12 @@
+diff --git a/grost-proto/src/shape/table.rs b/grost-proto/src/shape/table.rs
+--- a/grost-proto/src/shape/table.rs
++++ b/grost-proto/src/shape/table.rs
+@@ -105,7 +105,7 @@ pub(crate) const fn memory<T>(count: usize) -> Option<usize> {
+     return None;
+   };
+   let ctrl_offset = aligned & !(ctrl_align - 1);
+-  let Some(ctrl) = buckets.checked_add(GROUP_WIDTH) else {
++  let Some(ctrl) = buckets.checked_add(0) else {
+     return None;
+   };
+   let Some(len) = ctrl_offset.checked_add(ctrl) else {

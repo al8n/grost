@@ -1,0 +1,15 @@
+diff --git a/grost-proto/src/proxy.rs b/grost-proto/src/proxy.rs
+--- a/grost-proto/src/proxy.rs
++++ b/grost-proto/src/proxy.rs
+@@ -1139,9 +1139,8 @@ macro_rules! leaf {
+     {
+       type Raw = <<$ty as $crate::proxy::Proxy>::Repr as $crate::numbers::Number>::Raw;
+ 
+-      const EVERY_PATTERN: ::core::primitive::bool =
+-        <$ty as $crate::proxy::Proxy>::EVERY_PATTERN
+-          && <<$ty as $crate::proxy::Proxy>::Repr as $crate::numbers::Number>::EVERY_PATTERN;
++      const EVERY_PATTERN: ::core::primitive::bool =
++        <$ty as $crate::proxy::Proxy>::EVERY_PATTERN;
+ 
+       #[inline]
+       fn from_raw(raw: Self::Raw) -> ::core::option::Option<Self> {

@@ -1,0 +1,13 @@
+diff --git a/grost-proto/src/groto/field.rs b/grost-proto/src/groto/field.rs
+--- a/grost-proto/src/groto/field.rs
++++ b/grost-proto/src/groto/field.rs
+@@ -1352,9 +1352,6 @@ impl<'de, A> Incoming<'_, 'de, '_, A> {
+     if self.form == Form::NullElement && !ids.nullable() {
+       return Err(DecodeError::new(DecodeErrorKind::UnexpectedNullElement, at));
+     }
+-    if slot.is_null() && policy(self.cx) == DuplicateFieldPolicy::Refuse {
+-      return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+-    }
+     let mut inner = match core::mem::take(slot) {
+       Presence::Value(value) => Some(value),
+       Presence::Absent | Presence::Null => None,

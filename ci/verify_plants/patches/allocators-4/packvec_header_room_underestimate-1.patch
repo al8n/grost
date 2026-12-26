@@ -1,0 +1,15 @@
+diff --git a/grost-proto/src/shape/packed.rs b/grost-proto/src/shape/packed.rs
+index 6454b547..67b0c43b 100644
+--- a/grost-proto/src/shape/packed.rs
++++ b/grost-proto/src/shape/packed.rs
+@@ -158,7 +158,9 @@ mod owned {
+       return 0;
+     }
+     let padding = align_of::<Header<T, A>>().saturating_sub(align_of::<T>());
+-    (size_of::<Header<T, A>>() + padding).div_ceil(size_of::<T>())
++    (size_of::<Header<T, A>>() + padding)
++      .div_ceil(size_of::<T>())
++      .saturating_sub(1)
+   }
+ 
+   /// Sink that reserves elements and [`Header`] room together while still refusing more elements

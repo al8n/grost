@@ -1,0 +1,12 @@
+diff --git a/grost-proto/src/shape/array.rs b/grost-proto/src/shape/array.rs
+--- a/grost-proto/src/shape/array.rs
++++ b/grost-proto/src/shape/array.rs
+@@ -94,7 +94,7 @@ impl<T, const N: usize> Put<T> for &mut ArraySink<T, N> {
+   #[inline]
+   fn reserve<A>(&mut self, n: usize, at: usize, _: &mut Budget<A>) -> Result<(), DecodeError> {
+     if n > N {
+-      return Err(DecodeError::new(DecodeErrorKind::CapacityExceeded, at));
++      return Err(DecodeError::new(DecodeErrorKind::LengthMismatch, at));
+     }
+     if n < N {
+       return Err(DecodeError::new(DecodeErrorKind::LengthMismatch, at));
