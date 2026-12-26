@@ -1,0 +1,21 @@
+[package]
+name = "grost-family"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Messages written by hand as the generator of grost will write them."
+# It is a reference and a corpus, and nobody depends on it.
+publish = false
+
+[dependencies]
+grost-proto = { path = "../grost-proto" }
+vitrina.workspace = true
+
+[[bench]]
+name = "counts"
+harness = false
+
+[lints]
+workspace = true

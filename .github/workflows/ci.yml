@@ -42,6 +42,9 @@ jobs:
         run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt
       - name: cargo fmt --all -- --check
         run: cargo fmt --all -- --check
+      # A workspace of its own, which `--all` does not reach.
+      - name: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+        run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
 
   # Each feature alone, none of them and all of them. `--keep-going` reports every combination that
   # fails, and not only the first.
@@ -107,6 +110,24 @@ jobs:
           tool: cargo-hack
       - name: cargo hack test --workspace --feature-powerset
         run: cargo hack test --workspace --feature-powerset --keep-going
+      # An example that must not compile is compared by the code of its error. These are the words that
+      # somebody reads who asks a borrow for more than it has.
+      - name: What the compiler says about a borrow
+        if: matrix.toolchain == 'stable'
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          cargo test -p grost-proto --doc refusals -- --show-output | sed 's/\x1b\[[0-9;]*m//g' | tee "$RUNNER_TEMP/said"
+          while read -r words; do
+            grep -qF -- "$words" "$RUNNER_TEMP/said" || { echo "::error::the compiler does not say: $words"; exit 1; }
+          done <<'END'
+          has no partial form
+          has no borrowed and no lazy form under
+          cannot be read as
+          derive the type with owned fields, and it has a partial form
+          every other reference points to a value that no input holds
+          does not live long enough
+          END
       # The profile that users ship. A suite that runs in debug alone cannot see where the two differ.
       - name: cargo test --workspace --release --all-features
         run: cargo test --workspace --release --all-features
@@ -168,6 +189,157 @@ jobs:
       - name: cargo build -p grost-proto --all-features
         run: cargo build -p grost-proto --all-features --target ${{ matrix.target }}
 
+  # A length in the format has 32 bits, and here a `usize` is no wider. `cross` builds for this target
+  # and runs nothing.
+  test-32-bit:
+    name: test (i686-unknown-linux-gnu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-test-i686-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-test-i686-
+      - name: Install the 32-bit C library
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable && rustup target add i686-unknown-linux-gnu
+      - name: cargo test -p grost-proto
+        run: cargo test -p grost-proto --target i686-unknown-linux-gnu
+      - name: cargo test -p grost-family
+        run: cargo test -p grost-family --target i686-unknown-linux-gnu
+
+  # The reader, the codecs and whole messages against the reference decoders, which are scripts. Seed 1 is the same for
+  # everybody. The number of the run brings new bodies and values each time, so when such a step alone
+  # is red, the branch need not be the cause: open an issue with the seed and the line that it prints,
+  # and add the line to the tables of the unit tests.
+  reference:
+    name: reference
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-reference-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-reference-
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: The reference checks itself
+        run: python3 -I grost-proto/tests/reference/wire_examples.py
+      - name: The reference for the values checks itself
+        run: python3 -I grost-proto/tests/reference/values.py
+      - name: The reference for the messages checks itself
+        run: python3 -I grost-proto/tests/reference/messages.py
+      - name: The reference for the selectors checks itself
+        run: python3 -I grost-proto/tests/reference/selection.py
+      - name: The reference for the family checks itself
+        run: python3 -I grost-proto/tests/reference/family.py
+      - name: Compare, with seed 1
+        env:
+          GROST_SEED: 1
+        run: cargo test -p grost-proto --test reference -- --ignored
+      - name: Compare, with the number of this run
+        env:
+          GROST_SEED: ${{ github.run_number }}
+        run: cargo test -p grost-proto --test reference -- --ignored
+      - name: Compare whole messages, with seed 1
+        env:
+          GROST_SEED: 1
+        run: cargo test -p grost-family --test message -- --ignored
+      - name: Compare whole messages, with the number of this run
+        env:
+          GROST_SEED: ${{ github.run_number }}
+        run: cargo test -p grost-family --test message -- --ignored
+      - name: Compare the selectors, with seed 1
+        env:
+          GROST_SEED: 1
+        run: cargo test -p grost-proto --test selectors -- --ignored
+      - name: Compare the selectors, with the number of this run
+        env:
+          GROST_SEED: ${{ github.run_number }}
+        run: cargo test -p grost-proto --test selectors -- --ignored
+      - name: Compare the family, with seed 1
+        env:
+          GROST_SEED: 1
+        run: cargo test -p grost-family --test random -- --ignored
+      - name: Compare the family, with the number of this run
+        env:
+          GROST_SEED: ${{ github.run_number }}
+        run: cargo test -p grost-family --test random -- --ignored
+      - name: Compare the values, with seed 1
+        env:
+          GROST_SEED: 1
+        run: cargo test -p grost-proto --test values -- --ignored
+      - name: Compare the values, with the number of this run
+        env:
+          GROST_SEED: ${{ github.run_number }}
+        run: cargo test -p grost-proto --test values -- --ignored
+
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - family
+          - message
+          - selector
+          - skip
+          - value
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # A new nightly can bring a new lint, so warnings are no errors here.
+      RUSTFLAGS: ''
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            fuzz/target
+          key: ${{ runner.os }}-fuzz-${{ matrix.target }}-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-fuzz-${{ matrix.target }}-
+      - name: Install Rust
+        run: rustup toolchain install nightly --profile minimal --no-self-update && rustup default nightly
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      # The target is named because the released cargo-fuzz takes musl for its default, and
+      # AddressSanitizer does not work there. libFuzzer writes what it finds to the first directory.
+      # Selectors are short, so their target needs half the time of the others.
+      - name: cargo fuzz run ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          seconds=120
+          if [ "$TARGET" = selector ]; then seconds=60; fi
+          mkdir -p "fuzz/corpus/$TARGET"
+          cargo fuzz run --target x86_64-unknown-linux-gnu "$TARGET" "fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET" -- -max_total_time="$seconds" -max_len=4096
+      - name: Keep the input that failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+
   # Every other job runs the newest stable, so this one alone uses the oldest Rust that the manifest
   # promises. The number is read from there: to move it, edit `rust-version` and nothing else.
   msrv:
@@ -214,12 +386,13 @@ jobs:
               exit 1
               ;;
           esac
-      - name: cargo check -p grost-proto --lib, each tier
+      - name: cargo check --lib, each tier of grost-proto, and the family
         run: |
           cargo "+$MSRV" check -p grost-proto --lib --no-default-features
           cargo "+$MSRV" check -p grost-proto --lib --no-default-features --features alloc
           cargo "+$MSRV" check -p grost-proto --lib --no-default-features --features std
           cargo "+$MSRV" check -p grost-proto --lib --all-features
+          cargo "+$MSRV" check -p grost-family --lib
 
   doc:
     name: doc
@@ -252,3 +425,51 @@ jobs:
         run: |
           rustup toolchain install nightly --profile minimal --no-self-update
           cargo +nightly doc --workspace --all-features --no-deps
+
+  # What a read and a write of the family's messages cost, in instructions: each case under callgrind a
+  # thousand times, less the same program doing it no time. It reports, and no number fails it.
+  counts:
+    name: counts (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      # The profile of a release, as it is.
+      RUSTFLAGS: ''
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo registry and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-counts-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-counts-
+      - name: Install valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Count
+        run: |
+          binary=$(cargo bench -p grost-family --bench counts --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.name == "counts") | .executable' | tail -n 1)
+          count() {
+            valgrind --tool=callgrind --callgrind-out-file=/dev/null "$binary" "$1" "$2" 2>&1 \
+              | sed -n 's/.*Collected : \([0-9]*\).*/\1/p'
+          }
+          {
+            echo "| case | instructions |"
+            echo "|---|---|"
+            for name in $("$binary"); do
+              none=$(count "$name" 0)
+              thousand=$(count "$name" 1000)
+              echo "| $name | $(( (thousand - none) / 1000 )) |"
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"

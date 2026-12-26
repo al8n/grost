@@ -1,0 +1,722 @@
+//! What must not compile. Each item has two examples: a twin that compiles, and the case that does
+//! not. rustdoc compares the error's code on a nightly compiler only.
+
+/// An `Option` in an `Option`. The format has one null, so it could not tell the two apart.
+///
+/// ```
+/// fn selected<T: grost_proto::shape::Selectable>() {}
+/// selected::<Option<u32>>();
+/// ```
+///
+/// ```compile_fail,E0271
+/// fn selected<T: grost_proto::shape::Selectable>() {}
+/// selected::<Option<Option<u32>>>();
+/// ```
+pub enum AnOptionInAnOption {}
+
+/// A null behind a reference, inside an `Option`. The reference hides nothing.
+///
+/// ```
+/// fn selected<T: grost_proto::shape::Selectable>() {}
+/// selected::<Option<&u32>>();
+/// ```
+///
+/// ```compile_fail,E0271
+/// fn selected<T: grost_proto::shape::Selectable>() {}
+/// selected::<Option<&Option<u32>>>();
+/// ```
+pub enum ANullBehindAReference {}
+
+/// The partial form of a borrow. It has one form, its own.
+///
+/// ```
+/// use grost_proto::shape::OwnedShape;
+/// fn part(_: <u32 as OwnedShape>::Partial) {}
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::shape::OwnedShape;
+/// fn part(_: <&'static u32 as OwnedShape>::Partial) {}
+/// ```
+pub enum APartOfABorrow {}
+
+/// Every shape of a borrow.
+///
+/// ```
+/// use grost_proto::{groto::Groto, shape::Shape};
+/// fn every_shape<T: Shape<Groto>>() {}
+/// every_shape::<String>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{groto::Groto, shape::Shape};
+/// fn every_shape<T: Shape<Groto>>() {}
+/// every_shape::<&str>();
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum EveryShapeOfABorrow {}
+
+/// A reference, where a function reads by borrowing. The input holds no `u32` to point to.
+///
+/// ```
+/// use grost_proto::{codec::Decode, groto::Groto, shape::Encodable};
+/// fn read<'de, T: Encodable<Groto> + Decode<'de, Groto, <T as Encodable<Groto>>::Single>>() {}
+/// read::<&str>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{codec::Decode, groto::Groto, shape::Encodable};
+/// fn read<'de, T: Encodable<Groto> + Decode<'de, Groto, <T as Encodable<Groto>>::Single>>() {}
+/// read::<&u32>();
+/// ```
+pub enum ReadingAReference {}
+
+/// An input that is gone before what was borrowed from it.
+///
+/// ```
+/// use grost_proto::{codec::Decode, context::DecodeCx, groto::{Context, Groto, Reader}, marker::StringMarker};
+/// let context = Context::default();
+/// let input = [1, b'a'];
+/// let text = <&str as Decode<'_, Groto, StringMarker>>::decode(
+///   &mut Reader::new(&input),
+///   &mut DecodeCx::new(&context),
+/// );
+/// assert_eq!(text, Ok("a"));
+/// ```
+///
+/// ```compile_fail,E0597
+/// use grost_proto::{codec::Decode, context::DecodeCx, groto::{Context, Groto, Reader}, marker::StringMarker};
+/// let context = Context::default();
+/// let text;
+/// {
+///   let input = [1, b'a'];
+///   text = <&str as Decode<'_, Groto, StringMarker>>::decode(
+///     &mut Reader::new(&input),
+///     &mut DecodeCx::new(&context),
+///   );
+/// }
+/// assert_eq!(text, Ok("a"));
+/// ```
+pub enum AnInputThatIsGone {}
+
+/// A marker of a user's own. A user names markers and never writes one.
+///
+/// ```
+/// use grost_proto::marker::{Marker, StringMarker};
+/// type Mine = StringMarker;
+/// fn marker<M: Marker>() {}
+/// marker::<Mine>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::marker::Marker;
+/// struct Mine;
+/// impl Marker for Mine {
+///   type Selector = ();
+///   const MERGES: bool = false;
+/// }
+/// ```
+pub enum AMarkerOfAUsersOwn {}
+
+/// A type that says of itself that every bit pattern is a value. The trait is sealed.
+///
+/// ```
+/// use grost_proto::numbers::Number;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Number for Mine {
+///   type Raw = u32;
+///   fn from_raw(raw: u32) -> Option<Self> {
+///     Some(Self(raw))
+///   }
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::numbers::{Number, Plain};
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Number for Mine {
+///   type Raw = u32;
+///   fn from_raw(raw: u32) -> Option<Self> {
+///     Some(Self(raw))
+///   }
+/// }
+/// impl Plain for Mine {}
+/// ```
+pub enum APlainNumberOfAUsersOwn {}
+
+/// A view of a number whose raw value is wider than its encoding, where it is read.
+///
+/// ```
+/// use grost_proto::{
+///   codec::{Decode, Encode},
+///   context::{DecodeCx, SizeCx, WriteCx},
+///   error::{DecodeError, EncodeError},
+///   groto::{Context, Groto, Out, Reader, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+///   numbers::{Number, Numbers},
+/// };
+/// type Element = ScalarMarker<u32, Fixed32>;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Number for Mine {
+///   type Raw = u32;
+///   fn from_raw(raw: u32) -> Option<Self> {
+///     Some(Self(raw))
+///   }
+/// }
+/// impl<'de> Decode<'de, Groto, Element> for Mine {
+///   fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+///     r.array().map(|bytes| Self(u32::from_le_bytes(bytes)))
+///   }
+/// }
+/// let context = Context::default();
+/// let list = <Numbers<'_, Mine> as Decode<'_, Groto, ListMarker<Element>>>::decode(
+///   &mut Reader::new(&[5, 1, 7, 0, 0, 0]),
+///   &mut DecodeCx::new(&context),
+/// );
+/// assert_eq!(list.unwrap().get(0).unwrap().0, 7);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{
+///   codec::{Decode, Encode},
+///   context::{DecodeCx, SizeCx, WriteCx},
+///   error::{DecodeError, EncodeError},
+///   groto::{Context, Groto, Out, Reader, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+///   numbers::{Number, Numbers},
+/// };
+/// type Element = ScalarMarker<u32, Fixed32>;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Number for Mine {
+///   type Raw = u64;
+///   fn from_raw(raw: u64) -> Option<Self> {
+///     u32::try_from(raw).ok().map(Self)
+///   }
+/// }
+/// impl<'de> Decode<'de, Groto, Element> for Mine {
+///   fn decode(r: &mut Reader<'de>, _: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+///     r.array().map(|bytes| Self(u32::from_le_bytes(bytes)))
+///   }
+/// }
+/// let context = Context::default();
+/// let list = <Numbers<'_, Mine> as Decode<'_, Groto, ListMarker<Element>>>::decode(
+///   &mut Reader::new(&[5, 1, 7, 0, 0, 0]),
+///   &mut DecodeCx::new(&context),
+/// );
+/// assert_eq!(list.unwrap().get(0).unwrap().0, 7);
+/// ```
+pub enum AViewThatIsReadInAnotherWidth {}
+
+/// The same, where it is written.
+///
+/// ```
+/// use grost_proto::{
+///   codec::{Decode, Encode},
+///   context::{DecodeCx, SizeCx, WriteCx},
+///   error::{DecodeError, EncodeError},
+///   groto::{Context, Groto, Out, Reader, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+///   numbers::{Number, Numbers},
+/// };
+/// type Element = ScalarMarker<u32, Fixed32>;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Number for Mine {
+///   type Raw = u32;
+///   fn from_raw(raw: u32) -> Option<Self> {
+///     Some(Self(raw))
+///   }
+/// }
+/// impl Encode<Groto, Element> for Mine {
+///   fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
+///     4
+///   }
+///   fn encode(&self, out: &mut Out<'_>, _: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+///     out.put(&self.0.to_le_bytes())
+///   }
+/// }
+/// let context = Context::default();
+/// let list = Numbers::from_slice(&[Mine(7)]);
+/// let len = <Numbers<'_, Mine> as Encode<Groto, ListMarker<Element>>>::encoded_len(
+///   &list,
+///   &mut SizeCx::new(&context),
+/// );
+/// assert_eq!(len, 6);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{
+///   codec::{Decode, Encode},
+///   context::{DecodeCx, SizeCx, WriteCx},
+///   error::{DecodeError, EncodeError},
+///   groto::{Context, Groto, Out, Reader, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+///   numbers::{Number, Numbers},
+/// };
+/// type Element = ScalarMarker<u32, Fixed32>;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Number for Mine {
+///   type Raw = u64;
+///   fn from_raw(raw: u64) -> Option<Self> {
+///     u32::try_from(raw).ok().map(Self)
+///   }
+/// }
+/// impl Encode<Groto, Element> for Mine {
+///   fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
+///     4
+///   }
+///   fn encode(&self, out: &mut Out<'_>, _: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+///     out.put(&self.0.to_le_bytes())
+///   }
+/// }
+/// let context = Context::default();
+/// let list = Numbers::from_slice(&[Mine(7)]);
+/// let len = <Numbers<'_, Mine> as Encode<Groto, ListMarker<Element>>>::encoded_len(
+///   &list,
+///   &mut SizeCx::new(&context),
+/// );
+/// assert_eq!(len, 6);
+/// ```
+pub enum AViewThatIsWrittenInAnotherWidth {}
+
+/// An integer under an encoding that another one has. `u8` is one byte in a list.
+///
+/// ```
+/// use grost_proto::{codec::Encode, groto::{Groto, encoding::Fixed8}, marker::ScalarMarker};
+/// fn written<T: Encode<Groto, ScalarMarker<u8, Fixed8>>>() {}
+/// written::<u8>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{codec::Encode, groto::{Groto, encoding::Fixed32}, marker::ScalarMarker};
+/// fn written<T: Encode<Groto, ScalarMarker<u8, Fixed32>>>() {}
+/// written::<u8>();
+/// ```
+pub enum AByteInFourBytes {}
+
+/// The parts of a view. A zero stands for a null there, and a `NonZeroU32` has no zero.
+///
+/// ```
+/// use grost_proto::numbers::Numbers;
+/// fn parts(view: &Numbers<'_, Option<u32>>) {
+///   let _ = view.parts();
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use core::num::NonZeroU32;
+/// use grost_proto::numbers::Numbers;
+/// fn parts(view: &Numbers<'_, Option<NonZeroU32>>) {
+///   let _ = view.parts();
+/// }
+/// ```
+pub enum ThePartsOfAViewWithoutAZero {}
+
+/// An opaque value without its label. Without one an array of bytes is a list of numbers.
+///
+/// ```
+/// use grost_proto::{groto::Groto, shape::Encodable};
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<u128>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{groto::Groto, shape::Encodable};
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<[u8; 16]>();
+/// ```
+pub enum AnArrayWithoutItsLabel {}
+
+/// An enum whose numbers have 64 bits. A number of an enum has 32 at most.
+///
+/// ```
+/// use grost_proto::enumeration::Enum;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u32);
+/// impl Enum for Mine {
+///   type Repr = u32;
+///   const NAME: &'static str = "Mine";
+///   fn number(self) -> u32 {
+///     self.0
+///   }
+///   fn from_number(number: u32) -> Option<Self> {
+///     Some(Self(number))
+///   }
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::enumeration::Enum;
+/// #[derive(Clone, Copy)]
+/// struct Mine(u64);
+/// impl Enum for Mine {
+///   type Repr = u64;
+///   const NAME: &'static str = "Mine";
+///   fn number(self) -> u64 {
+///     self.0
+///   }
+///   fn from_number(number: u64) -> Option<Self> {
+///     Some(Self(number))
+///   }
+/// }
+/// ```
+pub enum AnEnumOfSixtyFourBits {}
+
+/// A float in a set, behind a type of a user's own that has an order. The schema says what may be an
+/// element, and it says so of the marker.
+///
+/// ```
+/// use grost_proto::{
+///   codec::{Encode, PartialEncode},
+///   context::{SizeCx, WriteCx},
+///   error::EncodeError,
+///   groto::{Groto, Out, encoding::Fixed32},
+///   marker::ScalarMarker,
+///   shape::{Encodable, Never, Selectable},
+/// };
+/// use std::collections::BTreeSet;
+/// type Float = ScalarMarker<f32, Fixed32>;
+/// #[derive(PartialEq, Eq, PartialOrd, Ord)]
+/// struct Ordered(u32);
+/// impl Selectable for Ordered {
+///   type Selector = ();
+///   type Null = Never;
+/// }
+/// impl Encode<Groto, Float> for Ordered {
+///   fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
+///     4
+///   }
+///   fn encode(&self, out: &mut Out<'_>, _: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+///     out.put(&self.0.to_le_bytes())
+///   }
+/// }
+/// impl PartialEncode<Groto, Float> for Ordered {
+///   fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, Groto>) -> usize {
+///     self.encoded_len(cx)
+///   }
+///   fn partial_encode(
+///     &self,
+///     _: &(),
+///     out: &mut Out<'_>,
+///     cx: &mut WriteCx<'_, Groto>,
+///   ) -> Result<(), EncodeError> {
+///     self.encode(out, cx)
+///   }
+/// }
+/// impl Encodable<Groto> for Ordered {
+///   type Value = Float;
+///   type Single = Float;
+///   type Element = Float;
+///   const STREAM_ELEMENT: Option<grost_proto::groto::WireType> = None;
+/// }
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<Vec<Ordered>>();
+/// encodable::<BTreeSet<u32>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{
+///   codec::{Encode, PartialEncode},
+///   context::{SizeCx, WriteCx},
+///   error::EncodeError,
+///   groto::{Groto, Out, encoding::Fixed32},
+///   marker::ScalarMarker,
+///   shape::{Encodable, Never, Selectable},
+/// };
+/// use std::collections::BTreeSet;
+/// type Float = ScalarMarker<f32, Fixed32>;
+/// #[derive(PartialEq, Eq, PartialOrd, Ord)]
+/// struct Ordered(u32);
+/// impl Selectable for Ordered {
+///   type Selector = ();
+///   type Null = Never;
+/// }
+/// impl Encode<Groto, Float> for Ordered {
+///   fn encoded_len(&self, _: &mut SizeCx<'_, Groto>) -> usize {
+///     4
+///   }
+///   fn encode(&self, out: &mut Out<'_>, _: &mut WriteCx<'_, Groto>) -> Result<(), EncodeError> {
+///     out.put(&self.0.to_le_bytes())
+///   }
+/// }
+/// impl PartialEncode<Groto, Float> for Ordered {
+///   fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, Groto>) -> usize {
+///     self.encoded_len(cx)
+///   }
+///   fn partial_encode(
+///     &self,
+///     _: &(),
+///     out: &mut Out<'_>,
+///     cx: &mut WriteCx<'_, Groto>,
+///   ) -> Result<(), EncodeError> {
+///     self.encode(out, cx)
+///   }
+/// }
+/// impl Encodable<Groto> for Ordered {
+///   type Value = Float;
+///   type Single = Float;
+///   type Element = Float;
+///   const STREAM_ELEMENT: Option<grost_proto::groto::WireType> = None;
+/// }
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<BTreeSet<Ordered>>();
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum AFloatInASet {}
+
+/// The marker of a float, where a label names the key of a map.
+///
+/// ```
+/// use grost_proto::marker::{StringMarker, key};
+/// const _: () = key::<StringMarker>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{groto::encoding::Fixed32, marker::{ScalarMarker, key}};
+/// const _: () = key::<ScalarMarker<f32, Fixed32>>();
+/// ```
+pub enum AFloatAsAKey {}
+
+/// A key that may be null.
+///
+/// ```
+/// use grost_proto::{groto::Groto, shape::Shape};
+/// use std::collections::BTreeMap;
+/// fn every_shape<T: Shape<Groto>>() {}
+/// every_shape::<BTreeMap<u32, Option<u32>>>();
+/// ```
+///
+/// ```compile_fail,E0271
+/// use grost_proto::{groto::Groto, shape::Shape};
+/// use std::collections::BTreeMap;
+/// fn every_shape<T: Shape<Groto>>() {}
+/// every_shape::<BTreeMap<Option<u32>, u32>>();
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum AKeyThatMayBeNull {}
+
+/// An encoding that has no wire type, in front of a field. `u8` is one byte in a list, and a varint
+/// behind an identifier.
+///
+/// ```
+/// use grost_proto::{groto::{encoding::Varint, field::Head}, marker::ScalarMarker};
+/// const HEAD: Head = Head::field::<ScalarMarker<u8, Varint>>(1);
+/// assert_eq!(HEAD.as_bytes().len(), 1);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{groto::{encoding::Fixed8, field::Head}, marker::ScalarMarker};
+/// const HEAD: Head = Head::field::<ScalarMarker<u8, Fixed8>>(1);
+/// assert_eq!(HEAD.as_bytes().len(), 1);
+/// ```
+pub enum AFieldOfOneByte {}
+
+/// The tag 0.
+///
+/// ```
+/// use grost_proto::{groto::field::Head, marker::StringMarker};
+/// const HEAD: Head = Head::field::<StringMarker>(1);
+/// assert_eq!(HEAD.as_bytes().len(), 1);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{groto::field::Head, marker::StringMarker};
+/// const HEAD: Head = Head::field::<StringMarker>(0);
+/// assert_eq!(HEAD.as_bytes().len(), 1);
+/// ```
+pub enum ATagOfZero {}
+
+/// The fields of a selector in another order than that of their places. Its bytes would hold what is
+/// wanted of one field in the place of another's.
+///
+/// ```
+/// grost_proto::message_selector! {
+///   /// Of a message with two fields.
+///   pub MineSelector [] MineIndex 1 {
+///     a want_a set_a: () = A 0,
+///     b want_b set_b: () = B 1,
+///   }
+/// }
+/// ```
+///
+/// ```compile_fail,E0080
+/// grost_proto::message_selector! {
+///   /// Of a message with two fields.
+///   pub MineSelector [] MineIndex 1 {
+///     b want_b set_b: () = B 1,
+///     a want_a set_a: () = A 0,
+///   }
+/// }
+/// ```
+pub enum PlacesThatDoNotAscend {}
+
+/// A field at the place that stands for what a later version adds.
+///
+/// ```
+/// grost_proto::message_selector! {
+///   /// Of a message whose one field has the seventh place.
+///   pub MineSelector [] MineIndex 1 {
+///     a want_a set_a: () = A 6,
+///   }
+/// }
+/// ```
+///
+/// ```compile_fail,E0080
+/// grost_proto::message_selector! {
+///   /// Of a message whose one field has the eighth place.
+///   pub MineSelector [] MineIndex 1 {
+///     a want_a set_a: () = A 7,
+///   }
+/// }
+/// ```
+pub enum NoBitBehindTheLastPlace {}
+
+/// A set of places without a byte. It has no bit for what a later version adds.
+///
+/// ```
+/// grost_proto::message_selector! {
+///   /// Of a message without fields.
+///   pub MineSelector [] MineIndex 1 {}
+/// }
+/// ```
+///
+/// ```compile_fail,E0080
+/// grost_proto::message_selector! {
+///   /// Of a message without fields.
+///   pub MineSelector [] MineIndex 0 {}
+/// }
+/// ```
+pub enum ASetOfNoPlaces {}
+
+/// A field whose record is left where it stands. The loop would read its value as the records behind it.
+///
+/// ```
+/// use grost_proto::{
+///   context::DecodeCx,
+///   error::DecodeError,
+///   groto::{Groto, Reader, field::{Form, read_fields}},
+/// };
+/// grost_proto::message_selector! {
+///   /// Of a message with one field.
+///   MineSelector [] MineIndex 1 { a want_a set_a: () = A 0 }
+/// }
+/// fn read(r: &mut Reader<'_>, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
+///   read_fields::<1, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use grost_proto::{
+///   context::DecodeCx,
+///   error::DecodeError,
+///   groto::{Groto, Reader, field::{Form, read_fields}},
+/// };
+/// grost_proto::message_selector! {
+///   /// Of a message with one field.
+///   MineSelector [] MineIndex 1 { a want_a set_a: () = A 0 }
+/// }
+/// fn read(r: &mut Reader<'_>, cx: &mut DecodeCx<'_, Groto>) -> Result<(), DecodeError> {
+///   read_fields::<1, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, _| Ok(()))
+/// }
+/// ```
+pub enum ARecordThatNobodyReads {}
+
+/// A container that does not say how a second record adds to it, and would let go of the first.
+///
+/// ```
+/// use grost_proto::{
+///   codec::Decode,
+///   context::DecodeCx,
+///   error::DecodeError,
+///   groto::{Context, Groto, Reader, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+/// };
+/// type Numbers = ListMarker<ScalarMarker<u32, Fixed32>>;
+/// struct Mine(Vec<u32>);
+/// impl<'de> Decode<'de, Groto, Numbers> for Mine {
+///   fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+///     <Vec<u32> as Decode<'de, Groto, Numbers>>::decode(r, cx).map(Self)
+///   }
+///   fn merge(self, r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+///     <Vec<u32> as Decode<'de, Groto, Numbers>>::merge(self.0, r, cx).map(Self)
+///   }
+/// }
+/// let context = Context::default();
+/// let (r, cx) = (&mut Reader::new(&[5, 1, 7, 0, 0, 0]), &mut DecodeCx::new(&context));
+/// Mine(vec![1]).merge(r, cx).unwrap();
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{
+///   codec::Decode,
+///   context::DecodeCx,
+///   error::DecodeError,
+///   groto::{Context, Groto, Reader, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+/// };
+/// type Numbers = ListMarker<ScalarMarker<u32, Fixed32>>;
+/// struct Mine(Vec<u32>);
+/// impl<'de> Decode<'de, Groto, Numbers> for Mine {
+///   fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+///     <Vec<u32> as Decode<'de, Groto, Numbers>>::decode(r, cx).map(Self)
+///   }
+/// }
+/// let context = Context::default();
+/// let (r, cx) = (&mut Reader::new(&[5, 1, 7, 0, 0, 0]), &mut DecodeCx::new(&context));
+/// Mine(vec![1]).merge(r, cx).unwrap();
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum AContainerThatForgetsItsFirstRecord {}
+
+/// Too few words for the places of a message. A container at the last of them would have no bit.
+///
+/// ```
+/// use grost_proto::{
+///   context::DecodeCx,
+///   error::DecodeError,
+///   groto::{Context, Groto, Reader, field::{Form, read_fields}},
+/// };
+/// grost_proto::message_selector! {
+///   /// Of a message whose one field has the place 64.
+///   MineSelector [] MineIndex 9 { a want_a set_a: () = A 64 }
+/// }
+/// let context = Context::default();
+/// let (r, cx) = (&mut Reader::new(&[]), &mut DecodeCx::<Groto>::new(&context));
+/// read_fields::<2, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
+///   .unwrap();
+/// ```
+///
+/// ```compile_fail,E0080
+/// use grost_proto::{
+///   context::DecodeCx,
+///   error::DecodeError,
+///   groto::{Context, Groto, Reader, field::{Form, read_fields}},
+/// };
+/// grost_proto::message_selector! {
+///   /// Of a message whose one field has the place 64.
+///   MineSelector [] MineIndex 9 { a want_a set_a: () = A 64 }
+/// }
+/// let context = Context::default();
+/// let (r, cx) = (&mut Reader::new(&[]), &mut DecodeCx::<Groto>::new(&context));
+/// read_fields::<1, _>(r, cx, |_| Some((MineIndex::A, Form::Value)), |_, record| record.skip())
+///   .unwrap();
+/// ```
+pub enum APlaceWithoutABit {}
+
+/// Tags that do not ascend. A null element would not be found, and a list would be one shorter.
+///
+/// ```
+/// const TAGS: &[u32] = grost_proto::shape::ascending(&[1, 2, 16]);
+/// assert_eq!(TAGS.len(), 3);
+/// ```
+///
+/// ```compile_fail,E0080
+/// const TAGS: &[u32] = grost_proto::shape::ascending(&[1, 16, 2]);
+/// assert_eq!(TAGS.len(), 3);
+/// ```
+pub enum TagsThatDoNotAscend {}
