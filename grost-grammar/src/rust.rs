@@ -55,7 +55,7 @@ fn take_apart(input: &DeriveInput, refusals: &mut Vec<Refusal<Span>>) -> Item {
   let params: Vec<String> = input
     .generics
     .type_params()
-    .map(|param| param.ident.to_string())
+    .map(|param| plain(&param.ident))
     .collect();
   let lifetimes = input
     .generics
@@ -415,7 +415,7 @@ fn parameter(ty: &Type, params: &[String]) -> Option<String> {
       let projected = path
         .segments
         .last()
-        .is_some_and(|last| last.ident == "NonNull");
+        .is_some_and(|last| plain(&last.ident) == "NonNull");
       if projected {
         parameter(&qself.ty, params)
       } else {
@@ -427,10 +427,10 @@ fn parameter(ty: &Type, params: &[String]) -> Option<String> {
     }) if path.leading_colon.is_none() => {
       let mut segments = path.segments.iter();
       let first = segments.next()?;
-      let named = params.contains(&first.ident.to_string()) && first.arguments.is_none();
+      let named = params.contains(&plain(&first.ident)) && first.arguments.is_none();
       let whole = match segments.next() {
         None => true,
-        Some(next) => next.ident == "NonNull" && segments.next().is_none(),
+        Some(next) => plain(&next.ident) == "NonNull" && segments.next().is_none(),
       };
       (named && whole).then(|| plain(&first.ident))
     }
@@ -859,7 +859,7 @@ pub(crate) fn mentions_param(ty: &Type, param: &Ident) -> bool {
         && path
           .segments
           .first()
-          .is_some_and(|first| first.ident == *param && first.arguments.is_none())
+          .is_some_and(|first| plain(&first.ident) == plain(param) && first.arguments.is_none())
       {
         return true;
       }

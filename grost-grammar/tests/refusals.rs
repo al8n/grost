@@ -1598,6 +1598,22 @@ fn allocator_and_needs_refusals() {
       "`T` is a type parameter. `needs(..)` names concrete field types, not parameters of this type",
     ],
   );
+  check(
+    "#[grost(allocator, needs(«r#A»))] struct S<A> { #[grost(tag = 1)] x: u32 }",
+    &[
+      "`A` is a type parameter. `needs(..)` names concrete field types, not parameters of this type",
+    ],
+  );
+  check(
+    "#[grost(allocator, needs(«r#T»::r#NonNull))] struct S<T> { #[grost(tag = 1)] x: u32 }",
+    &[
+      "`T` is a type parameter. `needs(..)` names concrete field types, not parameters of this type",
+    ],
+  );
+  check(
+    "#[grost(allocator = «r#A»)] struct S<A> { #[grost(tag = 1)] x: u32 }",
+    &[unused_field],
+  );
 
   // Schema `type_words` rejects `allocator` and `needs` as unknown words.
   for name in ["allocator", "needs"] {
