@@ -2530,3 +2530,113 @@ fn new_containers_in_arena_and_oom_sweeps() {
     assert_eq!(&*arc_u32_merged, &[1, 2, 3, 4, 1, 2, 3, 4]);
   }
 }
+
+/// Three-state `vitrina::Presence` fields take zero heap memory for `Absent` and `Null`, and take
+/// their allocator's memory for `Value`, answering `OutOfMemory` on every refused allocation.
+#[test]
+fn presence_under_an_allocator() {
+  use grost_proto::{
+    groto::{
+      Key,
+      field::{Form, Head, leaf_form, list_form, read_fields, with_null},
+      stream::StreamIds,
+    },
+    marker::NullMarker,
+    selector::Place,
+  };
+  use vitrina::Presence;
+
+  #[derive(Clone, Copy)]
+  enum Field {
+    Bio,
+    Marks,
+  }
+  impl From<Field> for u32 {
+    fn from(f: Field) -> Self {
+      match f {
+        Field::Bio => 0,
+        Field::Marks => 1,
+      }
+    }
+  }
+  impl Place for Field {
+    const PLACES: u32 = 2;
+  }
+
+  type NullU32 = NullMarker<SingleOf<u32>>;
+  type MarksPacked = ListMarker<NullMarker<<u32 as Encodable<Groto>>::Element>>;
+  const BIO_HEAD: Head = Head::field::<StringMarker>(2);
+  const MARKS_IDS: StreamIds = StreamIds::list::<NullU32>(7);
+
+  let field_of = |key: Key| -> Option<(Field, Form)> {
+    match key.tag() {
+      2 => with_null(key, leaf_form::<StringMarker>(key)).map(|f| (Field::Bio, f)),
+      7 => with_null(key, list_form::<NullU32>(key)).map(|f| (Field::Marks, f)),
+      _ => None,
+    }
+  };
+
+  let context = Context::default();
+
+  // `Absent` and `Null` ask neither the arena nor the global heap for any byte.
+  for wire in [&[][..], &[0x17, 0x01, 0x00, 0x3f, 0x01, 0x00]] {
+    let arena = Arena::granting(0);
+    let (bio, marks) = without_heap(|| {
+      let mut bio = Presence::<Utf8Bytes<&Arena>>::Absent;
+      let mut marks = Presence::<Vec<Option<u32>, &Arena>>::Absent;
+      read_fields::<1, _, _>(
+        &mut Reader::new(wire),
+        &mut DecodeCx::<Groto, _>::new_in(&context, &arena),
+        field_of,
+        |field, record| match field {
+          Field::Bio => record.presence_value::<StringMarker, _>(&mut bio),
+          Field::Marks => {
+            record.presence_list::<MarksPacked, NullU32, _, _>(&MARKS_IDS, &mut marks)
+          }
+        },
+      )
+      .expect("absent or null");
+      (bio, marks)
+    });
+    assert_eq!(arena.asked(), 0);
+    if wire.is_empty() {
+      assert!(bio.is_absent() && marks.is_absent());
+    } else {
+      assert!(bio.is_null() && marks.is_null());
+    }
+  }
+
+  // `Value` with a heap-backed text (>30 bytes) and a streamed list of nullable `u32`s: every
+  // refused allocation returns `OutOfMemory` cleanly without touching the global heap.
+  let mut wire = Vec::new();
+  wire.extend_from_slice(BIO_HEAD.as_bytes());
+  wire.push(LONG.len() as u8);
+  wire.extend_from_slice(LONG.as_bytes());
+  // Tag 7 streamed: `[Some(1), None, Some(300)]`.
+  wire.extend_from_slice(&[0x38, 0x01, 0x3f, 0x02, 0x00, 0x38, 0xac, 0x02]);
+
+  refusals!(
+    "presence_bio_and_marks",
+    |alloc| {
+      let mut bio = Presence::<Utf8Bytes<_>>::Absent;
+      let mut marks = Presence::<Vec<Option<u32>, _>>::Absent;
+      read_fields::<1, _, _>(
+        &mut Reader::new(&wire),
+        &mut DecodeCx::<Groto, _>::new_in(&context, alloc),
+        field_of,
+        |field, record| match field {
+          Field::Bio => record.presence_value::<StringMarker, _>(&mut bio),
+          Field::Marks => {
+            record.presence_list::<MarksPacked, NullU32, _, _>(&MARKS_IDS, &mut marks)
+          }
+        },
+      )?;
+      (bio, marks)
+    },
+    |made| {
+      let (bio, marks) = made;
+      matches!(bio, Presence::Value(ref s) if s.as_str() == LONG)
+        && matches!(marks, Presence::Value(ref v) if v.as_slice() == [Some(1), None, Some(300)])
+    }
+  );
+}

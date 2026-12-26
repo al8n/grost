@@ -17,6 +17,7 @@ pub mod comment;
 pub mod event;
 pub mod fill;
 pub mod page;
+pub mod patch;
 pub mod price;
 pub mod sample;
 pub mod scalars;
@@ -81,6 +82,10 @@ impl<A: Allocator> Nullness<Scope> for trade::Trade<A> {
 }
 
 impl<A: Allocator> Nullness<Scope> for bookmark::Bookmark<A> {
+  type NonNull = Self;
+}
+
+impl<A: Allocator> Nullness<Scope> for patch::Patch<A> {
   type NonNull = Self;
 }
 

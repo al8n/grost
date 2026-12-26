@@ -244,3 +244,20 @@ pub enum APartialTradeInAnArenaHasNoComplete {}
 /// let _: PartialTrade<&'static Global> = empty();
 /// ```
 pub enum ADefaultTradeInAnArena {}
+
+/// `vitrina::Presence<T>` stands at a field and cannot fill a generic parameter of `Page<T>`.
+///
+/// ```
+/// use grost_family::page::Page;
+/// use grost_proto::{groto::Groto, shape::Shape};
+/// fn every_shape<T: Shape<Groto>>() {}
+/// every_shape::<Page<Option<u32>>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_family::page::Page;
+/// use grost_proto::{groto::Groto, shape::Shape};
+/// fn every_shape<T: Shape<Groto>>() {}
+/// every_shape::<Page<vitrina::Presence<u32>>>();
+/// ```
+pub enum APageOfPresences {}

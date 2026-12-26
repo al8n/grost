@@ -31,6 +31,7 @@ use crate::{
 };
 
 mod marked;
+mod presence;
 mod properties;
 
 /// The bytes that hexadecimal digits stand for, with any spaces between.
