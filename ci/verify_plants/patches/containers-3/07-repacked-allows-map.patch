@@ -1,0 +1,14 @@
+diff --git a/grost-proto/src/marker.rs b/grost-proto/src/marker.rs
+--- a/grost-proto/src/marker.rs
++++ b/grost-proto/src/marker.rs
+@@ -270,6 +270,10 @@ impl<M: WithPacked<W>, W> Repacked<W> for SetMarker<M> {
+   type Out = SetMarker<M::Out>;
+ }
+ 
++impl<K: WithPacked<W>, V: WithPacked<W>, W> Repacked<W> for MapMarker<K, V> {
++  type Out = MapMarker<K::Out, V::Out>;
++}
++
+ impl<M: Repacked<W>, W> Repacked<W> for NullMarker<M> {
+   type Out = NullMarker<M::Out>;
+ }

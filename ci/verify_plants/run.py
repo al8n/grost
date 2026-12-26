@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Verify all 46 allocator and container plant patches in a single CI pass.
+"""Verify all 53 allocator and container plant patches in a single CI pass.
 
 Runs baseline control tests first under `-Dwarnings`, then applies each patch
 in isolation, verifies it is caught in its expected mode (`runtime`,
 `runtime_or_abort`, `doctest`, or `compile_fail`), always reverts the working
-tree, and writes a 46-row Markdown verdict table to stdout and
+tree, and writes a 53-row Markdown verdict table to stdout and
 `$GITHUB_STEP_SUMMARY`.
 """
 
@@ -431,6 +431,56 @@ PLANTS: tuple[Plant, ...] = (
         ("-p", "grost-family", "--lib"),
         "tests::defaults::defaults_hand_derived_vectors_and_four_shapes",
     ),
+    # Group 7: containers-3 (7 patches)
+    Plant(
+        "containers-3",
+        "01-via-decode-wrong-error-offset.patch",
+        "runtime",
+        ("-p", "grost-proto", "--all-features", "--lib"),
+        "proxy::tests::core_only_proxy_via_and_leaf_vectors",
+    ),
+    Plant(
+        "containers-3",
+        "02-leaf-always-every-pattern.patch",
+        "runtime",
+        ("-p", "grost-proto", "--all-features", "--lib"),
+        "proxy::tests::heap_tests::leaf_newtype_four_shapes_and_options",
+    ),
+    Plant(
+        "containers-3",
+        "03-leaf-ignores-repr-every-pattern.patch",
+        "runtime",
+        ("-p", "grost-proto", "--all-features", "--lib"),
+        "proxy::tests::core_only_proxy_via_and_leaf_vectors",
+    ),
+    Plant(
+        "containers-3",
+        "04-nullable-of-always-present.patch",
+        "runtime",
+        ("-p", "grost-proto", "--all-features", "--lib"),
+        "proxy::tests::heap_tests::nested_foreign_writers_and_sinks",
+    ),
+    Plant(
+        "containers-3",
+        "05-with-wire-allows-fixed32-on-u64.patch",
+        "doctest",
+        ("-p", "grost-proto", "--all-features"),
+        "refusals::AnUnsupportedWireOption",
+    ),
+    Plant(
+        "containers-3",
+        "06-with-packed-allows-u8-varint.patch",
+        "doctest",
+        ("-p", "grost-proto", "--all-features"),
+        "refusals::AnUnsupportedPackedOption",
+    ),
+    Plant(
+        "containers-3",
+        "07-repacked-allows-map.patch",
+        "doctest",
+        ("-p", "grost-proto", "--all-features"),
+        "refusals::AMapRepackedAtFieldLevel",
+    ),
 )
 
 
@@ -708,7 +758,7 @@ def main() -> int:
         p.relative_to(patches_dir).as_posix() for p in patches_dir.rglob("*.patch")
     )
     table_patches = sorted(p.rel_path for p in PLANTS)
-    if len(PLANTS) != 46 or disk_patches != table_patches:
+    if len(PLANTS) != 53 or disk_patches != table_patches:
         print(
             f"ERROR: patch inventory mismatch (table={len(PLANTS)}, disk={len(disk_patches)})",
             file=sys.stderr,
@@ -723,7 +773,7 @@ def main() -> int:
 
     print("=== Step 1: Baseline controls (unpatched tree, -Dwarnings) ===")
     control_lines: list[str] = [
-        "## Verify All 46 Plant Patches",
+        "## Verify All 53 Plant Patches",
         "",
         "### Baseline Controls (`-Dwarnings`)",
         "",
@@ -756,14 +806,14 @@ def main() -> int:
         append_summary(md)
         return 1
 
-    print("\n=== Step 2: Verifying all 46 plant patches ===")
+    print("\n=== Step 2: Verifying all 53 plant patches ===")
     last_seen: dict[pathlib.Path, int] = {}
     rows: list[ResultRow] = []
     for idx, plant in enumerate(PLANTS, 1):
         row = verify_plant(idx, plant, root, patches_dir, env, last_seen)
         rows.append(row)
         tag = "CAUGHT" if (row.applies and row.caught) else "FAILED"
-        print(f"  [{idx:02d}/46] {plant.rel_path} ({plant.mode}) -> {tag} ({row.elapsed:.1f}s): {row.detail}")
+        print(f"  [{idx:02d}/53] {plant.rel_path} ({plant.mode}) -> {tag} ({row.elapsed:.1f}s): {row.detail}")
 
     caught_count = sum(1 for r in rows if r.applies and r.caught)
     total_elapsed = time.monotonic() - start_all
@@ -771,7 +821,7 @@ def main() -> int:
     md_lines = [
         *control_lines,
         "",
-        f"### Plant Patch Matrix ({caught_count}/46 caught in {total_elapsed:.1f}s)",
+        f"### Plant Patch Matrix ({caught_count}/53 caught in {total_elapsed:.1f}s)",
         "",
         "| # | Group | Patch | Applies | Mode | Caught? | Catching Test / Error |",
         "|---:|---|---|---|---|---|---|",
@@ -785,7 +835,7 @@ def main() -> int:
     md_lines.append("")
     md_lines.append(
         f"**Summary:** {len(CONTROLS)}/{len(CONTROLS)} baseline controls passed; "
-        f"**{caught_count}/46** plant patches applied cleanly and were caught."
+        f"**{caught_count}/53** plant patches applied cleanly and were caught."
     )
     md = "\n".join(md_lines) + "\n"
     print("\n" + md)

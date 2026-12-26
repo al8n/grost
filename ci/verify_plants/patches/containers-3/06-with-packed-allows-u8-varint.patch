@@ -1,0 +1,11 @@
+diff --git a/grost-proto/src/groto/encoding.rs b/grost-proto/src/groto/encoding.rs
+--- a/grost-proto/src/groto/encoding.rs
++++ b/grost-proto/src/groto/encoding.rs
+@@ -71,6 +71,7 @@ macro_rules! with_packed {
+ }
+ 
+ with_packed! {
++  u8 => [Varint];
+   u16 => [Varint, Fixed16];
+   i16 => [Varint, Fixed16];
+   u32 => [Varint, Fixed32];

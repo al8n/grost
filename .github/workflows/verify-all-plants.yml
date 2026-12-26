@@ -40,5 +40,5 @@ jobs:
             ${{ runner.os }}-test-stable-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
-      - name: Verify all 46 plant patches
+      - name: Verify all 53 plant patches
         run: python3 -Bu ci/verify_plants/run.py

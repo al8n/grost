@@ -1,0 +1,14 @@
+diff --git a/grost-proto/src/proxy.rs b/grost-proto/src/proxy.rs
+--- a/grost-proto/src/proxy.rs
++++ b/grost-proto/src/proxy.rs
+@@ -222,8 +222,9 @@ impl<'de, F, M, P, A> Decode<'de, F, M, A> for Via<P, P::For>
+   fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>) -> Result<Self, DecodeError> {
+     let at = F::offset(r);
+     let repr = <P::Repr as Decode<'de, F, M, A>>::decode(r, cx)?;
++    let _ = at;
+     let value = P::from_repr(repr)
+-      .map_err(|rejected| DecodeError::new(DecodeErrorKind::Rejected(rejected), at))?;
++      .map_err(|rejected| DecodeError::new(DecodeErrorKind::Rejected(rejected), F::offset(r)))?;
+     Ok(Self::new(value))
+   }
+ 
