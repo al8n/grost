@@ -74,7 +74,7 @@ jobs:
       - name: cargo clippy --workspace --all-features --all-targets
         run: cargo clippy --workspace --all-features --all-targets -- -D warnings
 
-  # Every combination of the features: neither tier, `alloc`, `std`, and both.
+  # Neither tier, every single feature, and every pair of features (`--all-features` runs below).
   test:
     name: test (${{ matrix.toolchain }})
     strategy:
@@ -108,8 +108,8 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
-      - name: cargo hack test --workspace --feature-powerset
-        run: cargo hack test --workspace --feature-powerset --keep-going
+      - name: cargo hack test --workspace --feature-powerset --depth 2
+        run: cargo hack test --workspace --feature-powerset --depth 2 --keep-going
       # An example that must not compile is compared by the code of its error. These are the words that
       # somebody reads who asks a borrow for more than it has, or a type for another allocator than its own.
       - name: What the compiler says about a borrow and about an allocator
@@ -128,6 +128,7 @@ jobs:
           every other reference points to a value that no input holds
           does not live long enough
           here its memory would come from
+          without a label an array of bytes is a list
           END
       # The profile that users ship. A suite that runs in debug alone cannot see where the two differ.
       - name: cargo test --workspace --release --all-features

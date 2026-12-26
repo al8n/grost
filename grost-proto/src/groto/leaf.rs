@@ -11,10 +11,14 @@ mod bytes_crate;
 mod cower;
 mod enumeration;
 mod float;
+#[cfg(feature = "half_2")]
+mod half;
 mod integer;
 mod packed;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;
 mod text;
+#[cfg(feature = "uuid_1")]
+mod uuid;
 
 pub use enumeration::{enum_decode, enum_encode, enum_encoded_len};

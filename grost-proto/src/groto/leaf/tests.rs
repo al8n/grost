@@ -990,3 +990,91 @@ fn cower_texts_and_bytes() {
   let borrowed_only: CowerCow<'_, [u8], BorrowedPolicy> = CowerCow::borrowed(b"hi");
   assert_eq!(written::<BytesMarker, _>(&borrowed_only), [2, b'h', b'i']);
 }
+
+#[cfg(feature = "half_2")]
+#[test]
+fn half_floats() {
+  use half_2::f16;
+
+  use crate::groto::encoding::{Fixed16, Varint};
+
+  // Singular encoding: varint of the 16 IEEE 754 bits.
+  same(f16::from_f32(0.0), &[0x00]);
+  same(f16::from_f32(-0.0), &[0x80, 0x80, 0x02]);
+  same(f16::from_f32(1.5), &[0x80, 0x7c]);
+  same(f16::from_f32(-1.0), &[0x80, 0xf8, 0x02]);
+
+  // All 16-bit NaN payloads survive round-trip verbatim.
+  let nan = f16::from_bits(0xffff);
+  assert_eq!(
+    written::<ScalarMarker<f16, Varint>, _>(&nan),
+    [0xff, 0xff, 0x03]
+  );
+  let decoded = read::<ScalarMarker<f16, Varint>, f16>(&[0xff, 0xff, 0x03]).unwrap();
+  assert_eq!(decoded.to_bits(), 0xffff);
+  assert_eq!(written::<ScalarMarker<f16, Fixed16>, _>(&nan), [0xff, 0xff]);
+  let decoded_packed = read::<ScalarMarker<f16, Fixed16>, f16>(&[0xff, 0xff]).unwrap();
+  assert_eq!(decoded_packed.to_bits(), 0xffff);
+
+  // Values above 65,535 are refused as integer overflow.
+  assert_eq!(
+    read::<ScalarMarker<f16, Varint>, f16>(&[0x80, 0x80, 0x04]),
+    Err((DecodeErrorKind::IntegerOverflow, 0))
+  );
+
+  // Packed lists hold 2-byte little-endian elements; nullable lists hold zero null slots.
+  same(
+    vec![f16::from_f32(1.5), f16::from_f32(-1.0)],
+    &[0x05, 0x02, 0x00, 0x3e, 0x00, 0xbc],
+  );
+  same(
+    vec![Some(f16::from_f32(1.5)), None],
+    &[0x06, 0x05, 0x01, 0x00, 0x3e, 0x00, 0x00],
+  );
+
+  // Borrowed number view reads without copying and exposes exact elements.
+  let packed = [0x05, 0x02, 0x00, 0x3e, 0x00, 0xbc];
+  let view = borrow::<Vec<f16>>(&packed, 0).unwrap();
+  assert_eq!(view.len(), 2);
+  assert_eq!(view.get(0).map(f16::to_bits), Some(0x3e00));
+  assert_eq!(view.get(1).map(f16::to_bits), Some(0xbc00));
+}
+
+#[cfg(feature = "uuid_1")]
+#[test]
+fn uuids() {
+  use std::collections::{BTreeMap, BTreeSet};
+
+  use uuid_1::Uuid;
+
+  use crate::groto::{encoding::Fixed128, field::Head};
+
+  const RAW: [u8; 16] = [
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+  ];
+  let uuid = Uuid::from_bytes(RAW);
+
+  // Exact byte order, never byte-swapped.
+  same(uuid, &RAW);
+  assert_eq!(
+    Head::field::<ScalarMarker<Uuid, Fixed128>>(9).as_bytes(),
+    &[0x4c]
+  );
+
+  let mut packed_list = vec![0x11, 0x01];
+  packed_list.extend_from_slice(&RAW);
+  same(vec![uuid], &packed_list);
+
+  // UUID is a valid map key and set member.
+  same(BTreeSet::from([uuid]), &packed_list);
+  let mut packed_map = vec![0x15, 0x01];
+  packed_map.extend_from_slice(&RAW);
+  packed_map.extend_from_slice(&7_u32.to_le_bytes());
+  same(BTreeMap::from([(uuid, 7_u32)]), &packed_map);
+
+  // Truncated input is refused.
+  assert_eq!(
+    read::<ScalarMarker<Uuid, Fixed128>, Uuid>(&RAW[..15]),
+    Err((DecodeErrorKind::UnexpectedEnd, 0))
+  );
+}

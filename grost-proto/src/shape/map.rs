@@ -2,11 +2,9 @@ use std::{collections::BTreeMap, vec::Vec};
 
 use crate::{
   alloc::{Allocator, Global},
-  codec::{
-    Decode, EachEntry, Encode, Grow, Pairs, PartialDecode, PartialEncode, PutEntry, Select, Whole,
-  },
-  context::{DecodeCx, Flags, SizeCx, WriteCx},
-  error::{CompleteError, DecodeError, DecodeErrorKind, Edited, EncodeError},
+  codec::{Decode, EachEntry, Grow, Pairs, PartialDecode, PutEntry},
+  context::{DecodeCx, Flags},
+  error::{CompleteError, DecodeError, DecodeErrorKind, Edited},
   flavor::Flavor,
   limits::Budget,
   marker::{KeyMarker, MapMarker, Wire},
@@ -21,54 +19,62 @@ use crate::{
 /// is the parameter for its allocator, with a comma in front, where it has one.
 macro_rules! written_map {
   ([$($alloc:tt)*] $ty:ty, |$map:ident| $iter:expr) => {
-    impl<F, KM, VM, K, V $($alloc)*> Encode<F, MapMarker<KM, VM>> for $ty
+    impl<F, KM, VM, K, V $($alloc)*> $crate::codec::Encode<F, $crate::marker::MapMarker<KM, VM>>
+      for $ty
     where
-      F: Flavor,
-      KM: Wire<F>,
-      VM: Wire<F>,
-      K: Encode<F, KM>,
-      V: Encode<F, VM>,
+      F: $crate::flavor::Flavor,
+      KM: $crate::marker::Wire<F>,
+      VM: $crate::marker::Wire<F>,
+      K: $crate::codec::Encode<F, KM>,
+      V: $crate::codec::Encode<F, VM>,
     {
-      fn encoded_len(&self, cx: &mut SizeCx<'_, F>) -> usize {
+      fn encoded_len(&self, cx: &mut $crate::context::SizeCx<'_, F>) -> usize {
         let $map = self;
-        F::map_len::<KM, VM, K, V, _, _>($iter, &Whole, cx)
+        F::map_len::<KM, VM, K, V, _, _>($iter, &$crate::codec::Whole, cx)
       }
 
       fn encode(
         &self,
         out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
+        cx: &mut $crate::context::WriteCx<'_, F>,
+      ) -> ::core::result::Result<(), $crate::error::EncodeError> {
         let $map = self;
-        F::write_map::<KM, VM, K, V, _, _>($iter, &Whole, out, cx)
+        F::write_map::<KM, VM, K, V, _, _>($iter, &$crate::codec::Whole, out, cx)
       }
     }
 
-    impl<F, KM, VM, K, V $($alloc)*> PartialEncode<F, MapMarker<KM, VM>> for $ty
+    impl<F, KM, VM, K, V $($alloc)*>
+      $crate::codec::PartialEncode<F, $crate::marker::MapMarker<KM, VM>> for $ty
     where
-      F: Flavor,
-      KM: Wire<F>,
-      VM: Wire<F>,
-      K: Encode<F, KM>,
-      V: PartialEncode<F, VM>,
+      F: $crate::flavor::Flavor,
+      KM: $crate::marker::Wire<F>,
+      VM: $crate::marker::Wire<F>,
+      K: $crate::codec::Encode<F, KM>,
+      V: $crate::codec::PartialEncode<F, VM>,
     {
-      fn partial_encoded_len(&self, sel: &VM::Selector, cx: &mut SizeCx<'_, F>) -> usize {
+      fn partial_encoded_len(
+        &self,
+        sel: &VM::Selector,
+        cx: &mut $crate::context::SizeCx<'_, F>,
+      ) -> usize {
         let $map = self;
-        F::map_len::<KM, VM, K, V, _, _>($iter, &Select(sel), cx)
+        F::map_len::<KM, VM, K, V, _, _>($iter, &$crate::codec::Select(sel), cx)
       }
 
       fn partial_encode(
         &self,
         sel: &VM::Selector,
         out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
+        cx: &mut $crate::context::WriteCx<'_, F>,
+      ) -> ::core::result::Result<(), $crate::error::EncodeError> {
         let $map = self;
-        F::write_map::<KM, VM, K, V, _, _>($iter, &Select(sel), out, cx)
+        F::write_map::<KM, VM, K, V, _, _>($iter, &$crate::codec::Select(sel), out, cx)
       }
     }
   };
 }
+#[cfg(feature = "std")]
+pub(crate) use written_map;
 written_map!([] BTreeMap<K, V>, |map| map.iter());
 written_map!([, A: Allocator] Vec<(K, V), A>, |map| map
   .iter()

@@ -1,85 +1,92 @@
-use crate::{
-  codec::{EachRef, Encode, PartialEncode, Select, Whole},
-  context::{SizeCx, WriteCx},
-  error::EncodeError,
-  flavor::Flavor,
-  marker::{ListMarker, Wire},
-  shape::{Encodable, Never, Selectable},
-};
-
 /// What is written as a list. The type needs `iter`. `$alloc` is the parameter for its allocator,
 /// with a comma in front, where it has one.
 macro_rules! list {
   ([$($alloc:tt)*] $ty:ty) => {
-    impl<T: Selectable $($alloc)*> Selectable for $ty {
+    impl<T: $crate::shape::Selectable $($alloc)*> $crate::shape::Selectable for $ty {
       type Selector = T::Selector;
-      type Null = Never;
+      type Null = $crate::shape::Never;
     }
 
-    impl<F: Flavor, T: Encodable<F> $($alloc)*> Encodable<F> for $ty {
-      type Value = ListMarker<<T as Encodable<F>>::Element>;
-      type Single = ListMarker<<T as Encodable<F>>::Element>;
-      type Element = ListMarker<<T as Encodable<F>>::Element>;
-      const STREAM_ELEMENT: Option<F::WireType> =
-        <<T as Encodable<F>>::Single as Wire<F>>::WIRE_TYPE;
+    impl<F: $crate::flavor::Flavor, T: $crate::shape::Encodable<F> $($alloc)*>
+      $crate::shape::Encodable<F> for $ty
+    {
+      type Value = $crate::marker::ListMarker<<T as $crate::shape::Encodable<F>>::Element>;
+      type Single = $crate::marker::ListMarker<<T as $crate::shape::Encodable<F>>::Element>;
+      type Element = $crate::marker::ListMarker<<T as $crate::shape::Encodable<F>>::Element>;
+      const STREAM_ELEMENT: ::core::option::Option<F::WireType> =
+        <<T as $crate::shape::Encodable<F>>::Single as $crate::marker::Wire<F>>::WIRE_TYPE;
     }
 
-    impl<F: Flavor, M: Wire<F>, T: Encode<F, M> $($alloc)*> Encode<F, ListMarker<M>> for $ty {
-      fn encoded_len(&self, cx: &mut SizeCx<'_, F>) -> usize {
-        F::list_len::<M, T, _, _>(self.iter(), &Whole, cx)
+    impl<
+      F: $crate::flavor::Flavor,
+      M: $crate::marker::Wire<F>,
+      T: $crate::codec::Encode<F, M> $($alloc)*
+    > $crate::codec::Encode<F, $crate::marker::ListMarker<M>> for $ty
+    {
+      fn encoded_len(&self, cx: &mut $crate::context::SizeCx<'_, F>) -> usize {
+        F::list_len::<M, T, _, _>(self.iter(), &$crate::codec::Whole, cx)
       }
 
       fn encode(
         &self,
         out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
-        F::write_list::<M, T, _, _>(self.iter(), &Whole, out, cx)
+        cx: &mut $crate::context::WriteCx<'_, F>,
+      ) -> ::core::result::Result<(), $crate::error::EncodeError> {
+        F::write_list::<M, T, _, _>(self.iter(), &$crate::codec::Whole, out, cx)
       }
     }
 
-    impl<F: Flavor, M: Wire<F>, T: PartialEncode<F, M> $($alloc)*> PartialEncode<F, ListMarker<M>>
-      for $ty
+    impl<
+      F: $crate::flavor::Flavor,
+      M: $crate::marker::Wire<F>,
+      T: $crate::codec::PartialEncode<F, M> $($alloc)*
+    > $crate::codec::PartialEncode<F, $crate::marker::ListMarker<M>> for $ty
     {
-      fn partial_encoded_len(&self, sel: &M::Selector, cx: &mut SizeCx<'_, F>) -> usize {
-        F::list_len::<M, T, _, _>(self.iter(), &Select(sel), cx)
+      fn partial_encoded_len(
+        &self,
+        sel: &M::Selector,
+        cx: &mut $crate::context::SizeCx<'_, F>,
+      ) -> usize {
+        F::list_len::<M, T, _, _>(self.iter(), &$crate::codec::Select(sel), cx)
       }
 
       fn partial_encode(
         &self,
         sel: &M::Selector,
         out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
-        F::write_list::<M, T, _, _>(self.iter(), &Select(sel), out, cx)
+        cx: &mut $crate::context::WriteCx<'_, F>,
+      ) -> ::core::result::Result<(), $crate::error::EncodeError> {
+        F::write_list::<M, T, _, _>(self.iter(), &$crate::codec::Select(sel), out, cx)
       }
     }
 
-    impl<T $($alloc)*> EachRef<T> for $ty {
+    impl<T $($alloc)*> $crate::codec::EachRef<T> for $ty {
       #[inline]
-      fn each<X>(&self, f: impl FnMut(&T) -> Result<(), X>) -> Result<(), X> {
+      fn each<X>(&self, f: impl FnMut(&T) -> ::core::result::Result<(), X>) -> ::core::result::Result<(), X> {
         self.iter().try_for_each(f)
       }
     }
   };
 }
+pub(crate) use list;
 list!([][T]);
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub(crate) use owned::{add, mapped, one_form, push, vec_lists};
+pub(crate) use owned::{add, list_shape, mapped, one_form, push, vec_lists};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod owned {
-  use std::vec::Vec;
+  use std::{collections::VecDeque, vec::Vec};
 
-  use super::*;
   use crate::{
     alloc::Allocator,
     codec::{Decode, Each, Grow, PartialDecode, Put, ReadList},
     context::DecodeCx,
     error::{CompleteError, DecodeError, DecodeErrorKind, Edited},
+    flavor::Flavor,
     limits::Budget,
-    shape::{Complete, IntoOwnedList, IntoOwnedShape, Keep, OwnedShape, Shape},
+    marker::{ListMarker, Wire},
+    shape::{Complete, IntoOwnedList, IntoOwnedShape, Keep, OwnedShape},
   };
 
   /// The four lists of every type that is not a number: each is a `Vec` of borrows, over `$alloc`.
@@ -145,6 +152,8 @@ mod owned {
   pub(crate) use one_form;
 
   list!([, A: Allocator] Vec<T, A>);
+  // `VecDeque` is written as a list and not read.
+  list!([] VecDeque<T>);
 
   /// Adds an element for which there is room. A `Vec` that is full would make room by itself, and
   /// end the process where there is none. No flavor of this crate brings it there, and one of
@@ -377,57 +386,71 @@ mod owned {
     }
   }
 
-  impl<F: Flavor, T: Shape<F, A>, A: Allocator + Clone> Shape<F, A> for Vec<T, A> {
-    type Ref<'a>
-      = T::ListRef<'a>
-    where
-      Self: 'a;
-    type PartialRef<'a>
-      = T::PartialListRef<'a>
-    where
-      Self: 'a;
-    type PartialRefValue<'a>
-      = T::PartialListRef<'a>
-    where
-      Self: 'a;
-    vec_lists!(A);
-    one_form!(F, A);
+  /// The borrowed shapes of a list container `$ty`, read under `$alloc`: each borrows as
+  /// `T::ListRef` and `T::PartialListRef`.
+  macro_rules! list_shape {
+    ([$($generics:tt)*] $ty:ty, $alloc:ty, [$($bound:tt)*]) => {
+      impl<F: $crate::flavor::Flavor, T: $crate::shape::Shape<F, $alloc> $($generics)*>
+        $crate::shape::Shape<F, $alloc> for $ty
+      where
+        $($bound)*
+      {
+        type Ref<'a>
+          = T::ListRef<'a>
+        where
+          Self: 'a;
+        type PartialRef<'a>
+          = T::PartialListRef<'a>
+        where
+          Self: 'a;
+        type PartialRefValue<'a>
+          = T::PartialListRef<'a>
+        where
+          Self: 'a;
+        $crate::shape::list::vec_lists!($alloc);
+        $crate::shape::list::one_form!(F, $alloc);
 
-    fn decode_ref<'a>(
-      r: &mut F::Reader<'a>,
-      cx: &mut DecodeCx<'_, F, A>,
-    ) -> Result<Self::Ref<'a>, DecodeError>
-    where
-      Self: 'a,
-    {
-      <T::ListRef<'a> as ReadList<'a, F, <T as Encodable<F>>::Element, T::Ref<'a>, A>>::read(
-        r,
-        T::null_ref,
-        T::decode_ref_element,
-        cx,
-      )
-    }
+        fn decode_ref<'a>(
+          r: &mut F::Reader<'a>,
+          cx: &mut $crate::context::DecodeCx<'_, F, $alloc>,
+        ) -> ::core::result::Result<Self::Ref<'a>, $crate::error::DecodeError>
+        where
+          Self: 'a,
+        {
+          <T::ListRef<'a> as $crate::codec::ReadList<
+            'a,
+            F,
+            <T as $crate::shape::Encodable<F>>::Element,
+            T::Ref<'a>,
+            $alloc,
+          >>::read(r, T::null_ref, T::decode_ref_element, cx)
+        }
 
-    fn decode_partial_ref<'a>(
-      r: &mut F::Reader<'a>,
-      sel: &T::Selector,
-      cx: &mut DecodeCx<'_, F, A>,
-    ) -> Result<Self::PartialRefValue<'a>, DecodeError>
-    where
-      Self: 'a,
-    {
-      <T::PartialListRef<'a> as ReadList<
-        'a,
-        F,
-        <T as Encodable<F>>::Element,
-        T::PartialRef<'a>,
-        A,
-      >>::read(
-        r,
-        T::null_partial_ref,
-        |r, cx| T::decode_partial_ref_element(r, sel, cx),
-        cx,
-      )
-    }
+        fn decode_partial_ref<'a>(
+          r: &mut F::Reader<'a>,
+          sel: &T::Selector,
+          cx: &mut $crate::context::DecodeCx<'_, F, $alloc>,
+        ) -> ::core::result::Result<Self::PartialRefValue<'a>, $crate::error::DecodeError>
+        where
+          Self: 'a,
+        {
+          <T::PartialListRef<'a> as $crate::codec::ReadList<
+            'a,
+            F,
+            <T as $crate::shape::Encodable<F>>::Element,
+            T::PartialRef<'a>,
+            $alloc,
+          >>::read(
+            r,
+            T::null_partial_ref,
+            |r, cx| T::decode_partial_ref_element(r, sel, cx),
+            cx,
+          )
+        }
+      }
+    };
   }
+  pub(crate) use list_shape;
+
+  list_shape!([, A: Allocator + Clone] Vec<T, A>, A, []);
 }

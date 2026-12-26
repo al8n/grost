@@ -7,9 +7,9 @@
 //!
 //! | Under | is read |
 //! |---|---|
-//! | every allocator | what takes no memory: a number, a `bool`, a `char`, an enum, `&str`, `&[u8]`, and an `Option` of what is read under that allocator |
-//! | its own | `Vec<T, A>`, `Box<T, A>`, a map that borrows, as `Vec<(K, V), A>`, [`Numbers<'_, E, A>`], the handles of packvec (such as `Utf8Bytes<A>`, `Bytes<A>` and `packvec::Vec<T, S, A>` under `list(..)`), and `cower::Cow` under the allocator of its policy's owned type |
-//! | [`Global`] alone | `String`, `Box<str>`, `Cow`, `Rc`, `Arc`, `BTreeMap`, `BTreeSet` and `bytes::Bytes`, for which stable Rust or the crate takes no allocator |
+//! | every allocator | what takes no memory: a number, `bool`, `char`, `half::f16`, `uuid::Uuid`, an enum, `&str`, `&[u8]`, `[T; N]`, `ArrayVec<T, N>`, and an `Option` of what is read under that allocator |
+//! | its own | `Vec<T, A>`, `Box<T, A>`, `Box<[T], A>`, a map that borrows, as `Vec<(K, V), A>`, [`Numbers<'_, E, A>`], the handles of packvec (such as `Utf8Bytes<A>`, `Bytes<A>` and `packvec::Vec<T, S, A>` under `list(..)`), and `cower::Cow` under the allocator of its policy's owned type |
+//! | [`Global`] alone | `String`, `Box<str>`, `Cow`, `Rc<T>`, `Rc<str>`, `Rc<[T]>`, `Arc<T>`, `Arc<str>`, `Arc<[T]>`, `BTreeMap`, `BTreeSet`, `HashMap`, `HashSet`, `bytes::Bytes`, `SmallVec`, `IndexMap`, `IndexSet`, and `triomphe::Arc` (`Arc<T>`, `Arc<str>`, `Arc<[T]>`), for which stable Rust or the crate takes no allocator |
 //!
 //! A borrowed shape is read under an allocator exactly where the type that owns is. So the message
 //! of a `String` has none in an arena, though the text itself would be lent.
@@ -18,9 +18,14 @@
 //! asked of a clone, and an allocator behind an `Arc` is counted once for each container: lend it,
 //! or give a handle that has no size.
 //!
-//! **What does not answer.** A tree, an `Rc` and an `Arc` end the process where memory is refused,
-//! because std has no stable function there that could say so. A `Clone` does too, by its form.
-//! [`to_owned_shape`](crate::shape::IntoOwnedShape::to_owned_shape) is the copy that answers.
+//! **What does not answer.** `BTreeMap`, `BTreeSet`, `std::rc::Rc` (`Rc<T>`, `Rc<str>`, `Rc<[T]>`)
+//! and `std::sync::Arc` (`Arc<T>`, `Arc<str>`, `Arc<[T]>`) end the process where memory is
+//! refused, because std has no stable fallible constructor for them. `HashMap`, `HashSet`,
+//! `Box<[T], A>`, `SmallVec`, `IndexMap`, `IndexSet` and `triomphe::Arc` (`Arc<T>`, `Arc<str>`,
+//! `Arc<[T]>`) reserve or allocate fallibly and answer `OutOfMemory`. A `Clone` ends the process on
+//! refusal by its form (including `triomphe::Arc<[T]>` `merge`, `grow`, `join`, and `Complete`
+//! when `T::clone` allocates). [`to_owned_shape`](crate::shape::IntoOwnedShape::to_owned_shape) is
+//! the copy that answers.
 //!
 //! A writer takes the caller's allocator for lengths behind the sixteenth, and where that gives
 //! none the list ends with no error. A selector and its report take their memory from the

@@ -1,36 +1,35 @@
-use crate::{
-  codec::{Encode, PartialEncode},
-  context::{SizeCx, WriteCx},
-  error::EncodeError,
-  flavor::Flavor,
-  marker::Wire,
-  shape::{Encodable, Selectable},
-};
-
 /// What points to a `T` says what `T` says, and is written as `T` is. `$alloc` is the parameter for
 /// its allocator, with a comma in front, where it has one.
 macro_rules! points_to {
   ([$($alloc:tt)*] $ty:ty) => {
-    impl<T: Selectable + ?Sized $($alloc)*> Selectable for $ty {
+    impl<T: $crate::shape::Selectable + ?Sized $($alloc)*> $crate::shape::Selectable for $ty {
       type Selector = T::Selector;
       type Null = T::Null;
     }
 
-    impl<F: Flavor, T: Encodable<F> + ?Sized $($alloc)*> Encodable<F> for $ty {
-      type Value = <T as Encodable<F>>::Value;
-      type Single = <T as Encodable<F>>::Single;
-      type Element = <T as Encodable<F>>::Element;
-      const STREAM_ELEMENT: Option<F::WireType> = <T as Encodable<F>>::STREAM_ELEMENT;
+    impl<F: $crate::flavor::Flavor, T: $crate::shape::Encodable<F> + ?Sized $($alloc)*>
+      $crate::shape::Encodable<F> for $ty
+    {
+      type Value = <T as $crate::shape::Encodable<F>>::Value;
+      type Single = <T as $crate::shape::Encodable<F>>::Single;
+      type Element = <T as $crate::shape::Encodable<F>>::Element;
+      const STREAM_ELEMENT: ::core::option::Option<F::WireType> =
+        <T as $crate::shape::Encodable<F>>::STREAM_ELEMENT;
     }
 
-    impl<F: Flavor, M: Wire<F>, T: Encode<F, M> + ?Sized $($alloc)*> Encode<F, M> for $ty {
+    impl<
+      F: $crate::flavor::Flavor,
+      M: $crate::marker::Wire<F>,
+      T: $crate::codec::Encode<F, M> + ?Sized $($alloc)*
+    > $crate::codec::Encode<F, M> for $ty
+    {
       #[inline]
       fn present(&self) -> bool {
         (**self).present()
       }
 
       #[inline]
-      fn encoded_len(&self, cx: &mut SizeCx<'_, F>) -> usize {
+      fn encoded_len(&self, cx: &mut $crate::context::SizeCx<'_, F>) -> usize {
         (**self).encoded_len(cx)
       }
 
@@ -38,17 +37,24 @@ macro_rules! points_to {
       fn encode(
         &self,
         out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
+        cx: &mut $crate::context::WriteCx<'_, F>,
+      ) -> ::core::result::Result<(), $crate::error::EncodeError> {
         (**self).encode(out, cx)
       }
     }
 
-    impl<F: Flavor, M: Wire<F>, T: PartialEncode<F, M> + ?Sized $($alloc)*> PartialEncode<F, M>
-      for $ty
+    impl<
+      F: $crate::flavor::Flavor,
+      M: $crate::marker::Wire<F>,
+      T: $crate::codec::PartialEncode<F, M> + ?Sized $($alloc)*
+    > $crate::codec::PartialEncode<F, M> for $ty
     {
       #[inline]
-      fn partial_encoded_len(&self, sel: &M::Selector, cx: &mut SizeCx<'_, F>) -> usize {
+      fn partial_encoded_len(
+        &self,
+        sel: &M::Selector,
+        cx: &mut $crate::context::SizeCx<'_, F>,
+      ) -> usize {
         (**self).partial_encoded_len(sel, cx)
       }
 
@@ -57,18 +63,26 @@ macro_rules! points_to {
         &self,
         sel: &M::Selector,
         out: &mut F::Writer<'_>,
-        cx: &mut WriteCx<'_, F>,
-      ) -> Result<(), EncodeError> {
+        cx: &mut $crate::context::WriteCx<'_, F>,
+      ) -> ::core::result::Result<(), $crate::error::EncodeError> {
         (**self).partial_encode(sel, out, cx)
       }
     }
   };
 }
+#[cfg(all(feature = "triomphe_0_1", target_has_atomic = "ptr"))]
+pub(crate) use points_to;
 points_to!([] & T);
 points_to!([] &mut T);
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub(crate) use owned::Counted;
+#[cfg(all(
+  feature = "triomphe_0_1",
+  any(feature = "std", feature = "alloc"),
+  target_has_atomic = "ptr"
+))]
+pub(crate) use owned::borrows_behind_a_box;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod owned {
@@ -76,14 +90,15 @@ mod owned {
   use std::sync::Arc;
   use std::{boxed::Box, rc::Rc};
 
-  use super::*;
   use crate::{
     alloc::{Allocator, Global, boxed},
     codec::{Decode, PartialDecode},
     context::DecodeCx,
     error::{CompleteError, DecodeError, Edited},
+    flavor::Flavor,
     limits::Budget,
-    shape::{Complete, IntoOwnedShape, Keep, OwnedShape, Shape, list::vec_lists},
+    marker::Wire,
+    shape::{Complete, IntoOwnedShape, Keep, OwnedShape},
   };
 
   /// What an `Rc` and an `Arc` allocate: the count of what owns the value, that of what refers to it,
@@ -241,28 +256,29 @@ mod owned {
   /// stands behind a `Box`, whatever pointer the owned value has.
   macro_rules! borrows_behind_a_box {
     ([$($generics:tt)*] $ptr:ty, $alloc:ty, [$($bound:tt)*]) => {
-      impl<F: Flavor, T: Shape<F, $alloc> $($generics)*> Shape<F, $alloc> for $ptr
+      impl<F: $crate::flavor::Flavor, T: $crate::shape::Shape<F, $alloc> $($generics)*>
+        $crate::shape::Shape<F, $alloc> for $ptr
       where
         $($bound)*
       {
         type Ref<'a>
-          = Box<T::Ref<'a>, $alloc>
+          = ::std::boxed::Box<T::Ref<'a>, $alloc>
         where
           Self: 'a;
         type PartialRef<'a>
-          = Box<T::PartialRef<'a>, $alloc>
+          = ::std::boxed::Box<T::PartialRef<'a>, $alloc>
         where
           Self: 'a;
         type PartialRefValue<'a>
-          = Box<T::PartialRefValue<'a>, $alloc>
+          = ::std::boxed::Box<T::PartialRefValue<'a>, $alloc>
         where
           Self: 'a;
-        vec_lists!($alloc);
+        $crate::shape::list::vec_lists!($alloc);
 
         fn null_ref<'a>(
           at: usize,
-          cx: &mut DecodeCx<'_, F, $alloc>,
-        ) -> Result<Option<Self::Ref<'a>>, DecodeError>
+          cx: &mut $crate::context::DecodeCx<'_, F, $alloc>,
+        ) -> ::core::result::Result<::core::option::Option<Self::Ref<'a>>, $crate::error::DecodeError>
         where
           Self: 'a,
         {
@@ -275,8 +291,8 @@ mod owned {
 
         fn null_partial_ref<'a>(
           at: usize,
-          cx: &mut DecodeCx<'_, F, $alloc>,
-        ) -> Result<Option<Self::PartialRef<'a>>, DecodeError>
+          cx: &mut $crate::context::DecodeCx<'_, F, $alloc>,
+        ) -> ::core::result::Result<::core::option::Option<Self::PartialRef<'a>>, $crate::error::DecodeError>
         where
           Self: 'a,
         {
@@ -289,8 +305,8 @@ mod owned {
 
         fn decode_ref<'a>(
           r: &mut F::Reader<'a>,
-          cx: &mut DecodeCx<'_, F, $alloc>,
-        ) -> Result<Self::Ref<'a>, DecodeError>
+          cx: &mut $crate::context::DecodeCx<'_, F, $alloc>,
+        ) -> ::core::result::Result<Self::Ref<'a>, $crate::error::DecodeError>
         where
           Self: 'a,
         {
@@ -302,8 +318,8 @@ mod owned {
 
         fn decode_ref_element<'a>(
           r: &mut F::Reader<'a>,
-          cx: &mut DecodeCx<'_, F, $alloc>,
-        ) -> Result<Self::Ref<'a>, DecodeError>
+          cx: &mut $crate::context::DecodeCx<'_, F, $alloc>,
+        ) -> ::core::result::Result<Self::Ref<'a>, $crate::error::DecodeError>
         where
           Self: 'a,
         {
@@ -316,8 +332,8 @@ mod owned {
         fn decode_partial_ref<'a>(
           r: &mut F::Reader<'a>,
           sel: &T::Selector,
-          cx: &mut DecodeCx<'_, F, $alloc>,
-        ) -> Result<Self::PartialRefValue<'a>, DecodeError>
+          cx: &mut $crate::context::DecodeCx<'_, F, $alloc>,
+        ) -> ::core::result::Result<Self::PartialRefValue<'a>, $crate::error::DecodeError>
         where
           Self: 'a,
         {
@@ -330,8 +346,8 @@ mod owned {
         fn decode_partial_ref_single<'a>(
           r: &mut F::Reader<'a>,
           sel: &T::Selector,
-          cx: &mut DecodeCx<'_, F, $alloc>,
-        ) -> Result<Self::PartialRef<'a>, DecodeError>
+          cx: &mut $crate::context::DecodeCx<'_, F, $alloc>,
+        ) -> ::core::result::Result<Self::PartialRef<'a>, $crate::error::DecodeError>
         where
           Self: 'a,
         {
@@ -344,8 +360,8 @@ mod owned {
         fn decode_partial_ref_element<'a>(
           r: &mut F::Reader<'a>,
           sel: &T::Selector,
-          cx: &mut DecodeCx<'_, F, $alloc>,
-        ) -> Result<Self::PartialRef<'a>, DecodeError>
+          cx: &mut $crate::context::DecodeCx<'_, F, $alloc>,
+        ) -> ::core::result::Result<Self::PartialRef<'a>, $crate::error::DecodeError>
         where
           Self: 'a,
         {
@@ -357,6 +373,8 @@ mod owned {
       }
     };
   }
+  #[cfg(all(feature = "triomphe_0_1", target_has_atomic = "ptr"))]
+  pub(crate) use borrows_behind_a_box;
   borrows_behind_a_box!([, A: Allocator + Clone] Box<T, A>, A, []);
 
   /// `Rc` and `Arc` cannot give away what they point to, so `T` and its partial shapes have to be

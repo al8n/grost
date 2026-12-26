@@ -322,6 +322,10 @@ numbers!(
   core::num::NonZeroI64,
   core::num::NonZeroI128
 );
+#[cfg(feature = "half_2")]
+numbers!(half_2::f16);
+#[cfg(feature = "uuid_1")]
+numbers!(uuid_1::Uuid);
 
 impl Selectable for str {
   type Selector = ();

@@ -197,6 +197,28 @@ macro_rules! opaque {
 }
 opaque!(16, 32);
 
+#[cfg(feature = "half_2")]
+impl Number for half_2::f16 {
+  type Raw = u16;
+  const EVERY_PATTERN: bool = true;
+
+  #[inline]
+  fn from_raw(raw: u16) -> Option<Self> {
+    Some(Self::from_bits(raw))
+  }
+}
+
+#[cfg(feature = "uuid_1")]
+impl Number for uuid_1::Uuid {
+  type Raw = [u8; 16];
+  const EVERY_PATTERN: bool = true;
+
+  #[inline]
+  fn from_raw(raw: [u8; 16]) -> Option<Self> {
+    Some(Self::from_bytes(raw))
+  }
+}
+
 /// The zigzag form of a signed number: 0, -1, 1 and -2 become 0, 1, 2 and 3.
 #[inline]
 pub(crate) const fn zigzag32(n: i32) -> u32 {

@@ -19,8 +19,13 @@ std = [
   "varing/std",
   "thiserror/std",
   "vitrina/std",
+  "arrayvec_0_7?/std",
   "bytes_1?/std",
   "cower_0_1?/std",
+  "half_2?/std",
+  "indexmap_2?/std",
+  "triomphe_0_1?/std",
+  "uuid_1?/std",
 ]
 alloc = [
   "buffo/alloc",
@@ -28,17 +33,30 @@ alloc = [
   "varing/alloc",
   "vitrina/alloc",
   "cower_0_1?/alloc",
+  "half_2?/alloc",
 ]
+arrayvec_0_7 = ["dep:arrayvec_0_7"]
 bytes_1 = ["dep:bytes_1"]
 cower_0_1 = ["dep:cower_0_1"]
+half_2 = ["dep:half_2"]
+indexmap_2 = ["dep:indexmap_2"]
+smallvec_1 = ["dep:smallvec_1"]
+triomphe_0_1 = ["dep:triomphe_0_1"]
+uuid_1 = ["dep:uuid_1"]
 
 [dependencies]
+arrayvec_0_7 = { workspace = true, optional = true }
 bitflags.workspace = true
 buffo.workspace = true
 bytes_1 = { workspace = true, optional = true }
 cower_0_1 = { workspace = true, optional = true }
+half_2 = { workspace = true, optional = true }
+indexmap_2 = { workspace = true, optional = true }
 packvec.workspace = true
+smallvec_1 = { workspace = true, optional = true }
 thiserror.workspace = true
+triomphe_0_1 = { workspace = true, optional = true }
+uuid_1 = { workspace = true, optional = true }
 varing.workspace = true
 vitrina.workspace = true
 
