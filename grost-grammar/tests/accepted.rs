@@ -910,9 +910,13 @@ fn allocator_and_needs_on_messages_interfaces_and_unions() {
     Some(AllocatorWord::Parameter(ident)) if ident == "A"
   ));
 
-  // `allocator` parameter found through arrays, tuples, references, qualified paths, and type macros.
+  // `allocator` parameter found through arrays, tuples, references, qualified paths, const exprs,
+  // and type macros.
   for ty in [
     "[Vec<u32, A>; 2]",
+    "[u8; size_of::<A>()]",
+    "[u8; A::N]",
+    "[u8; <A as Trait>::N]",
     "(u32, Utf8Bytes<A>)",
     "<T as Trait<A>>::Out",
     "Option<Box<Trade<A>, A>>",

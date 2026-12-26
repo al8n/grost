@@ -1544,6 +1544,20 @@ fn allocator_and_needs_refusals() {
     &[unused_field],
   );
   check(
+    "#[grost(allocator = «A»)] struct M<A> { \
+     #[grost(tag = 1)] data: [u8; SIZES.A], \
+     #[grost(skip)] marker: core::marker::PhantomData<A> }",
+    &[unused_field],
+  );
+  check(
+    "#[grost(allocator = «A»)] struct M<A> { #[grost(tag = 1)] data: [u8; Sizes { A: 4 }.A] }",
+    &[unused_field],
+  );
+  check(
+    "#[grost(allocator = «A»)] struct M<A> { #[grost(tag = 1)] data: [u8; foo.A()] }",
+    &[unused_field],
+  );
+  check(
     "#[grost(interface, allocator = «A», implementors(Foo<A>))] struct N<A> { #[grost(tag = 1)] id: u64 }",
     &[unused_field],
   );
