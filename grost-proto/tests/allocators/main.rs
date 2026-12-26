@@ -1475,6 +1475,29 @@ fn a_list_that_ends() {
 }
 
 #[cfg(any(target_has_atomic = "ptr", feature = "bytes_1"))]
+macro_rules! global_refusals {
+  ($what:expr, $go:expr, |$made:ident| $is:expr) => {{
+    let count = (0..)
+      .take_while(|&n| {
+        let (made, _) = heap_granting(n, || -> Result<_, Refused> { Ok($go) });
+        match made.map(|$made| $is) {
+          Ok(is) => {
+            assert!(is, "{}, granting {n}", $what);
+            false
+          }
+          Err(refused) => {
+            assert_eq!(refused, Refused::NoMemory, "{}, granting {n}", $what);
+            true
+          }
+        }
+      })
+      .count();
+    assert!(count > 0, "{} takes no memory", $what);
+    count
+  }};
+}
+
+#[cfg(any(target_has_atomic = "ptr", feature = "bytes_1"))]
 #[derive(Clone, Copy)]
 struct At<const N: u32>;
 
@@ -1564,11 +1587,11 @@ fn packvec_list_in_allocators() {
     |made| written::<NullU32>(&made, &mut again) == null_bytes
   );
 
-  refusals!(
+  global_refusals!(
     "packvec::Vec<Utf8Bytes, U32>",
-    |alloc| {
-      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
-      <packvec::Vec<Utf8Bytes<_>, U32, _> as Decode<'_, Groto, Texts, _>>::decode(
+    {
+      let cx = &mut DecodeCx::<Groto>::new(&context);
+      <packvec::Vec<Utf8Bytes, U32> as Decode<'_, Groto, Texts>>::decode(
         &mut Reader::new(text_bytes),
         cx,
       )?
@@ -1664,15 +1687,7 @@ fn packvec_list_in_allocators() {
             .filter(|_| key.tag() == 3)
             .map(|form| (At::<0>, form))
         },
-        |_, mut record| {
-          record.container(
-            &ids,
-            &mut slot,
-            <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::decode,
-            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::decode,
-            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::null,
-          )
-        },
+        |_, record| record.list::<FixedU32, SingleOf<u32>, _, _>(&ids, &mut slot),
       )?;
       slot.expect("streamed")
     },
@@ -1698,15 +1713,7 @@ fn packvec_list_in_allocators() {
             .filter(|_| key.tag() == 3)
             .map(|form| (At::<0>, form))
         },
-        |_, mut record| {
-          record.container(
-            &ids,
-            &mut slot,
-            <packvec::Vec<u32, U32, _> as Decode<'_, Groto, FixedU32, _>>::decode,
-            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::decode,
-            <u32 as Decode<'_, Groto, SingleOf<u32>, _>>::null,
-          )
-        },
+        |_, record| record.list::<FixedU32, SingleOf<u32>, _, _>(&ids, &mut slot),
       )?;
       slot.expect("joined")
     },
@@ -1726,14 +1733,11 @@ fn packvec_list_in_allocators() {
     },
     |made| made.as_slice() == numbers.as_slice()
   );
-  refusals!(
+  global_refusals!(
     "packvec::Vec from Vec",
-    |alloc| {
-      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
-      IntoOwnedShape::<Groto, packvec::Vec<Utf8Bytes<_>, U32, _>, _>::to_owned_shape(
-        &lent_texts,
-        cx,
-      )?
+    {
+      let cx = &mut DecodeCx::<Groto>::new(&context);
+      IntoOwnedShape::<Groto, packvec::Vec<Utf8Bytes, U32>>::to_owned_shape(&lent_texts, cx)?
     },
     |made| written::<Texts>(&made, &mut again) == text_bytes
   );
@@ -1804,28 +1808,6 @@ fn bytes_crate_under_global_refusals() {
   let wire_bytes = written::<BytesMarker>(&payload[..], &mut bytes_slot);
   let wire_list = written::<FixedU8>(&list_payload[..], &mut list_slot);
   let context = Context::default();
-
-  macro_rules! global_refusals {
-    ($what:expr, $go:expr, |$made:ident| $is:expr) => {{
-      let count = (0..)
-        .take_while(|&n| {
-          let (made, _) = heap_granting(n, || -> Result<_, Refused> { Ok($go) });
-          match made.map(|$made| $is) {
-            Ok(is) => {
-              assert!(is, "{}, granting {n}", $what);
-              false
-            }
-            Err(refused) => {
-              assert_eq!(refused, Refused::NoMemory, "{}, granting {n}", $what);
-              true
-            }
-          }
-        })
-        .count();
-      assert!(count > 0, "{} takes no memory", $what);
-      count
-    }};
-  }
 
   // `BytesMarker` decode: exactly 1 allocation, no `Box::new(Shared)` abort.
   let requests = global_refusals!(
@@ -1899,15 +1881,7 @@ fn bytes_crate_under_global_refusals() {
             .filter(|_| key.tag() == 3)
             .map(|form| (At::<0>, form))
         },
-        |_, mut record| {
-          record.container(
-            &ids,
-            &mut slot,
-            <ByteBuf as Decode<'_, Groto, FixedU8>>::decode,
-            <u8 as Decode<'_, Groto, SingleOf<u8>>>::decode,
-            <u8 as Decode<'_, Groto, SingleOf<u8>>>::null,
-          )
-        },
+        |_, record| record.list::<FixedU8, SingleOf<u8>, _, _>(&ids, &mut slot),
       )?;
       slot.expect("streamed")
     },
@@ -1933,15 +1907,7 @@ fn bytes_crate_under_global_refusals() {
             .filter(|_| key.tag() == 3)
             .map(|form| (At::<0>, form))
         },
-        |_, mut record| {
-          record.container(
-            &ids,
-            &mut slot,
-            <ByteBuf as Decode<'_, Groto, FixedU8>>::decode,
-            <u8 as Decode<'_, Groto, SingleOf<u8>>>::decode,
-            <u8 as Decode<'_, Groto, SingleOf<u8>>>::null,
-          )
-        },
+        |_, record| record.list::<FixedU8, SingleOf<u8>, _, _>(&ids, &mut slot),
       )?;
       slot.expect("joined")
     },

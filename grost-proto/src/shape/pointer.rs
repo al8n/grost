@@ -396,6 +396,8 @@ mod owned {
           Ok(Some($ptr::new(value)))
         }
 
+        /// What was decoded never shares; converting an `Rc` or `Arc` that the caller shared
+        /// clones the inner value without charging the budget, and `Clone` answers no allocator.
         fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
           budget.charge_growth::<Counted<T>, Counted<T::Partial>>(1)?;
           T::into_partial($ptr::unwrap_or_clone(self), budget).map($ptr::new)
