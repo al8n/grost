@@ -841,7 +841,10 @@ pub(crate) fn primitive_name(path: &syn::Path) -> Option<String> {
 /// Whether `ty` names the type parameter `param` anywhere inside its tokens.
 pub(crate) fn mentions_param(ty: &Type, param: &Ident) -> bool {
   match ty {
-    Type::Array(array) => mentions_param(&array.elem, param),
+    Type::Array(array) => {
+      mentions_param(&array.elem, param)
+        || tokens_mention_param(quote::ToTokens::to_token_stream(&array.len), param)
+    }
     Type::FnPtr(fn_ptr) => {
       fn_ptr
         .inputs
@@ -854,6 +857,7 @@ pub(crate) fn mentions_param(ty: &Type, param: &Ident) -> bool {
       .bounds
       .iter()
       .any(|bound| bound_mentions_param(bound, param)),
+    Type::Macro(mac) => tokens_mention_param(mac.mac.tokens.clone(), param),
     Type::Paren(paren) => mentions_param(&paren.elem, param),
     Type::Path(TypePath { qself, path, .. }) => {
       if qself
@@ -884,6 +888,7 @@ pub(crate) fn mentions_param(ty: &Type, param: &Ident) -> bool {
       .iter()
       .any(|bound| bound_mentions_param(bound, param)),
     Type::Tuple(tuple) => tuple.elems.iter().any(|elem| mentions_param(elem, param)),
+    Type::Verbatim(tokens) => tokens_mention_param(tokens.clone(), param),
     _ => false,
   }
 }
@@ -898,12 +903,22 @@ fn return_mentions_param(output: &syn::ReturnType, param: &Ident) -> bool {
 fn angle_args_mention_param(args: &syn::AngleBracketedGenericArguments, param: &Ident) -> bool {
   args.args.iter().any(|arg| match arg {
     GenericArgument::Type(ty) => mentions_param(ty, param),
+    GenericArgument::Const(expr) => {
+      tokens_mention_param(quote::ToTokens::to_token_stream(expr), param)
+    }
     GenericArgument::AssocType(assoc) => {
       mentions_param(&assoc.ty, param)
         || assoc
           .generics
           .as_ref()
           .is_some_and(|generics| angle_args_mention_param(generics, param))
+    }
+    GenericArgument::AssocConst(assoc) => {
+      assoc
+        .generics
+        .as_ref()
+        .is_some_and(|generics| angle_args_mention_param(generics, param))
+        || tokens_mention_param(quote::ToTokens::to_token_stream(&assoc.value), param)
     }
     GenericArgument::Constraint(constraint) => {
       constraint
@@ -931,13 +946,51 @@ fn args_mention_param(arguments: &PathArguments, param: &Ident) -> bool {
 }
 
 fn bound_mentions_param(bound: &syn::TypeParamBound, param: &Ident) -> bool {
-  matches!(
-    bound,
-    syn::TypeParamBound::Trait(trait_bound)
-      if trait_bound
-        .path
-        .segments
-        .iter()
-        .any(|segment| args_mention_param(&segment.arguments, param))
-  )
+  match bound {
+    syn::TypeParamBound::Trait(trait_bound) => trait_bound
+      .path
+      .segments
+      .iter()
+      .any(|segment| args_mention_param(&segment.arguments, param)),
+    syn::TypeParamBound::Verbatim(tokens) => tokens_mention_param(tokens.clone(), param),
+    _ => false,
+  }
+}
+
+/// Whether `tokens` names `param` anywhere outside a path tail (`::param`).
+fn tokens_mention_param(tokens: TokenStream, param: &Ident) -> bool {
+  let name = plain(param);
+  let mut pending = vec![(tokens.into_iter(), false, false)];
+  while let Some((iter, after_colon, after_double_colon)) = pending.last_mut() {
+    let Some(token) = iter.next() else {
+      pending.pop();
+      continue;
+    };
+    let mut colon = false;
+    let mut double_colon = false;
+    match token {
+      TokenTree::Ident(ident) => {
+        if !*after_double_colon && plain(&ident) == name {
+          return true;
+        }
+      }
+      TokenTree::Punct(punct) if punct.as_char() == ':' => {
+        if *after_colon {
+          double_colon = true;
+        } else if punct.spacing() == proc_macro2::Spacing::Joint {
+          colon = true;
+        }
+      }
+      TokenTree::Group(group) => {
+        *after_colon = false;
+        *after_double_colon = false;
+        pending.push((group.stream().into_iter(), false, false));
+        continue;
+      }
+      _ => {}
+    }
+    *after_colon = colon;
+    *after_double_colon = double_colon;
+  }
+  false
 }

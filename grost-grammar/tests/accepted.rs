@@ -910,12 +910,14 @@ fn allocator_and_needs_on_messages_interfaces_and_unions() {
     Some(AllocatorWord::Parameter(ident)) if ident == "A"
   ));
 
-  // `allocator` parameter found through arrays, tuples, references, and qualified paths.
+  // `allocator` parameter found through arrays, tuples, references, qualified paths, and type macros.
   for ty in [
     "[Vec<u32, A>; 2]",
     "(u32, Utf8Bytes<A>)",
     "<T as Trait<A>>::Out",
     "Option<Box<Trade<A>, A>>",
+    "buf!(A)",
+    "buf!(Vec<u8, r#A>)",
   ] {
     let src = format!("#[grost(allocator = A)] struct S<T, A> {{ #[grost(tag = 1)] a: {ty} }}");
     model(&src);
@@ -974,15 +976,25 @@ fn allocator_and_needs_on_messages_interfaces_and_unions() {
   let json_src = "#[grost(flavors(groto, json))] struct S { \
                   #[grost(tag = 1, json(allocator = x, needs(y)))] a: u32 }";
   assert_eq!(first_field(json_src), "1 _ json[allocator,needs]");
-  let json_field = kept(json_src);
+  let ItemModel::Message(json_msg) = model(json_src) else {
+    panic!("message");
+  };
+  let FieldModel::Kept(json_field) = json_msg.fields()[0].model() else {
+    panic!("kept");
+  };
   assert!(matches!(
     json_field.json()[0].value(),
     Value::Word(word) if word.value() == "x"
   ));
 
-  let json_kw = kept(
-    "#[grost(flavors(json))] struct M { #[grost(json(allocator = true))] x: u8 }",
-  );
+  let ItemModel::Message(json_kw_msg) =
+    model("#[grost(flavors(json))] struct M { #[grost(json(allocator = true))] x: u8 }")
+  else {
+    panic!("message");
+  };
+  let FieldModel::Kept(json_kw) = json_kw_msg.fields()[0].model() else {
+    panic!("kept");
+  };
   assert_eq!(json_kw.json()[0].word().value(), "allocator");
   assert!(matches!(
     json_kw.json()[0].value(),
