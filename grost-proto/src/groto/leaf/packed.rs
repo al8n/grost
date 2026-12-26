@@ -16,9 +16,10 @@ use crate::{
   shape::{Complete, Encodable, Keep, Never, OwnedShape, Selectable},
 };
 
-/// What a handle is under every flavor, a leaf, and how groto writes it: as the `$lent` that it holds.
-macro_rules! written {
-  ($($ty:ty: $lent:ty, $marker:ty;)*) => {$(
+/// What a handle is under every flavor: a leaf. `packvec::Vec<T, S, A>` has these for every leaf
+/// element `T` in `shape::packed`.
+macro_rules! leaf_shapes {
+  ($($ty:ty;)*) => {$(
     impl<S: InlineSize, A: Allocator> Selectable for $ty {
       type Selector = ();
       type Null = Never;
@@ -61,7 +62,17 @@ macro_rules! written {
         Ok(())
       }
     }
+  )*};
+}
+leaf_shapes! {
+  Utf8Vec<S, A>;
+  Utf8VecMut<S, A>;
+  packvec::VecMut<u8, S, A>;
+}
 
+/// How groto writes a handle: as the `$lent` that it holds.
+macro_rules! written {
+  ($($ty:ty: $lent:ty, $marker:ty;)*) => {$(
     impl<S: InlineSize, A: Allocator> Encode<Groto, $marker> for $ty {
       #[inline]
       fn encoded_len(&self, cx: &mut SizeCx<'_, Groto>) -> usize {

@@ -5,6 +5,10 @@
 mod scalar;
 
 mod bytes;
+#[cfg(feature = "bytes_1")]
+mod bytes_crate;
+#[cfg(feature = "cower_0_1")]
+mod cower;
 mod enumeration;
 mod float;
 mod integer;

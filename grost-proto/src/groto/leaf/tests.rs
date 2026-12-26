@@ -619,3 +619,374 @@ fn a_bool_in_a_list_is_0_or_1() {
     (InvalidBool, 3)
   );
 }
+
+#[cfg(target_has_atomic = "ptr")]
+#[test]
+fn packvec_lists_under_list_marker() {
+  use crate::{
+    codec::{EachRef, PartialDecode, Whole},
+    context::{Common, DuplicateFieldPolicy},
+    groto::{
+      field::{At, list_form, read_fields},
+      stream::{StreamIds, list_len, write_list},
+    },
+    limits::{Budget, Limits},
+    selector::Selector,
+    shape::{Complete, Keep},
+    testing::both_ways,
+  };
+  use packvec::DefaultSize;
+
+  type FixedU32 = ListMarker<ScalarMarker<u32, Fixed32>>;
+  type VarU32 = ListMarker<ScalarMarker<u32, Varint>>;
+  type FixedU8 = ListMarker<ScalarMarker<u8, Fixed8>>;
+  type NullU32 = ListMarker<NullMarker<ScalarMarker<u32, Fixed32>>>;
+  type Texts = ListMarker<StringMarker>;
+
+  // Empty and non-empty lists of numbers match `Vec<u32>` byte-for-byte.
+  let empty_bytes = written::<FixedU32, Vec<u32>>(&vec![]);
+  let empty_pv: packvec::Vec<u32, DefaultSize> = read::<FixedU32, _>(&empty_bytes).unwrap();
+  assert!(empty_pv.is_empty());
+  assert_eq!(written::<FixedU32, _>(&empty_pv), empty_bytes);
+
+  let nums = vec![1_u32, 300, 7];
+  let fixed_bytes = written::<FixedU32, _>(&nums);
+  let pv: packvec::Vec<u32, DefaultSize> = read::<FixedU32, _>(&fixed_bytes).unwrap();
+  assert_eq!(pv.as_slice(), nums.as_slice());
+  assert_eq!(written::<FixedU32, _>(&pv), fixed_bytes);
+  assert_eq!(written_part::<FixedU32, _>(&pv), fixed_bytes);
+
+  let var_bytes = written::<VarU32, _>(&nums);
+  let pv_var: packvec::Vec<u32, DefaultSize> = read::<VarU32, _>(&var_bytes).unwrap();
+  assert_eq!(pv_var.as_slice(), nums.as_slice());
+  assert_eq!(written::<VarU32, _>(&pv_var), var_bytes);
+
+  // `packvec::Vec<u8, S>` is bytes by default and a list of numbers under `list(..)`.
+  let octets: packvec::Vec<u8, DefaultSize> =
+    packvec::Vec::try_copy_from_slice(&[1, 2, 3]).unwrap();
+  assert_eq!(written::<BytesMarker, _>(&octets), [3, 1, 2, 3]);
+  assert_eq!(written::<FixedU8, _>(&octets), [4, 3, 1, 2, 3]);
+  let octets_list: packvec::Vec<u8, DefaultSize> = read::<FixedU8, _>(&[4, 3, 1, 2, 3]).unwrap();
+  assert_eq!(octets_list.as_slice(), [1, 2, 3]);
+
+  // Nullable leaf elements and non-`Copy` leaf elements (`Utf8Bytes`).
+  let null_nums = vec![Some(1_u32), None, Some(300)];
+  let null_bytes = written::<NullU32, _>(&null_nums);
+  let mut pv_null: packvec::Vec<Option<u32>, DefaultSize> =
+    read::<NullU32, _>(&null_bytes).unwrap();
+  assert_eq!(pv_null.as_slice(), null_nums.as_slice());
+  pv_null.keep(&()).unwrap();
+  let mut budget = Budget::new(Limits::DEFAULT.with_element_memory(0));
+  let part = Complete::into_partial(pv_null, &mut budget).unwrap();
+  let whole =
+    <packvec::Vec<Option<u32>, DefaultSize> as Complete>::complete(part, &mut budget).unwrap();
+  assert_eq!(whole.as_slice(), null_nums.as_slice());
+
+  let texts_vec = vec![
+    Utf8Bytes::copy_from_str("hello"),
+    Utf8Bytes::copy_from_str("a text longer than thirty bytes to allocate"),
+  ];
+  let texts_bytes = written::<Texts, _>(&texts_vec);
+  let pv_texts: packvec::Vec<Utf8Bytes, DefaultSize> = read::<Texts, _>(&texts_bytes).unwrap();
+  assert_eq!(pv_texts.as_slice(), texts_vec.as_slice());
+  assert_eq!(written::<Texts, _>(&pv_texts), texts_bytes);
+
+  // `merge` and `partial_merge` append records without losing earlier elements; a shared clone
+  // cannot be unwrapped in place and is refused instead of panicking.
+  let context = Context::default();
+  let merged = {
+    let cx = &mut DecodeCx::new(&context);
+    let first = <packvec::Vec<u32, DefaultSize> as Decode<'_, Groto, FixedU32>>::decode(
+      &mut Reader::new(&fixed_bytes),
+      cx,
+    )
+    .unwrap();
+    <packvec::Vec<u32, DefaultSize> as Decode<'_, Groto, FixedU32>>::merge(
+      first,
+      &mut Reader::new(&fixed_bytes),
+      cx,
+    )
+    .unwrap()
+  };
+  assert_eq!(merged.as_slice(), [1, 300, 7, 1, 300, 7]);
+  let shared_err = {
+    let cx = &mut DecodeCx::new(&context);
+    <packvec::Vec<u32, DefaultSize> as Decode<'_, Groto, FixedU32>>::merge(
+      pv.clone(),
+      &mut Reader::new(&fixed_bytes),
+      cx,
+    )
+    .unwrap_err()
+  };
+  assert_eq!(
+    (shared_err.kind(), shared_err.offset()),
+    (
+      DecodeErrorKind::Rejected(Rejected::new("shared handle cannot be merged")),
+      0
+    )
+  );
+  let all = <FixedU32 as crate::marker::Marker>::Selector::ALL;
+  let partial_merged = {
+    let cx = &mut DecodeCx::new(&context);
+    let first =
+      <packvec::Vec<u32, DefaultSize> as PartialDecode<'_, Groto, FixedU32>>::partial_decode(
+        &mut Reader::new(&fixed_bytes),
+        &all,
+        cx,
+      )
+      .unwrap();
+    <packvec::Vec<u32, DefaultSize> as PartialDecode<'_, Groto, FixedU32>>::partial_merge(
+      first,
+      &mut Reader::new(&fixed_bytes),
+      &all,
+      cx,
+    )
+    .unwrap()
+  };
+  assert_eq!(partial_merged.as_slice(), [1, 300, 7, 1, 300, 7]);
+
+  // `EachRef` and `Grow` round-trip through streamed records and `ProtobufMerge` join.
+  let mut seen = Vec::new();
+  pv.each(|&x| {
+    seen.push(x);
+    Ok::<(), ()>(())
+  })
+  .unwrap();
+  assert_eq!(seen, nums);
+
+  let ids = StreamIds::list::<Single<u32>>(3);
+  let streamed = both_ways(
+    |cx| list_len::<Single<u32>, u32, _, _>(&ids, &pv, &Whole, cx),
+    |out, cx| write_list::<Single<u32>, u32, _, _>(&ids, &pv, &Whole, out, cx),
+  );
+  let merging = Context::default()
+    .with_common(Common::default().with_duplicates(DuplicateFieldPolicy::ProtobufMerge));
+  let twice = [streamed.as_slice(), streamed.as_slice()].concat();
+  let mut slot: Option<packvec::Vec<u32, DefaultSize>> = None;
+  read_fields::<1, _, _>(
+    &mut Reader::new(&twice),
+    &mut DecodeCx::new(&merging),
+    |key| {
+      list_form::<Single<u32>>(key)
+        .filter(|_| key.tag() == 3)
+        .map(|form| (At::<0>, form))
+    },
+    |_, mut record| {
+      record.container(
+        &ids,
+        &mut slot,
+        <packvec::Vec<u32, DefaultSize> as Decode<'_, Groto, FixedU32>>::decode,
+        <u32 as Decode<'_, Groto, Single<u32>>>::decode,
+        <u32 as Decode<'_, Groto, Single<u32>>>::null,
+      )
+    },
+  )
+  .unwrap();
+  assert_eq!(slot.unwrap().as_slice(), [1, 300, 7, 1, 300, 7]);
+
+  // Concrete `IntoOwnedShape` from both `Numbers<'_, E>` and `Vec<R>`.
+  let cx = &mut DecodeCx::new(&context);
+  let view = Numbers::from_slice(&nums);
+  let from_numbers: packvec::Vec<u32, DefaultSize> = view.to_owned_shape(cx).unwrap();
+  assert_eq!(from_numbers.as_slice(), nums.as_slice());
+  let lent_texts = vec!["hello", "a text longer than thirty bytes to allocate"];
+  let from_vec: packvec::Vec<Utf8Bytes, DefaultSize> = lent_texts.to_owned_shape(cx).unwrap();
+  assert_eq!(from_vec.as_slice(), texts_vec.as_slice());
+
+  // A one-word handle accepts an empty list and rejects a non-empty shared list.
+  let empty_word: packvec::Vec<u32, Word> = read::<FixedU32, _>(&empty_bytes).unwrap();
+  assert!(empty_word.is_empty());
+  let too_long = DecodeErrorKind::Rejected(Rejected::new("longer than its type holds"));
+  assert_eq!(
+    read::<FixedU32, packvec::Vec<u32, Word>>(&fixed_bytes).err(),
+    Some((too_long, 0))
+  );
+}
+
+#[cfg(feature = "bytes_1")]
+#[test]
+fn bytes_crate_as_bytes_and_list() {
+  use bytes_1::Bytes as ByteBuf;
+
+  use crate::{
+    codec::{EachRef, PartialDecode, Whole},
+    context::{Common, DuplicateFieldPolicy},
+    groto::{
+      field::{At, list_form, read_fields},
+      stream::{StreamIds, list_len, write_list},
+    },
+    testing::both_ways,
+  };
+
+  type FixedU8 = ListMarker<ScalarMarker<u8, Fixed8>>;
+
+  same(ByteBuf::new(), &[0x00]);
+  same(ByteBuf::from_static(&[0xde, 0xad]), &[0x02, 0xde, 0xad]);
+  same(
+    vec![Some(ByteBuf::new()), None, Some(ByteBuf::from_static(&[7]))],
+    &[0x06, 0x07, 0x05, 0x00, 0x00, 0x01, 0x07],
+  );
+
+  // `BytesMarker` respects the element memory limit.
+  let long = written::<BytesMarker, [u8]>(&[7; 100]);
+  assert_eq!(
+    read_within::<BytesMarker, ByteBuf>(&long, 99),
+    Err((DecodeErrorKind::MemoryLimit, 0))
+  );
+  assert_eq!(
+    read_within::<BytesMarker, ByteBuf>(&long, 100)
+      .unwrap()
+      .as_ref(),
+    [7; 100].as_slice()
+  );
+
+  // Under `list(..)`, `bytes::Bytes` is a list of `u8`.
+  let sample = ByteBuf::from_static(&[1, 2, 3]);
+  let list_bytes = [0x04, 0x03, 1, 2, 3];
+  assert_eq!(written::<FixedU8, _>(&sample), list_bytes);
+  assert_eq!(written_part::<FixedU8, _>(&sample), list_bytes);
+  let decoded: ByteBuf = read::<FixedU8, _>(&list_bytes).unwrap();
+  assert_eq!(decoded, sample);
+
+  let context = Context::default();
+  let cx = &mut DecodeCx::new(&context);
+  // Merging onto a static `Bytes` does not abort or rely on uniqueness.
+  let merged = <ByteBuf as Decode<'_, Groto, FixedU8>>::merge(
+    sample.clone(),
+    &mut Reader::new(&list_bytes),
+    cx,
+  )
+  .unwrap();
+  assert_eq!(merged.as_ref(), [1, 2, 3, 1, 2, 3].as_slice());
+  let partial = <ByteBuf as PartialDecode<'_, Groto, FixedU8>>::partial_decode(
+    &mut Reader::new(&list_bytes),
+    &(),
+    cx,
+  )
+  .unwrap();
+  let partial = <ByteBuf as PartialDecode<'_, Groto, FixedU8>>::partial_merge(
+    partial,
+    &mut Reader::new(&list_bytes),
+    &(),
+    cx,
+  )
+  .unwrap();
+  assert_eq!(partial.as_ref(), [1, 2, 3, 1, 2, 3].as_slice());
+
+  // `EachRef` and `Grow` through streamed records.
+  let mut seen = Vec::new();
+  sample
+    .each(|&b| {
+      seen.push(b);
+      Ok::<(), ()>(())
+    })
+    .unwrap();
+  assert_eq!(seen, [1, 2, 3]);
+  let ids = StreamIds::list::<Single<u8>>(3);
+  let streamed = both_ways(
+    |cx| list_len::<Single<u8>, u8, _, _>(&ids, &sample, &Whole, cx),
+    |out, cx| write_list::<Single<u8>, u8, _, _>(&ids, &sample, &Whole, out, cx),
+  );
+  let merging = Context::default()
+    .with_common(Common::default().with_duplicates(DuplicateFieldPolicy::ProtobufMerge));
+  let twice = [streamed.as_slice(), streamed.as_slice()].concat();
+  let mut slot: Option<ByteBuf> = None;
+  read_fields::<1, _, _>(
+    &mut Reader::new(&twice),
+    &mut DecodeCx::new(&merging),
+    |key| {
+      list_form::<Single<u8>>(key)
+        .filter(|_| key.tag() == 3)
+        .map(|form| (At::<0>, form))
+    },
+    |_, mut record| {
+      record.container(
+        &ids,
+        &mut slot,
+        <ByteBuf as Decode<'_, Groto, FixedU8>>::decode,
+        <u8 as Decode<'_, Groto, Single<u8>>>::decode,
+        <u8 as Decode<'_, Groto, Single<u8>>>::null,
+      )
+    },
+  )
+  .unwrap();
+  assert_eq!(slot.unwrap().as_ref(), [1, 2, 3, 1, 2, 3].as_slice());
+
+  // `IntoOwnedShape` from `&[u8]`, `Vec<u8>`, and `Numbers<'_, u8>`.
+  let from_slice: ByteBuf = (&[1_u8, 2, 3][..]).to_owned_shape(cx).unwrap();
+  let from_vec: ByteBuf = vec![1_u8, 2, 3].to_owned_shape(cx).unwrap();
+  let from_numbers: ByteBuf = Numbers::from_slice(&[1_u8, 2, 3])
+    .to_owned_shape(cx)
+    .unwrap();
+  assert_eq!(from_slice, sample);
+  assert_eq!(from_vec, sample);
+  assert_eq!(from_numbers, sample);
+}
+
+#[cfg(feature = "cower_0_1")]
+#[test]
+fn cower_texts_and_bytes() {
+  use cower_0_1::{
+    BorrowedPolicy, Cow as CowerCow, CowRepr, StaticPolicy, ToOwned as CowerToOwned,
+  };
+
+  // Default policy (`String` / `Vec<u8>`) over `Global`.
+  same(CowerCow::<str>::borrowed(""), &[0x00]);
+  same(CowerCow::<str>::borrowed("é"), &[0x02, 0xc3, 0xa9]);
+  same(
+    CowerCow::<str>::owned(String::from("é")),
+    &[0x02, 0xc3, 0xa9],
+  );
+  let read_text = {
+    let input = written::<StringMarker, str>(&"a".repeat(100));
+    assert_eq!(
+      read_within::<StringMarker, CowerCow<'static, str>>(&input, 99),
+      Err((DecodeErrorKind::MemoryLimit, 0))
+    );
+    read_within::<StringMarker, CowerCow<'static, str>>(&input, 100).unwrap()
+  };
+  assert!(read_text.is_owned() && read_text.as_ref() == "a".repeat(100).as_str());
+
+  let octets = [0x02, 0xde, 0xad];
+  let borrowed_bytes: CowerCow<'_, [u8]> = CowerCow::borrowed(&[0xde, 0xad]);
+  assert_eq!(written::<BytesMarker, _>(&borrowed_bytes), octets);
+  assert_eq!(written_part::<BytesMarker, _>(&borrowed_bytes), octets);
+  let read_bytes = {
+    let input = written::<BytesMarker, [u8]>(&[7; 100]);
+    assert_eq!(
+      read_within::<BytesMarker, CowerCow<'static, [u8]>>(&input, 99),
+      Err((DecodeErrorKind::MemoryLimit, 0))
+    );
+    read_within::<BytesMarker, CowerCow<'static, [u8]>>(&input, 100).unwrap()
+  };
+  assert!(read_bytes.is_owned() && read_bytes.as_ref() == [7; 100].as_slice());
+
+  // Custom policy backed by `packvec` handles over `Global`.
+  enum PackedPolicy {}
+  impl CowerToOwned<PackedPolicy> for str {
+    type Owned = Utf8Bytes;
+    type Storage<'a> = CowRepr<'a, Self, PackedPolicy>;
+  }
+  impl CowerToOwned<PackedPolicy> for [u8] {
+    type Owned = Bytes;
+    type Storage<'a> = CowRepr<'a, Self, PackedPolicy>;
+  }
+  same(
+    CowerCow::<str, PackedPolicy>::borrowed("é"),
+    &[0x02, 0xc3, 0xa9],
+  );
+  let packed_bytes: CowerCow<'static, [u8], PackedPolicy> =
+    read::<BytesMarker, _>(&octets).unwrap();
+  assert!(packed_bytes.is_owned() && packed_bytes.as_ref() == [0xde, 0xad].as_slice());
+  let context = Context::default();
+  let copied: CowerCow<'static, [u8], PackedPolicy> = (&[0xde_u8, 0xad][..])
+    .to_owned_shape(&mut DecodeCx::new(&context))
+    .unwrap();
+  assert!(copied.is_owned() && copied.as_ref() == [0xde, 0xad].as_slice());
+
+  // Read-only policies still encode.
+  let static_text: CowerCow<'_, str, StaticPolicy> = CowerCow::borrowed("hi");
+  assert_eq!(written::<StringMarker, _>(&static_text), [2, b'h', b'i']);
+  let borrowed_only: CowerCow<'_, [u8], BorrowedPolicy> = CowerCow::borrowed(b"hi");
+  assert_eq!(written::<BytesMarker, _>(&borrowed_only), [2, b'h', b'i']);
+}

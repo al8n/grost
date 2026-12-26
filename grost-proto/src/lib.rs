@@ -4,9 +4,12 @@
 //!
 //! - `std`, on by default: the standard library.
 //! - `alloc`: the heap types, without the standard library.
+//! - `bytes_1`: codecs for `bytes::Bytes`, read under `Global` alone.
+//! - `cower_0_1`: codecs for `cower::Cow<'_, str, P>` and `cower::Cow<'_, [u8], P>`, read under
+//!   the allocator of the policy's owned type.
 //!
-//! The two are independent, and any combination of them builds. With neither, the crate has no heap
-//! and exports everything that needs none.
+//! `std` and `alloc` are independent, and any combination of features builds. With neither tier,
+//! the crate has no heap and exports everything that needs none.
 //!
 //! # Texts and bytes
 //!

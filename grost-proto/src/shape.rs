@@ -32,6 +32,7 @@ pub(crate) mod list;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod map;
 mod option;
+mod packed;
 pub(crate) mod pointer;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod set;

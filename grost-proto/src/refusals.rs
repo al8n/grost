@@ -858,3 +858,284 @@ pub enum AnArenaThatIsGone {}
 /// ```
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub enum ASetterForAnotherAllocator {}
+
+/// A shared list of messages has no partial form of its own, because a shared handle cannot be
+/// edited in place. Use `Vec<Leg, A>` for a list of messages.
+///
+/// ```
+/// use grost_proto::{
+///   alloc::{Allocator, Global},
+///   error::Edited,
+///   shape::{Keep, Never, OwnedShape, Selectable},
+/// };
+/// grost_proto::message_selector! {
+///   /// Selector for `Leg`.
+///   pub LegSelector [] LegIndex 1 { id want_id set_id: () = Id 0 }
+/// }
+/// struct Leg;
+/// struct PartialLeg;
+/// impl Selectable for Leg {
+///   type Selector = LegSelector;
+///   type Null = Never;
+/// }
+/// impl Keep<LegSelector> for PartialLeg {
+///   fn keep(&mut self, _: &LegSelector) -> Result<(), Edited> {
+///     Ok(())
+///   }
+/// }
+/// impl OwnedShape for Leg {
+///   type Partial = PartialLeg;
+///   type PartialValue = PartialLeg;
+/// }
+/// fn partial<T: OwnedShape>() {}
+/// fn order<A: Allocator>() {
+///   partial::<Vec<Leg, A>>();
+/// }
+/// order::<Global>();
+/// ```
+///
+/// ```compile_fail,E0271
+/// use grost_proto::{
+///   alloc::{Allocator, Global},
+///   error::Edited,
+///   shape::{Keep, Never, OwnedShape, Selectable},
+/// };
+/// use packvec::DefaultSize;
+/// grost_proto::message_selector! {
+///   /// Selector for `Leg`.
+///   pub LegSelector [] LegIndex 1 { id want_id set_id: () = Id 0 }
+/// }
+/// struct Leg;
+/// struct PartialLeg;
+/// impl Selectable for Leg {
+///   type Selector = LegSelector;
+///   type Null = Never;
+/// }
+/// impl Keep<LegSelector> for PartialLeg {
+///   fn keep(&mut self, _: &LegSelector) -> Result<(), Edited> {
+///     Ok(())
+///   }
+/// }
+/// impl OwnedShape for Leg {
+///   type Partial = PartialLeg;
+///   type PartialValue = PartialLeg;
+/// }
+/// fn partial<T: OwnedShape>() {}
+/// fn order<A: Allocator>() {
+///   partial::<packvec::Vec<Leg, DefaultSize, A>>();
+/// }
+/// order::<Global>();
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum APackedListOfMessages {}
+
+/// A `packvec::Vec<T, S, A>` under `list(..)` is read under its own allocator alone.
+///
+/// ```
+/// use grost_proto::{
+///   alloc::Allocator,
+///   codec::Decode,
+///   groto::{Groto, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+/// };
+/// use packvec::DefaultSize;
+/// type Numbers = ListMarker<ScalarMarker<u32, Fixed32>>;
+/// fn read<'de, T: Decode<'de, Groto, Numbers, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<packvec::Vec<u32, DefaultSize, A>, A>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{
+///   alloc::Allocator,
+///   codec::Decode,
+///   groto::{Groto, encoding::Fixed32},
+///   marker::{ListMarker, ScalarMarker},
+/// };
+/// use packvec::DefaultSize;
+/// type Numbers = ListMarker<ScalarMarker<u32, Fixed32>>;
+/// fn read<'de, T: Decode<'de, Groto, Numbers, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<packvec::Vec<u32, DefaultSize>, A>();
+/// }
+/// ```
+#[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
+pub enum APackedListInAnotherAllocator {}
+
+/// Without a label, `packvec::Vec<u8, S, A>` is bytes, so `packvec::Vec<T, S, A>` has no default
+/// encoding for other element types: name `list(..)` on the field.
+///
+/// ```
+/// use grost_proto::{groto::Groto, shape::Encodable};
+/// use packvec::DefaultSize;
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<packvec::Vec<u8, DefaultSize>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{groto::Groto, shape::Encodable};
+/// use packvec::DefaultSize;
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<packvec::Vec<u32, DefaultSize>>();
+/// ```
+pub enum APackedListWithoutALabel {}
+
+/// `bytes::Bytes` takes its memory from `Global` alone. `packvec::Bytes<A>` is bytes under any
+/// allocator.
+///
+/// ```
+/// use grost_proto::{alloc::{Allocator, Global}, codec::Decode, groto::Groto, marker::BytesMarker};
+/// fn read<'de, T: Decode<'de, Groto, BytesMarker, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<bytes_1::Bytes, Global>();
+///   read::<packvec::Bytes<A>, A>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{alloc::Allocator, codec::Decode, groto::Groto, marker::BytesMarker};
+/// fn read<'de, T: Decode<'de, Groto, BytesMarker, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<bytes_1::Bytes, A>();
+/// }
+/// ```
+#[cfg(all(feature = "bytes_1", any(feature = "std", feature = "alloc")))]
+pub enum ABytesInAnArena {}
+
+/// The same under `list(..)`: `bytes::Bytes` is read under `Global` alone.
+///
+/// ```
+/// use grost_proto::{
+///   alloc::{Allocator, Global},
+///   codec::Decode,
+///   groto::{Groto, encoding::Fixed8},
+///   marker::{ListMarker, ScalarMarker},
+/// };
+/// type Octets = ListMarker<ScalarMarker<u8, Fixed8>>;
+/// fn read<'de, T: Decode<'de, Groto, Octets, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<bytes_1::Bytes, Global>();
+///   read::<Vec<u8, A>, A>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{
+///   alloc::Allocator,
+///   codec::Decode,
+///   groto::{Groto, encoding::Fixed8},
+///   marker::{ListMarker, ScalarMarker},
+/// };
+/// type Octets = ListMarker<ScalarMarker<u8, Fixed8>>;
+/// fn read<'de, T: Decode<'de, Groto, Octets, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<bytes_1::Bytes, A>();
+/// }
+/// ```
+#[cfg(all(feature = "bytes_1", any(feature = "std", feature = "alloc")))]
+pub enum ABytesListInAnArena {}
+
+/// `cower::Cow<'_, str, DefaultPolicy>` owns a `String`, so it is read under `Global` alone. A
+/// policy whose owned text takes `A` is read under `A`.
+///
+/// ```
+/// use core::marker::PhantomData;
+/// use grost_proto::{alloc::{Allocator, Global}, codec::Decode, groto::Groto, marker::StringMarker};
+/// struct Packed<A>(PhantomData<A>);
+/// impl<A: Allocator> cower_0_1::ToOwned<Packed<A>> for str {
+///   type Owned = packvec::Utf8Bytes<A>;
+///   type Storage<'a> = cower_0_1::CowRepr<'a, Self, Packed<A>>;
+/// }
+/// fn read<'de, T: Decode<'de, Groto, StringMarker, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<cower_0_1::Cow<'static, str>, Global>();
+///   read::<cower_0_1::Cow<'static, str, Packed<A>>, A>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{alloc::Allocator, codec::Decode, groto::Groto, marker::StringMarker};
+/// fn read<'de, T: Decode<'de, Groto, StringMarker, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<cower_0_1::Cow<'static, str>, A>();
+/// }
+/// ```
+#[cfg(all(feature = "cower_0_1", any(feature = "std", feature = "alloc")))]
+pub enum ACowerTextInAnArena {}
+
+/// `cower::Cow<'_, [u8], DefaultPolicy>` owns a `Vec<u8>`, so it is read under `Global` alone.
+///
+/// ```
+/// use core::marker::PhantomData;
+/// use grost_proto::{alloc::{Allocator, Global}, codec::Decode, groto::Groto, marker::BytesMarker};
+/// struct Packed<A>(PhantomData<A>);
+/// impl<A: Allocator> cower_0_1::ToOwned<Packed<A>> for [u8] {
+///   type Owned = packvec::Bytes<A>;
+///   type Storage<'a> = cower_0_1::CowRepr<'a, Self, Packed<A>>;
+/// }
+/// fn read<'de, T: Decode<'de, Groto, BytesMarker, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<cower_0_1::Cow<'static, [u8]>, Global>();
+///   read::<cower_0_1::Cow<'static, [u8], Packed<A>>, A>();
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{alloc::Allocator, codec::Decode, groto::Groto, marker::BytesMarker};
+/// fn read<'de, T: Decode<'de, Groto, BytesMarker, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<cower_0_1::Cow<'static, [u8]>, A>();
+/// }
+/// ```
+#[cfg(all(feature = "cower_0_1", any(feature = "std", feature = "alloc")))]
+pub enum ACowerBytesInAnArena {}
+
+/// A `cower::Cow` whose policy cannot own decoded bytes, such as `StaticPolicy`, is written and
+/// not read.
+///
+/// ```
+/// use grost_proto::{alloc::Global, codec::Decode, groto::Groto, marker::StringMarker};
+/// fn read<'de, T: Decode<'de, Groto, StringMarker, Global>>() {}
+/// read::<cower_0_1::Cow<'static, str>>();
+/// ```
+///
+/// ```compile_fail
+/// use grost_proto::{alloc::Global, codec::Decode, groto::Groto, marker::StringMarker};
+/// fn read<'de, T: Decode<'de, Groto, StringMarker, Global>>() {}
+/// read::<cower_0_1::Cow<'static, str, cower_0_1::StaticPolicy>>();
+/// ```
+#[cfg(all(feature = "cower_0_1", any(feature = "std", feature = "alloc")))]
+pub enum ACowerWithAStaticPolicy {}
+
+/// A `cower::Cow` with `BorrowedPolicy` has no owned storage, so it is written and not read.
+///
+/// ```
+/// use grost_proto::{alloc::Global, codec::Decode, groto::Groto, marker::StringMarker};
+/// fn read<'de, T: Decode<'de, Groto, StringMarker, Global>>() {}
+/// read::<cower_0_1::Cow<'static, str>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{alloc::Global, codec::Decode, groto::Groto, marker::StringMarker};
+/// fn read<'de, T: Decode<'de, Groto, StringMarker, Global>>() {}
+/// read::<cower_0_1::Cow<'static, str, cower_0_1::BorrowedPolicy>>();
+/// ```
+#[cfg(all(feature = "cower_0_1", any(feature = "std", feature = "alloc")))]
+pub enum ACowerWithABorrowedPolicy {}
+
+/// `cower::Cow<'_, [u8], P>` has no default marker: a field that holds one names `bytes`.
+///
+/// ```
+/// use grost_proto::{groto::Groto, shape::Encodable};
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<cower_0_1::Cow<'static, str>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{groto::Groto, shape::Encodable};
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<cower_0_1::Cow<'static, [u8]>>();
+/// ```
+#[cfg(feature = "cower_0_1")]
+pub enum ACowerOfBytesWithoutALabel {}
