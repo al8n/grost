@@ -103,12 +103,12 @@ grost_proto::borrowed_shape! {
 
 grost_proto::message_selector! {
   /// What is wanted of a [`Comment`].
-  tagged pub CommentSelector [; A] CommentIndex 1 {
-    id want_id set_id set_id_in: <u32 as Selectable>::Selector = Id 0,
-    text want_text set_text set_text_in: <Utf8Bytes as Selectable>::Selector = Text 1,
-    marks want_marks set_marks set_marks_in: <Vec<u32> as Selectable>::Selector = Marks 2,
-    replies want_replies set_replies set_replies_in: CommentSelector<A> = Replies 3,
-    quoted want_quoted set_quoted set_quoted_in: CommentSelector<A> = Quoted 4,
+  tagged pub CommentSelector [] CommentIndex 1 {
+    id want_id set_id: <u32 as Selectable>::Selector = Id 0,
+    text want_text set_text: <Utf8Bytes as Selectable>::Selector = Text 1,
+    marks want_marks set_marks: <Vec<u32> as Selectable>::Selector = Marks 2,
+    replies want_replies set_replies: <Vec<Comment> as Selectable>::Selector = Replies 3,
+    quoted want_quoted set_quoted: <Option<Box<Comment>> as Selectable>::Selector = Quoted 4,
   }
 }
 
