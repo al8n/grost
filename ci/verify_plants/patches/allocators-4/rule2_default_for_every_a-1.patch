@@ -1,0 +1,46 @@
+diff --git a/grost-proto/src/macros.rs b/grost-proto/src/macros.rs
+index 5b9a4138..f569b79a 100644
+--- a/grost-proto/src/macros.rs
++++ b/grost-proto/src/macros.rs
+@@ -83,8 +83,39 @@ macro_rules! message_parts {
+     $(where [$($where_in:tt)*])?
+     { $($field:ident),* $(,)? }
+   ) => {
+-    $crate::message_parts! {
+-      [$($def_generics)*] $def_whole, $def_part { $($field),* }
++    impl<$($def_generics)*> ::core::convert::TryFrom<$def_whole> for $def_part {
++      type Error = $crate::error::CompleteError;
++      #[inline]
++      fn try_from(whole: $def_whole) -> ::core::result::Result<Self, Self::Error> {
++        $crate::narrow::into_part(whole)
++      }
++    }
++    impl<$($def_generics)*> ::core::convert::TryFrom<$def_part> for $def_whole {
++      type Error = $crate::error::CompleteError;
++      #[inline]
++      fn try_from(part: $def_part) -> ::core::result::Result<Self, Self::Error> {
++        part.complete()
++      }
++    }
++    impl<$($in_generics)*> ::core::default::Default for $in_part {
++      #[inline]
++      fn default() -> Self {
++        Self { $($field: ::core::option::Option::None,)* }
++      }
++    }
++    impl<$($def_generics)*> $def_whole {
++      #[inline]
++      pub fn into_partial(self) -> ::core::result::Result<$def_part, $crate::error::CompleteError> {
++        $crate::narrow::into_part(self)
++      }
++    }
++    impl<$($def_generics)*> $def_part {
++      pub fn complete(self) -> ::core::result::Result<$def_whole, $crate::error::CompleteError> {
++        <$def_whole as $crate::shape::Complete>::complete(
++          self,
++          &mut ::core::default::Default::default(),
++        )
++      }
+     }
+     $crate::message_parts! {
+       @in [$($in_generics)*] in $alloc: $in_whole, $in_part $(where [$($where_in)*])?

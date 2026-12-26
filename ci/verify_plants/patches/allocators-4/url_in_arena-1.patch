@@ -1,0 +1,195 @@
+diff --git a/family/src/url.rs b/family/src/url.rs
+index d2c52631..6b924cea 100644
+--- a/family/src/url.rs
++++ b/family/src/url.rs
+@@ -2,6 +2,7 @@
+ //! caller's allocator.
+ 
+ use grost_proto::{
++  alloc::Allocator,
+   codec::{Decode, Encode, PartialDecode, PartialEncode},
+   context::{DecodeCx, SizeCx, WriteCx},
+   error::{CompleteError, DecodeError, Edited, EncodeError},
+@@ -46,24 +47,27 @@ impl Keep<()> for Url {
+   }
+ }
+ 
+-impl Complete for Url {
++impl<A> Complete<A> for Url {
+   #[inline]
+-  fn into_partial(self, _: &mut Budget) -> Result<Self::Partial, CompleteError> {
++  fn into_partial(self, _: &mut Budget<A>) -> Result<Self::Partial, CompleteError> {
+     Ok(self)
+   }
+ 
+   #[inline]
+-  fn into_partial_value(self, _: &mut Budget) -> Result<Option<Self::PartialValue>, CompleteError> {
++  fn into_partial_value(
++    self,
++    _: &mut Budget<A>,
++  ) -> Result<Option<Self::PartialValue>, CompleteError> {
+     Ok(Some(self))
+   }
+ 
+   #[inline]
+-  fn complete(partial: Self::Partial, _: &mut Budget) -> Result<Self, CompleteError> {
++  fn complete(partial: Self::Partial, _: &mut Budget<A>) -> Result<Self, CompleteError> {
+     Ok(partial)
+   }
+ 
+   #[inline]
+-  fn complete_value(partial: Self::PartialValue, _: &mut Budget) -> Result<Self, CompleteError> {
++  fn complete_value(partial: Self::PartialValue, _: &mut Budget<A>) -> Result<Self, CompleteError> {
+     Ok(partial)
+   }
+ }
+@@ -104,21 +108,21 @@ impl PartialEncode<Groto, StringMarker> for Url {
+   }
+ }
+ 
+-impl<'de> Decode<'de, Groto, StringMarker> for Url {
++impl<'de, A> Decode<'de, Groto, StringMarker, A> for Url {
+   #[inline]
+-  fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
+-    <String as Decode<'de, Groto, StringMarker>>::decode(r, cx).map(Self)
++  fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>) -> Result<Self, DecodeError> {
++    <&'de str as Decode<'de, Groto, StringMarker, A>>::decode(r, cx).map(|s| Self(s.to_owned()))
+   }
+ }
+ 
+-impl<'de> PartialDecode<'de, Groto, StringMarker> for Url {
++impl<'de, A> PartialDecode<'de, Groto, StringMarker, A> for Url {
+   #[inline]
+   fn partial_decode(
+     r: &mut Reader<'de>,
+     _: &(),
+-    cx: &mut DecodeCx<'_, Groto>,
++    cx: &mut DecodeCx<'_, Groto, A>,
+   ) -> Result<Self, DecodeError> {
+-    <Self as Decode<'de, Groto, StringMarker>>::decode(r, cx)
++    <Self as Decode<'de, Groto, StringMarker, A>>::decode(r, cx)
+   }
+ 
+   #[inline]
+@@ -126,20 +130,20 @@ impl<'de> PartialDecode<'de, Groto, StringMarker> for Url {
+     self,
+     r: &mut Reader<'de>,
+     _: &(),
+-    cx: &mut DecodeCx<'_, Groto>,
++    cx: &mut DecodeCx<'_, Groto, A>,
+   ) -> Result<Self, DecodeError> {
+-    <Self as Decode<'de, Groto, StringMarker>>::merge(self, r, cx)
++    <Self as Decode<'de, Groto, StringMarker, A>>::merge(self, r, cx)
+   }
+ }
+ 
+-impl IntoOwnedShape<Groto, Url> for &str {
++impl<A> IntoOwnedShape<Groto, Url, A> for &str {
+   #[inline]
+-  fn to_owned_shape(&self, cx: &mut DecodeCx<'_, Groto>) -> Result<Url, DecodeError> {
+-    <&str as IntoOwnedShape<Groto, String>>::to_owned_shape(self, cx).map(Url)
++  fn to_owned_shape(&self, _: &mut DecodeCx<'_, Groto, A>) -> Result<Url, DecodeError> {
++    Ok(Url((*self).to_owned()))
+   }
+ }
+ 
+-impl Shape<Groto> for Url {
++impl<A: Allocator + Clone> Shape<Groto, A> for Url {
+   type Ref<'a>
+     = &'a str
+   where
+@@ -153,77 +157,77 @@ impl Shape<Groto> for Url {
+   where
+     Self: 'a;
+   type ListRef<'a>
+-    = Vec<&'a str>
++    = Vec<&'a str, A>
+   where
+     Self: 'a;
+   type NullListRef<'a>
+-    = Vec<Option<&'a str>>
++    = Vec<Option<&'a str>, A>
+   where
+     Self: 'a;
+   type PartialListRef<'a>
+-    = Vec<&'a str>
++    = Vec<&'a str, A>
+   where
+     Self: 'a;
+   type NullPartialListRef<'a>
+-    = Vec<Option<&'a str>>
++    = Vec<Option<&'a str>, A>
+   where
+     Self: 'a;
+ 
+   #[inline]
+   fn decode_ref<'a>(
+     r: &mut Reader<'a>,
+-    cx: &mut DecodeCx<'_, Groto>,
++    cx: &mut DecodeCx<'_, Groto, A>,
+   ) -> Result<&'a str, DecodeError>
+   where
+     Self: 'a,
+   {
+-    <String as Shape<Groto>>::decode_ref(r, cx)
++    <&'a str as Decode<'a, Groto, StringMarker, A>>::decode(r, cx)
+   }
+ 
+   #[inline]
+   fn decode_ref_element<'a>(
+     r: &mut Reader<'a>,
+-    cx: &mut DecodeCx<'_, Groto>,
++    cx: &mut DecodeCx<'_, Groto, A>,
+   ) -> Result<&'a str, DecodeError>
+   where
+     Self: 'a,
+   {
+-    <String as Shape<Groto>>::decode_ref_element(r, cx)
++    <&'a str as Decode<'a, Groto, StringMarker, A>>::decode(r, cx)
+   }
+ 
+   #[inline]
+   fn decode_partial_ref<'a>(
+     r: &mut Reader<'a>,
+-    sel: &(),
+-    cx: &mut DecodeCx<'_, Groto>,
++    _: &(),
++    cx: &mut DecodeCx<'_, Groto, A>,
+   ) -> Result<&'a str, DecodeError>
+   where
+     Self: 'a,
+   {
+-    <String as Shape<Groto>>::decode_partial_ref(r, sel, cx)
++    <&'a str as Decode<'a, Groto, StringMarker, A>>::decode(r, cx)
+   }
+ 
+   #[inline]
+   fn decode_partial_ref_single<'a>(
+     r: &mut Reader<'a>,
+-    sel: &(),
+-    cx: &mut DecodeCx<'_, Groto>,
++    _: &(),
++    cx: &mut DecodeCx<'_, Groto, A>,
+   ) -> Result<&'a str, DecodeError>
+   where
+     Self: 'a,
+   {
+-    <String as Shape<Groto>>::decode_partial_ref_single(r, sel, cx)
++    <&'a str as Decode<'a, Groto, StringMarker, A>>::decode(r, cx)
+   }
+ 
+   #[inline]
+   fn decode_partial_ref_element<'a>(
+     r: &mut Reader<'a>,
+-    sel: &(),
+-    cx: &mut DecodeCx<'_, Groto>,
++    _: &(),
++    cx: &mut DecodeCx<'_, Groto, A>,
+   ) -> Result<&'a str, DecodeError>
+   where
+     Self: 'a,
+   {
+-    <String as Shape<Groto>>::decode_partial_ref_element(r, sel, cx)
++    <&'a str as Decode<'a, Groto, StringMarker, A>>::decode(r, cx)
+   }
+ }

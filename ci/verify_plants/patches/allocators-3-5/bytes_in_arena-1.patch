@@ -1,0 +1,16 @@
+--- a/grost-proto/src/groto/leaf/bytes_crate.rs
++++ b/grost-proto/src/groto/leaf/bytes_crate.rs
+@@ -135,10 +135,10 @@
+     Ok(Bytes::from(joined))
+   }
+ 
+-  impl<'de> Decode<'de, Groto, BytesMarker> for Bytes {
+-    fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError> {
++  impl<'de, A> Decode<'de, Groto, BytesMarker, A> for Bytes {
++    fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>) -> Result<Self, DecodeError> {
+       let at = r.offset();
+-      let bytes = <&'de [u8] as Decode<'de, Groto, BytesMarker>>::decode(r, cx)?;
++      let bytes = <&'de [u8] as Decode<'de, Groto, BytesMarker, A>>::decode(r, cx)?;
+       if bytes.is_empty() {
+         return Ok(Self::new());
+       }

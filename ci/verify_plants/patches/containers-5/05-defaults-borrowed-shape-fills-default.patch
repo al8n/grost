@@ -1,0 +1,12 @@
+diff --git a/family/src/orders_args.rs b/family/src/orders_args.rs
+--- a/family/src/orders_args.rs
++++ b/family/src/orders_args.rs
+@@ -418,7 +418,7 @@ impl<'a, A: Allocator + Clone> DecodeBody<'a, A> for OrdersArgsRef<'a> {
+       OrdersArgsIndex::Size => record.presence_value_ref::<u32>(&mut size),
+     })?;
+     Ok(Self {
+-      first,
++      first: Some(first.unwrap_or_else(OrdersArgs::default_first)),
+       size,
+       __meta: Meta::new(),
+     })

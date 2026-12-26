@@ -1,0 +1,37 @@
+--- a/grost-proto/src/groto/leaf/cower.rs
++++ b/grost-proto/src/groto/leaf/cower.rs
+@@ -111,11 +111,14 @@
+     impl<'de, P: ?Sized, A> Decode<'de, Groto, $marker, A> for Cow<'_, $lent, P>
+     where
+       $lent: ToOwned<P>,
+-      <$lent as ToOwned<P>>::Owned: DecodeOwned<Groto, $marker, A>,
++      <$lent as ToOwned<P>>::Owned: DecodeOwned<Groto, $marker>,
+     {
+       #[inline]
+       fn decode(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>) -> Result<Self, DecodeError> {
+-        <<$lent as ToOwned<P>>::Owned as Decode<'de, Groto, $marker, A>>::decode(r, cx)
++        let _ = cx;
++        let context = crate::groto::Context::default();
++        let mut global = DecodeCx::new(&context);
++        <<$lent as ToOwned<P>>::Owned as Decode<'de, Groto, $marker>>::decode(r, &mut global)
+           .map(Cow::owned)
+       }
+     }
+@@ -123,7 +126,7 @@
+     impl<'de, P: ?Sized, A> PartialDecode<'de, Groto, $marker, A> for Cow<'_, $lent, P>
+     where
+       $lent: ToOwned<P>,
+-      <$lent as ToOwned<P>>::Owned: DecodeOwned<Groto, $marker, A>,
++      <$lent as ToOwned<P>>::Owned: DecodeOwned<Groto, $marker>,
+     {
+       #[inline]
+       fn partial_decode(
+@@ -180,7 +183,7 @@
+   impl<P: ?Sized, A> Shape<Groto, A> for Cow<'_, str, P>
+   where
+     str: ToOwned<P>,
+-    <str as ToOwned<P>>::Owned: DecodeOwned<Groto, StringMarker, A>,
++    <str as ToOwned<P>>::Owned: DecodeOwned<Groto, StringMarker>,
+     for<'a> &'a str: IntoOwnedShape<Groto, <str as ToOwned<P>>::Owned, A>,
+     A: Allocator + Clone,
+   {

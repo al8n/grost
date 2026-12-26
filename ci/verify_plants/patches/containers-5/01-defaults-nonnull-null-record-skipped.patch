@@ -1,0 +1,12 @@
+diff --git a/family/src/orders_args.rs b/family/src/orders_args.rs
+--- a/family/src/orders_args.rs
++++ b/family/src/orders_args.rs
+@@ -211,7 +211,7 @@ fn field_of(key: Key) -> Option<(OrdersArgsIndex, Form)> {
+   const SIZE_CLEAR: u32 = SIZE_NULL.identifier();
+   match key.identifier() {
+     FIRST_VALUE => Some((OrdersArgsIndex::First, Form::Value)),
+-    FIRST_CLEAR if key.code() == NULL => Some((OrdersArgsIndex::First, Form::Null)),
++    FIRST_CLEAR if key.code() == NULL => None,
+     SIZE_VALUE => Some((OrdersArgsIndex::Size, Form::Value)),
+     SIZE_CLEAR if key.code() == NULL => Some((OrdersArgsIndex::Size, Form::Null)),
+     _ => null_element(key, OrdersArgs::TAGS, OrdersArgsIndex::at),

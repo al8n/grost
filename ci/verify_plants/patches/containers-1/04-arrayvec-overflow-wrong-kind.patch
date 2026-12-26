@@ -1,0 +1,12 @@
+diff --git a/grost-proto/src/shape/arrayvec.rs b/grost-proto/src/shape/arrayvec.rs
+--- a/grost-proto/src/shape/arrayvec.rs
++++ b/grost-proto/src/shape/arrayvec.rs
+@@ -70,7 +70,7 @@ impl<T, const CAP: usize> Put<T> for &mut ArrayVec<T, CAP> {
+   #[inline]
+   fn reserve<A>(&mut self, n: usize, at: usize, _: &mut Budget<A>) -> Result<(), DecodeError> {
+     if n > CAP - self.len() {
+-      return Err(DecodeError::new(DecodeErrorKind::CapacityExceeded, at));
++      return Err(DecodeError::new(DecodeErrorKind::LengthMismatch, at));
+     }
+     Ok(())
+   }

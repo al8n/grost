@@ -1,0 +1,14 @@
+diff --git a/grost-proto/src/narrow.rs b/grost-proto/src/narrow.rs
+--- a/grost-proto/src/narrow.rs
++++ b/grost-proto/src/narrow.rs
+@@ -52,7 +52,9 @@ pub fn keep_presence<V: Keep<S>, S: Selector>(
+ ) -> Result<(), Edited> {
+   match want {
+     Want::None => {
+-      *field = Presence::Absent;
++      if field.is_value() {
++        *field = Presence::Absent;
++      }
+       Ok(())
+     }
+     Want::All => Ok(()),

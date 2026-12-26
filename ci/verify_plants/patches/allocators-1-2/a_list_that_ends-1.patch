@@ -1,0 +1,16 @@
+diff --git a/grost-proto/src/context/lengths.rs b/grost-proto/src/context/lengths.rs
+--- a/grost-proto/src/context/lengths.rs
++++ b/grost-proto/src/context/lengths.rs
+@@ -91,7 +91,11 @@
+     /// Makes room for one more length behind the inline ones, or ends the list.
+     #[cold]
+     fn grow(&mut self) -> bool {
+-      self.rest.try_reserve(1).is_ok()
++      if self.rest.try_reserve(1).is_ok() {
++        return true;
++      }
++      self.too_long = true;
++      false
+     }
+ 
+     #[inline]

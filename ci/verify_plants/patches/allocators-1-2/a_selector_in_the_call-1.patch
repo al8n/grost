@@ -1,0 +1,46 @@
+diff --git a/grost-proto/tests/allocators/message.rs b/grost-proto/tests/allocators/message.rs
+--- a/grost-proto/tests/allocators/message.rs
++++ b/grost-proto/tests/allocators/message.rs
+@@ -450,21 +450,21 @@
+ message! {
+   /// A trade. Everything in it lies in one allocator.
+   "Trade" Trade PartialTrade TradeRef PartialTradeRef TradeIndex,
+-  selector [__S: Allocator + Clone,] TradeSelector<__S>, own TradeSelector<A>, whole TradeSelector,
++  selector [] TradeSelector<A>, own TradeSelector<A>, whole TradeSelector<A>,
+   struct [<A: Allocator = Global>] [<'a, A: Allocator = Global>], args [<A>] [<'a, A>] [<__B>],
+   impls [A: Allocator,] [A: Allocator + Clone,] [A: Allocator + Clone + 'a,] for [] in A, 'a 'de;
+   id Id want_id, 1 value u32 | u32: u32 | u32, u32, u32, u32;
+   note Note want_note, 2 value Utf8Bytes<A> | Utf8Bytes<A>:
+     Option<Utf8Bytes<A>> | Option<Utf8Bytes<A>>, Utf8Bytes<A>, Option<&'a str>, &'a str;
+-  legs Legs want_legs, 3 list_as Trade<A> | Trade<__S>:
+-    Vec<Trade<A>, A> | Vec<Trade<__S>, __S>, Vec<PartialTrade<A>, A>, Vec<TradeRef<'a, A>, A>, Vec<PartialTradeRef<'a, A>, A>;
++  legs Legs want_legs, 3 list_as Trade<A> | Trade<A>:
++    Vec<Trade<A>, A> | Vec<Trade<A>, A>, Vec<PartialTrade<A>, A>, Vec<TradeRef<'a, A>, A>, Vec<PartialTradeRef<'a, A>, A>;
+   sizes Sizes want_sizes, 4 packed u32 | u32:
+     Vec<u32, A> | Vec<u32, A>, Vec<u32, A>, Numbers<'a, u32, A>, Numbers<'a, u32, A>;
+   names Names want_names, 5 list Option<Utf8Bytes<A>> | Option<Utf8Bytes<A>>:
+     Vec<Option<Utf8Bytes<A>>, A> | Vec<Option<Utf8Bytes<A>>, A>, Vec<Option<Utf8Bytes<A>>, A>, Vec<Option<&'a str>, A>, Vec<Option<&'a str>, A>;
+   raw Raw want_raw, 6 value Bytes<A> | Bytes<A>: Bytes<A> | Bytes<A>, Bytes<A>, &'a [u8], &'a [u8];
+-  parent Parent want_parent, 7 value_as Trade<A> | Trade<__S>:
+-    Option<Box<Trade<A>, A>> | Option<Box<Trade<__S>, __S>>, Box<PartialTrade<A>, A>, Option<Box<TradeRef<'a, A>, A>>, Box<PartialTradeRef<'a, A>, A>;
++  parent Parent want_parent, 7 value_as Trade<A> | Trade<A>:
++    Option<Box<Trade<A>, A>> | Option<Box<Trade<A>, A>>, Box<PartialTrade<A>, A>, Option<Box<TradeRef<'a, A>, A>>, Box<PartialTradeRef<'a, A>, A>;
+   rows Rows want_rows, 8 list Vec<u32, A> | Vec<u32, A>:
+     Vec<Vec<u32, A>, A> | Vec<Vec<u32, A>, A>, Vec<Vec<u32, A>, A>, Vec<Numbers<'a, u32, A>, A>, Vec<Numbers<'a, u32, A>, A>;
+   price Price want_price, 9 value Price | Price:
+@@ -472,12 +472,9 @@
+ }
+ 
+ grost_proto::groto_codec! {
+-  message [A: Allocator + Clone,] Trade<A> as [__S: Allocator + Clone] Trade<__S>;
+-  shapes [A: Allocator + Clone,] in A: 'a
+-    Trade<A> = PartialTrade<A>, TradeRef<'a, A>, PartialTradeRef<'a, A>
+-    as [__S: Allocator + Clone] Trade<__S>;
+-  read_part ['a, A: Allocator + Clone + 'a, __S: Allocator + Clone] in A: 'a
+-    PartialTradeRef<'a, A> as Trade<__S>;
++  message [A: Allocator + Clone] Trade<A>;
++  shapes [A: Allocator + Clone] in A: 'a Trade<A> = PartialTrade<A>, TradeRef<'a, A>, PartialTradeRef<'a, A>;
++  read_part ['a, A: Allocator + Clone + 'a] in A: 'a PartialTradeRef<'a, A> as Trade<A>;
+ }
+ 
+ grost_proto::message_selector! {

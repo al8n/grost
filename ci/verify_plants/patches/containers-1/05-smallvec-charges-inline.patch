@@ -1,0 +1,11 @@
+diff --git a/grost-proto/src/shape/smallvec.rs b/grost-proto/src/shape/smallvec.rs
+--- a/grost-proto/src/shape/smallvec.rs
++++ b/grost-proto/src/shape/smallvec.rs
+@@ -204,6 +204,7 @@ mod owned {
+       budget: &mut Budget<B>,
+     ) -> Result<(), DecodeError> {
+       if n <= self.capacity() - self.len() {
++        budget.charge_elements(n, size_of::<T>(), at)?;
+         return Ok(());
+       }
+       let old_heap = if self.spilled() { self.capacity() } else { 0 };

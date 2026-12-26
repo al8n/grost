@@ -1,0 +1,16 @@
+diff --git a/grost-proto/src/groto/field.rs b/grost-proto/src/groto/field.rs
+--- a/grost-proto/src/groto/field.rs
++++ b/grost-proto/src/groto/field.rs
+@@ -330,7 +330,11 @@ fn form(
+ ) -> Option<Form> {
+   let wire_type = key.wire_type();
+   if wire_type == WireType::Extended {
+-    return (key.code() == NULL_ELEMENT).then_some(Form::NullElement);
++    return match key.code() {
++      NULL => Some(Form::Null),
++      NULL_ELEMENT => Some(Form::NullElement),
++      _ => None,
++    };
+   }
+   if Some(wire_type) == value {
+     return Some(form);

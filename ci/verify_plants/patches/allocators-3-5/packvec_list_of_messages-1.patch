@@ -1,0 +1,41 @@
+--- a/grost-proto/src/shape/packed.rs
++++ b/grost-proto/src/shape/packed.rs
+@@ -28,10 +28,7 @@
+ /// A shared handle cannot be changed in place, so its partial shape can only be itself. Its
+ /// elements therefore have to be leaves, whose own partial shape is themselves: a list of messages
+ /// uses `Vec<T, A>` instead.
+-impl<T, S: InlineSize, A: Allocator> OwnedShape for packvec::Vec<T, S, A>
+-where
+-  T: OwnedShape<Partial = T> + Selectable<Selector = ()>,
+-{
++impl<T: Selectable, S: InlineSize, A: Allocator> OwnedShape for packvec::Vec<T, S, A> {
+   type Partial = Self;
+   type PartialValue = Self;
+ }
+@@ -39,10 +36,7 @@
+ /// A shared handle of leaves is its own partial shape, so turning it into a part or back takes no
+ /// memory and holds in every build. `A` is the allocator of the handle itself. For elements that
+ /// have a partial shape of their own, such as messages, use `Vec<T, A>`.
+-impl<T, S: InlineSize, A: Allocator> Complete<A> for packvec::Vec<T, S, A>
+-where
+-  T: OwnedShape<Partial = T> + Selectable<Selector = ()>,
+-{
++impl<T: Selectable, S: InlineSize, A: Allocator> Complete<A> for packvec::Vec<T, S, A> {
+   #[inline]
+   fn into_partial(self, _: &mut Budget<A>) -> Result<Self, CompleteError> {
+     Ok(self)
+@@ -67,12 +61,9 @@
+ }
+ 
+ /// A shared handle of leaves has nothing inside it to narrow, so keeping it is a no-op.
+-impl<T, S: InlineSize, A: Allocator> Keep<()> for packvec::Vec<T, S, A>
+-where
+-  T: OwnedShape<Partial = T> + Selectable<Selector = ()>,
+-{
++impl<T: Selectable, S: InlineSize, A: Allocator> Keep<T::Selector> for packvec::Vec<T, S, A> {
+   #[inline]
+-  fn keep(&mut self, _: &()) -> Result<(), Edited> {
++  fn keep(&mut self, _: &T::Selector) -> Result<(), Edited> {
+     Ok(())
+   }
+ }

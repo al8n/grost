@@ -1,0 +1,13 @@
+diff --git a/family/src/orders_args.rs b/family/src/orders_args.rs
+--- a/family/src/orders_args.rs
++++ b/family/src/orders_args.rs
+@@ -355,8 +355,7 @@ impl OrdersArgs {
+     Ok(Self {
+       first: first.unwrap_or_else(Self::default_first),
+       size: match size {
+-        Presence::Absent => Self::default_size(),
+-        Presence::Null => None,
++        Presence::Absent | Presence::Null => Self::default_size(),
+         Presence::Value(value) => Some(value),
+       },
+     })

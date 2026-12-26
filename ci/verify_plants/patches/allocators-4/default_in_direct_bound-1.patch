@@ -1,0 +1,13 @@
+diff --git a/grost-proto/src/macros.rs b/grost-proto/src/macros.rs
+index 5b9a4138..a8d17afe 100644
+--- a/grost-proto/src/macros.rs
++++ b/grost-proto/src/macros.rs
+@@ -130,7 +130,7 @@ macro_rules! message_parts {
+ 
+     impl<$($def_generics)*> $def_whole
+     where
+-      for<'x> $default: $crate::alloc::DefaultIn<'x>,
++      $default: ::core::default::Default,
+     {
+       /// A part that has all of this message.
+       ///

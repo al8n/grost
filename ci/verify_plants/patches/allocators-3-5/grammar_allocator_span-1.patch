@@ -1,0 +1,11 @@
+--- a/grost-grammar/src/item.rs
++++ b/grost-grammar/src/item.rs
+@@ -974,7 +974,7 @@
+         Some(ident) => AllocatorWord::Parameter(ident),
+         None => AllocatorWord::Fixed(path.value().clone()),
+       };
+-      Some(Spanned::new(word, *path.span()))
++      Some(Spanned::new(word, *entry.word().span()))
+     }
+     _ => {
+       out.wrong_value(entry, Takes::Allocator);

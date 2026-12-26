@@ -1,0 +1,15 @@
+diff --git a/grost-proto/src/shape/slice_ptr.rs b/grost-proto/src/shape/slice_ptr.rs
+--- a/grost-proto/src/shape/slice_ptr.rs
++++ b/grost-proto/src/shape/slice_ptr.rs
+@@ -236,11 +236,8 @@ struct CountedSliceSink<'v, T> {
+ impl<T> Put<T> for &mut CountedSliceSink<'_, T> {
+   #[inline]
+   fn reserve<B>(&mut self, n: usize, at: usize, budget: &mut Budget<B>) -> Result<(), DecodeError> {
+-    let final_bytes =
+-      slice_counted_bytes::<T>(n).ok_or(DecodeError::new(DecodeErrorKind::MemoryLimit, at))?;
+     let total = n
+       .checked_mul(size_of::<T>())
+-      .and_then(|vec_bytes| vec_bytes.checked_add(final_bytes))
+       .ok_or(DecodeError::new(DecodeErrorKind::MemoryLimit, at))?;
+     // Charge both allocations together so a refusal happens before either is made.
+     budget.charge_elements(1, total, at)?;

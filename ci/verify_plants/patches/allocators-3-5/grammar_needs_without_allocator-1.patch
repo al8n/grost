@@ -1,0 +1,11 @@
+--- a/grost-grammar/src/item.rs
++++ b/grost-grammar/src/item.rs
+@@ -993,7 +993,7 @@
+   let Some(entry) = entry else {
+     return Vec::new();
+   };
+-  if !had_allocator {
++  if !had_allocator && !params.is_empty() {
+     out.word(
+       RefusalKind::MisplacedTypeWord(TypeWordFault::NeedsWithoutAllocator),
+       entry,

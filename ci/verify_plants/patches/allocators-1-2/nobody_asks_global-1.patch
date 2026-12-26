@@ -1,0 +1,16 @@
+diff --git a/grost-proto/src/selector/macros.rs b/grost-proto/src/selector/macros.rs
+--- a/grost-proto/src/selector/macros.rs
++++ b/grost-proto/src/selector/macros.rs
+@@ -755,9 +755,9 @@
+       }
+ 
+       fn is_subset_of(&self, wider: &Self) -> ::core::primitive::bool {
+-        wider.__places.is_all()
+-          || (self.__places.is_subset_of(wider.__places)
+-            $(&& $crate::selector::within(self.$want(), wider.$want()))*)
++        let mut both = ::core::clone::Clone::clone(wider);
++        <Self as $crate::selector::Selector>::merge(&mut both, ::core::clone::Clone::clone(self));
++        both == *wider
+       }
+     }
+ 

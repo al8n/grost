@@ -1,0 +1,15 @@
+--- a/grost-proto/src/shape/packed.rs
++++ b/grost-proto/src/shape/packed.rs
+@@ -153,11 +153,7 @@ mod owned {
+   /// `packvec::Vec<T, S, A>` list makes exactly one allocation request for elements of each
+   /// alignment so header growth in a newer `packvec` turns that test red.
+   const fn header_room<T, A>() -> usize {
+-    if size_of::<T>() == 0 {
+-      return 0;
+-    }
+-    let padding = align_of::<Header<T, A>>().saturating_sub(align_of::<T>());
+-    (size_of::<Header<T, A>>() + padding).div_ceil(size_of::<T>())
++    0
+   }
+ 
+   /// Sink that reserves elements and [`Header`] room together while still refusing more elements

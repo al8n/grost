@@ -9,9 +9,6 @@ on:
       - next
     paths-ignore:
       - 'LICENSE-*'
-  pull_request:
-    paths-ignore:
-      - 'LICENSE-*'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/next' && github.sha || '' }}

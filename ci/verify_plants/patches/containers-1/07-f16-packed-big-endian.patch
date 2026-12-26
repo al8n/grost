@@ -1,0 +1,12 @@
+diff --git a/grost-proto/src/groto/leaf/half.rs b/grost-proto/src/groto/leaf/half.rs
+--- a/grost-proto/src/groto/leaf/half.rs
++++ b/grost-proto/src/groto/leaf/half.rs
+@@ -34,7 +34,7 @@ fixed_codec!(
+   f16 as f16,
+   Fixed16,
+   2,
+-  |value| value.to_le_bytes(),
++  |value| value.to_be_bytes(),
+   |bytes| { Ok(f16::from_le_bytes(bytes)) }
+ );
+ 
