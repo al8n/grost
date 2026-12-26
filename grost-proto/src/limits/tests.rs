@@ -173,3 +173,25 @@ fn a_room_that_no_list_has() {
   let made = Budget::default().make_room(&mut list, usize::MAX, 7);
   assert_eq!(made, memory);
 }
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn header_and_items_pads_and_checks_overflow() {
+  type Header = ([usize; 2], ());
+  let word = size_of::<usize>();
+
+  assert_eq!(header_and_items::<(), u8>(0, 0), Ok(0));
+  assert_eq!(header_and_items::<(), u8>(5, 0), Ok(5));
+  assert_eq!(header_and_items::<Header, u8>(0, 0), Ok(2 * word));
+  assert_eq!(header_and_items::<Header, u8>(1, 0), Ok(3 * word));
+  assert_eq!(header_and_items::<Header, u8>(word, 0), Ok(3 * word));
+  assert_eq!(header_and_items::<Header, u8>(word + 1, 0), Ok(4 * word));
+  assert_eq!(
+    header_and_items::<Header, u8>(usize::MAX, 9),
+    Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 9))
+  );
+  assert_eq!(
+    header_and_items::<Header, u8>(isize::MAX as usize, 9),
+    Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 9))
+  );
+}

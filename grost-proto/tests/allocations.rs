@@ -19,7 +19,7 @@ use grost_proto::{
   groto::{Body, Context, Groto, Out, Reader, encoding::Fixed32, selector::decode},
   limits::{Budget, Limits},
   marker::{BytesMarker, MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker, Wire},
-  shape::{Complete, Encodable, Keep, Never, OwnedShape, Selectable, Shape},
+  shape::{Complete, Encodable, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape},
 };
 use packvec::{
   Bytes, BytesMut, Utf8Bytes, Utf8BytesMut, Utf8Vec, Utf8VecMut, WritableSize,
@@ -225,6 +225,108 @@ fn a_shared_pointer_pays_for_its_counters() {
   // Between the two shapes the counters stay as many as they were.
   let (whole, _) = counted(|| <Rc<u8>>::complete(Rc::new(7), &mut budget(0)));
   assert_eq!(whole, Ok(Rc::new(7)));
+}
+
+/// `Rc<str>` and `Arc<str>` pay for the full alignment-padded `RcBox`/`ArcInner` allocation, both
+/// when decoded from the wire and when copied via `IntoOwnedShape::to_owned_shape`.
+#[test]
+fn a_counted_text_pays_for_its_padding() {
+  #[track_caller]
+  fn check<T>()
+  where
+    T: for<'de> Decode<'de, Groto, StringMarker> + PartialEq + core::fmt::Debug,
+    for<'a> &'a str: IntoOwnedShape<Groto, T>,
+  {
+    let text_buf = "a".repeat(2 * size_of::<usize>() + 3);
+    for len in 0..=text_buf.len() {
+      let text = &text_buf[..len];
+      let bytes = written::<StringMarker, _>(&text);
+
+      let (decoded, (times, taken)) = counted(|| {
+        T::decode(
+          &mut Reader::new(&bytes),
+          &mut DecodeCx::new(&Context::default()),
+        )
+      });
+      assert!(decoded.is_ok(), "{}: len {len}", type_name::<T>());
+      assert_eq!(times, 1, "{}: len {len}", type_name::<T>());
+
+      // Decode: one byte short refuses at offset 0 with zero allocations; exact budget succeeds.
+      let (refused, allocated) = counted(|| {
+        T::decode(
+          &mut Reader::new(&bytes),
+          &mut DecodeCx::new(&within(taken - 1)),
+        )
+      });
+      assert_eq!(
+        refused,
+        Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 0)),
+        "{}: len {len}, takes {taken}",
+        type_name::<T>()
+      );
+      assert_eq!(allocated, (0, 0), "{}: len {len}", type_name::<T>());
+
+      let (ok, allocated) =
+        counted(|| T::decode(&mut Reader::new(&bytes), &mut DecodeCx::new(&within(taken))));
+      assert!(ok.is_ok(), "{}: len {len}, takes {taken}", type_name::<T>());
+      assert_eq!(allocated, (1, taken), "{}: len {len}", type_name::<T>());
+
+      // Non-zero decode offset is preserved on MemoryLimit refusal.
+      let mut prefixed = Vec::with_capacity(bytes.len() + 1);
+      prefixed.push(0);
+      prefixed.extend_from_slice(&bytes);
+      let (refused, allocated) = counted(|| {
+        let mut r = Reader::new(&prefixed);
+        r.take(1).expect("prefix byte");
+        T::decode(&mut r, &mut DecodeCx::new(&within(taken - 1)))
+      });
+      assert_eq!(
+        refused,
+        Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 1)),
+        "{}: len {len}, offset 1",
+        type_name::<T>()
+      );
+      assert_eq!(allocated, (0, 0), "{}: len {len}", type_name::<T>());
+
+      // `IntoOwnedShape::to_owned_shape`: refuses one byte short at offset 0 with zero allocations;
+      // accepts the exact padded size.
+      let (refused, allocated) = counted(|| {
+        <&str as IntoOwnedShape<Groto, T>>::to_owned_shape(
+          &text,
+          &mut DecodeCx::new(&within(taken - 1)),
+        )
+      });
+      assert_eq!(
+        refused,
+        Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 0)),
+        "{}: copy len {len}, takes {taken}",
+        type_name::<T>()
+      );
+      assert_eq!(allocated, (0, 0), "{}: copy len {len}", type_name::<T>());
+
+      let (ok, allocated) = counted(|| {
+        <&str as IntoOwnedShape<Groto, T>>::to_owned_shape(
+          &text,
+          &mut DecodeCx::new(&within(taken)),
+        )
+      });
+      assert!(
+        ok.is_ok(),
+        "{}: copy len {len}, takes {taken}",
+        type_name::<T>()
+      );
+      assert_eq!(
+        allocated,
+        (1, taken),
+        "{}: copy len {len}",
+        type_name::<T>()
+      );
+    }
+  }
+
+  check::<Rc<str>>();
+  #[cfg(target_has_atomic = "ptr")]
+  check::<std::sync::Arc<str>>();
 }
 
 /// A message by hand, as a generator would write it. The format does not know its `cache`.
