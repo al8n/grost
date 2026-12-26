@@ -845,7 +845,26 @@ fn a_selector_in_the_call() {
         next want_next set_next set_next_in: HolderSel<A> = Next 1,
       }
     }
+
+    grost_proto::message_selector! {
+      /// A generic selector whose parameter names match `H` and `V`.
+      tagged pub BinderNoAlloc [H, V] BinderNoAllocIndex 1 {
+        head want_head set_head: H = Head 0,
+        value want_value set_value: V = Value 1,
+      }
+    }
+
+    grost_proto::message_selector! {
+      /// An allocator-generic selector whose parameter names match `H`, `V`, and `HeldAlloc`.
+      tagged pub BinderWithAlloc [H, V; HeldAlloc] BinderWithAllocIndex 1 {
+        head want_head set_head set_head_in: H = Head 0,
+        value want_value set_value set_value_in: V = Value 1,
+      }
+    }
   }
+
+  let _: fill_in_arena::BinderNoAlloc<(), ()> = fill_in_arena::BinderNoAlloc::NONE;
+  let _: fill_in_arena::BinderWithAlloc<(), (), &Arena> = fill_in_arena::BinderWithAlloc::none();
 
   let mut fill = fill_in_arena::FillSel::NONE;
   fill
