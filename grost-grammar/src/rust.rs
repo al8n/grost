@@ -338,18 +338,24 @@ fn split_types(tokens: TokenStream) -> Vec<(Vec<TokenTree>, Option<Span>)> {
   let mut parts = Vec::new();
   let mut part = Vec::new();
   let mut angles = 0usize;
+  let mut after_minus = false;
   for token in tokens {
+    let mut minus = false;
     if let TokenTree::Punct(punct) = &token {
       match punct.as_char() {
         ',' if angles == 0 => {
           parts.push((std::mem::take(&mut part), Some(punct.span())));
+          after_minus = false;
           continue;
         }
         '<' => angles += 1,
-        '>' => angles = angles.saturating_sub(1),
+        // The `>` of `->` closes nothing.
+        '>' if !after_minus => angles = angles.saturating_sub(1),
+        '-' => minus = punct.spacing() == proc_macro2::Spacing::Joint,
         _ => {}
       }
     }
+    after_minus = minus;
     part.push(token);
   }
   if !part.is_empty() {
