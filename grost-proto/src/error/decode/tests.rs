@@ -49,6 +49,10 @@ fn error_text() {
       "the slot of a null is not zero, at byte 7",
     ),
     (
+      DecodeErrorKind::UnexpectedNull,
+      "a null record where the field may not be null, at byte 7",
+    ),
+    (
       DecodeErrorKind::UnexpectedNullElement,
       "a null element where none may be, at byte 7",
     ),

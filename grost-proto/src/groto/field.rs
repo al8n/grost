@@ -4,8 +4,10 @@
 
 use core::fmt;
 
+use vitrina::Presence;
+
 use super::{
-  Groto, Key, NULL_ELEMENT, Out, Reader, Record, SingleOf, ValueOf, WireType, identifier,
+  Groto, Key, NULL, NULL_ELEMENT, Out, Reader, Record, SingleOf, ValueOf, WireType, identifier,
   read_entry, stream::StreamIds,
 };
 use crate::{
@@ -15,7 +17,7 @@ use crate::{
   error::{DecodeError, DecodeErrorKind, EncodeError},
   marker::{Marker, Wire},
   selector::{Place, Want},
-  shape::{Encodable, Selectable, Shape},
+  shape::{Encodable, Never, Selectable, Shape},
 };
 
 /// What stands in front of a value, as bytes: the identifier, and for an
@@ -50,6 +52,15 @@ impl Head {
       len: 0,
     };
     empty.varint(identifier(tag, wire_type))
+  }
+
+  /// The whole record that clears a field (`Extended` with code [`NULL`] and length 0).
+  ///
+  /// # Panics
+  ///
+  /// For a tag that is out of range. In a constant that is a compile error.
+  pub const fn null(tag: u32) -> Self {
+    Self::record(tag, WireType::Extended).varint(NULL).varint(0)
   }
 
   /// The whole record of a null element.
@@ -179,6 +190,108 @@ where
   }
 }
 
+/// How many bytes [`put_presence`] writes.
+pub fn len_presence<M, T, W>(
+  head: &Head,
+  null: &Head,
+  value: Presence<&T>,
+  how: &W,
+  cx: &mut SizeCx<'_, Groto>,
+) -> usize
+where
+  M: Wire<Groto>,
+  T: ?Sized,
+  W: ItemWriter<Groto, M, T>,
+{
+  const {
+    assert!(
+      !M::NULLABLE,
+      "a presence field's inner marker may not be null"
+    )
+  }
+  match value {
+    Presence::Absent => 0,
+    Presence::Null => null.as_bytes().len(),
+    Presence::Value(value) => len::<M, T, W>(head, Some(value), how, cx),
+  }
+}
+
+/// Writes a field with three states: nothing for [`Absent`](Presence::Absent), `null` for
+/// [`Null`](Presence::Null), and the value's record for [`Value`](Presence::Value).
+///
+/// # Errors
+///
+/// Those of the writer and of `how`.
+pub fn put_presence<M, T, W>(
+  head: &Head,
+  null: &Head,
+  value: Presence<&T>,
+  how: &W,
+  out: &mut Out<'_>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError>
+where
+  M: Wire<Groto>,
+  T: ?Sized,
+  W: ItemWriter<Groto, M, T>,
+{
+  const {
+    assert!(
+      !M::NULLABLE,
+      "a presence field's inner marker may not be null"
+    )
+  }
+  match value {
+    Presence::Absent => Ok(()),
+    Presence::Null => out.put(null.as_bytes()),
+    Presence::Value(value) => put::<M, T, W>(head, Some(value), how, out, cx),
+  }
+}
+
+/// How many bytes [`put_presence_through`] writes.
+pub(super) fn len_presence_through<M, T>(
+  head: &Head,
+  null: &Head,
+  value: Presence<&T>,
+  want: Want<'_, M::Selector>,
+  cx: &mut SizeCx<'_, Groto>,
+) -> usize
+where
+  M: Wire<Groto>,
+  T: PartialEncode<Groto, M> + ?Sized,
+{
+  match want {
+    Want::None => 0,
+    Want::All => len_presence::<M, T, _>(head, null, value, &Whole, cx),
+    Want::Part(part) => len_presence::<M, T, _>(head, null, value, &Select(part), cx),
+  }
+}
+
+/// Writes what is wanted of a three-state field. Where `want` is nothing, nothing is written,
+/// even for [`Presence::Null`].
+///
+/// # Errors
+///
+/// Those of the writer and of the codec of `T`.
+pub(super) fn put_presence_through<M, T>(
+  head: &Head,
+  null: &Head,
+  value: Presence<&T>,
+  want: Want<'_, M::Selector>,
+  out: &mut Out<'_>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError>
+where
+  M: Wire<Groto>,
+  T: PartialEncode<Groto, M> + ?Sized,
+{
+  match want {
+    Want::None => Ok(()),
+    Want::All => put_presence::<M, T, _>(head, null, value, &Whole, out, cx),
+    Want::Part(part) => put_presence::<M, T, _>(head, null, value, &Select(part), out, cx),
+  }
+}
+
 /// How a record writes its field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -191,6 +304,8 @@ pub enum Form {
   Element,
   /// One element of a container, which is null.
   NullElement,
+  /// Clears a field that may be cleared, or marks an explicit null where a field has a default.
+  Null,
 }
 
 /// The wire type of one element of a stream. A container is written as `LengthDelimited` there, so
@@ -259,17 +374,29 @@ pub fn leaf_form<M: Wire<Groto>>(key: Key) -> Option<Form> {
   form(key, (M::WIRE_TYPE, Form::Value), None)
 }
 
+/// Adds [`Form::Null`] to a field's forms when `key` is an [`Extended`](WireType::Extended)
+/// record with code [`NULL`].
+#[inline]
+pub fn with_null(key: Key, form: Option<Form>) -> Option<Form> {
+  if key.wire_type() == WireType::Extended && key.code() == NULL {
+    return Some(Form::Null);
+  }
+  form
+}
+
 /// Whether a record of this form may stand under a field with one value: [`Form::Value`] alone may.
 /// `at` is where the record begins.
 ///
 /// # Errors
 ///
+/// [`UnexpectedNull`](DecodeErrorKind::UnexpectedNull) for a `Null` record,
 /// [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) for a null element, and
 /// [`UnexpectedElement`](DecodeErrorKind::UnexpectedElement) for each other form.
 #[inline]
 const fn one_value(form: Form, at: usize) -> Result<(), DecodeError> {
   let kind = match form {
     Form::Value => return Ok(()),
+    Form::Null => DecodeErrorKind::UnexpectedNull,
     Form::NullElement => DecodeErrorKind::UnexpectedNullElement,
     Form::Packed | Form::Element => DecodeErrorKind::UnexpectedElement,
   };
@@ -716,6 +843,367 @@ impl<'de, A> Incoming<'_, 'de, '_, A> {
     read.unwrap_or_else(|| self.skip())
   }
 
+  /// One value of a three-state field, written as `M`. A [`Form::Null`] record clears the slot to
+  /// [`Presence::Null`].
+  ///
+  /// # Errors
+  ///
+  /// [`InvalidExtension`](DecodeErrorKind::InvalidExtension) for a `Null` record with a non-zero
+  /// length, [`DuplicateField`](DecodeErrorKind::DuplicateField), and as for [`value`](Self::value).
+  pub fn presence_value<M, T>(mut self, slot: &mut Presence<T>) -> Result<Taken, DecodeError>
+  where
+    M: Wire<Groto>,
+    T: Decode<'de, Groto, M, A>,
+  {
+    const {
+      assert!(
+        !M::NULLABLE,
+        "a presence field's inner marker may not be null"
+      )
+    }
+    self.presence_one(slot, M::MERGES, T::decode, T::merge)
+  }
+
+  /// What `want` wants of one value of a three-state field. Where that is nothing, the record is
+  /// passed over.
+  ///
+  /// # Errors
+  ///
+  /// As for [`presence_value`](Self::presence_value).
+  pub fn presence_value_through<M, T>(
+    mut self,
+    slot: &mut Presence<T>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<Taken, DecodeError>
+  where
+    M: Wire<Groto>,
+    T: PartialDecode<'de, Groto, M, A>,
+  {
+    const {
+      assert!(
+        !M::NULLABLE,
+        "a presence field's inner marker may not be null"
+      )
+    }
+    let read = want.through(|part| {
+      self.presence_one(
+        slot,
+        M::MERGES,
+        |r, cx| T::partial_decode(r, part, cx),
+        |old, r, cx| old.partial_merge(r, part, cx),
+      )
+    });
+    read.unwrap_or_else(|| self.skip())
+  }
+
+  /// One value of a three-state field of a borrowed shape.
+  ///
+  /// # Errors
+  ///
+  /// As for [`presence_value`](Self::presence_value).
+  pub fn presence_value_ref<T>(
+    mut self,
+    slot: &mut Presence<T::Ref<'de>>,
+  ) -> Result<Taken, DecodeError>
+  where
+    T: Shape<Groto, A> + Selectable<Null = Never> + 'de,
+  {
+    self.presence_one_lent(slot, <SingleOf<T>>::MERGES, T::decode_ref)
+  }
+
+  /// What `want` wants of one value of a three-state field of a borrowed shape. Where that is
+  /// nothing, the record is passed over.
+  ///
+  /// # Errors
+  ///
+  /// As for [`presence_value`](Self::presence_value).
+  pub fn presence_value_ref_through<T>(
+    mut self,
+    slot: &mut Presence<T::PartialRefValue<'de>>,
+    want: Want<'_, T::Selector>,
+  ) -> Result<Taken, DecodeError>
+  where
+    T: Shape<Groto, A> + Selectable<Null = Never> + 'de,
+  {
+    let read = want.through(|part| {
+      self.presence_one_lent(slot, <ValueOf<T>>::MERGES, |r, cx| {
+        T::decode_partial_ref(r, part, cx)
+      })
+    });
+    read.unwrap_or_else(|| self.skip())
+  }
+
+  /// What `want` wants of one value of a three-state field of a borrowed shape, under the marker
+  /// `M`.
+  ///
+  /// # Errors
+  ///
+  /// As for [`presence_value`](Self::presence_value).
+  pub fn presence_value_ref_as<M, T>(
+    mut self,
+    slot: &mut Presence<T>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<Taken, DecodeError>
+  where
+    M: Wire<Groto>,
+    T: PartialDecode<'de, Groto, M, A>,
+  {
+    const {
+      assert!(
+        !M::NULLABLE,
+        "a presence field's inner marker may not be null"
+      )
+    }
+    let read = want.through(|part| {
+      self.presence_one_lent(slot, M::MERGES, |r, cx| T::partial_decode(r, part, cx))
+    });
+    read.unwrap_or_else(|| self.skip())
+  }
+
+  /// A three-state list or set. A [`Form::Null`] record clears the field, while a
+  /// [`Form::NullElement`] record appends a null element when `ids` allows one.
+  ///
+  /// # Errors
+  ///
+  /// As for [`list`](Self::list) and [`presence_value`](Self::presence_value).
+  pub fn presence_list<MC, M, C, E>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Presence<C>,
+  ) -> Result<Taken, DecodeError>
+  where
+    MC: Wire<Groto>,
+    M: Wire<Groto>,
+    C: Decode<'de, Groto, MC, A> + Grow<'de, Groto, E, A>,
+    E: Decode<'de, Groto, M, A>,
+  {
+    const {
+      assert!(
+        !MC::NULLABLE,
+        "a presence field's inner marker may not be null"
+      )
+    }
+    self.presence_container(ids, slot, C::decode, E::decode, E::null)
+  }
+
+  /// What `want` wants of each element of a three-state list. Where that is nothing, the record is
+  /// passed over.
+  ///
+  /// # Errors
+  ///
+  /// As for [`presence_list`](Self::presence_list).
+  pub fn presence_list_through<MC, M, C, E>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Presence<C>,
+    want: Want<'_, M::Selector>,
+  ) -> Result<Taken, DecodeError>
+  where
+    MC: Wire<Groto, Selector = M::Selector>,
+    M: Wire<Groto>,
+    C: PartialDecode<'de, Groto, MC, A> + Grow<'de, Groto, E, A>,
+    E: PartialDecode<'de, Groto, M, A>,
+  {
+    const {
+      assert!(
+        !MC::NULLABLE,
+        "a presence field's inner marker may not be null"
+      )
+    }
+    let read = want.through(|part| {
+      self.presence_container(
+        ids,
+        slot,
+        |r, cx| C::partial_decode(r, part, cx),
+        |r, cx| E::partial_decode(r, part, cx),
+        E::null,
+      )
+    });
+    read.unwrap_or_else(|| self.skip())
+  }
+
+  /// A three-state list or set of a borrowed shape.
+  ///
+  /// # Errors
+  ///
+  /// As for [`presence_list`](Self::presence_list).
+  pub fn presence_list_ref<C, E>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Presence<C::Ref<'de>>,
+  ) -> Result<Taken, DecodeError>
+  where
+    C: Shape<Groto, A> + Selectable<Null = Never> + 'de,
+    E: Shape<Groto, A> + 'de,
+    C::Ref<'de>: Grow<'de, Groto, E::Ref<'de>, A>,
+  {
+    self.presence_container(ids, slot, C::decode_ref, E::decode_ref, E::null_ref)
+  }
+
+  /// What `want` wants of each element of a three-state list of a borrowed shape.
+  ///
+  /// # Errors
+  ///
+  /// As for [`presence_list`](Self::presence_list).
+  pub fn presence_list_ref_through<C, E>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Presence<C::PartialRefValue<'de>>,
+    want: Want<'_, E::Selector>,
+  ) -> Result<Taken, DecodeError>
+  where
+    C: Shape<Groto, A>
+      + Selectable<Null = Never>
+      + Selectable<Selector = <E as Selectable>::Selector>
+      + 'de,
+    E: Shape<Groto, A> + 'de,
+    C::PartialRefValue<'de>: Grow<'de, Groto, E::PartialRef<'de>, A>,
+  {
+    let read = want.through(|part| {
+      self.presence_container(
+        ids,
+        slot,
+        |r, cx| C::decode_partial_ref(r, part, cx),
+        |r, cx| E::decode_partial_ref_single(r, part, cx),
+        E::null_partial_ref,
+      )
+    });
+    read.unwrap_or_else(|| self.skip())
+  }
+
+  /// A three-state map.
+  ///
+  /// # Errors
+  ///
+  /// As for [`map`](Self::map) and [`presence_value`](Self::presence_value).
+  pub fn presence_map<MC, KM, VM, C, K, V>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Presence<C>,
+  ) -> Result<Taken, DecodeError>
+  where
+    MC: Wire<Groto>,
+    KM: Wire<Groto>,
+    VM: Wire<Groto>,
+    C: Decode<'de, Groto, MC, A> + Grow<'de, Groto, (K, V), A>,
+    K: Decode<'de, Groto, KM, A>,
+    V: Decode<'de, Groto, VM, A>,
+  {
+    const {
+      assert!(
+        !MC::NULLABLE,
+        "a presence field's inner marker may not be null"
+      )
+    }
+    let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| {
+      read_entry::<KM, VM, K, V, _>(r, cx, K::decode, V::decode, V::null)
+    };
+    self.presence_container(ids, slot, C::decode, entry, no_entry_is_null)
+  }
+
+  /// What `want` wants of each value of a three-state map.
+  ///
+  /// # Errors
+  ///
+  /// As for [`presence_map`](Self::presence_map).
+  pub fn presence_map_through<MC, KM, VM, C, K, V>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Presence<C>,
+    want: Want<'_, VM::Selector>,
+  ) -> Result<Taken, DecodeError>
+  where
+    MC: Wire<Groto, Selector = VM::Selector>,
+    KM: Wire<Groto>,
+    VM: Wire<Groto>,
+    C: PartialDecode<'de, Groto, MC, A> + Grow<'de, Groto, (K, V), A>,
+    K: Decode<'de, Groto, KM, A>,
+    V: PartialDecode<'de, Groto, VM, A>,
+  {
+    const {
+      assert!(
+        !MC::NULLABLE,
+        "a presence field's inner marker may not be null"
+      )
+    }
+    let read = want.through(|part| {
+      let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| {
+        let value =
+          |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| V::partial_decode(r, part, cx);
+        read_entry::<KM, VM, K, V, _>(r, cx, K::decode, value, V::null)
+      };
+      let whole =
+        |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| C::partial_decode(r, part, cx);
+      self.presence_container(ids, slot, whole, entry, no_entry_is_null)
+    });
+    read.unwrap_or_else(|| self.skip())
+  }
+
+  /// A three-state map of a borrowed shape.
+  ///
+  /// # Errors
+  ///
+  /// As for [`presence_map`](Self::presence_map).
+  pub fn presence_map_ref<C, K, V>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Presence<C::Ref<'de>>,
+  ) -> Result<Taken, DecodeError>
+  where
+    C: Shape<Groto, A> + Selectable<Null = Never> + 'de,
+    K: Shape<Groto, A> + 'de,
+    V: Shape<Groto, A> + 'de,
+    C::Ref<'de>: Grow<'de, Groto, (K::Ref<'de>, V::Ref<'de>), A>,
+  {
+    let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| {
+      read_entry::<SingleOf<K>, SingleOf<V>, _, _, _>(
+        r,
+        cx,
+        K::decode_ref,
+        V::decode_ref,
+        V::null_ref,
+      )
+    };
+    self.presence_container(ids, slot, C::decode_ref, entry, no_entry_is_null)
+  }
+
+  /// What `want` wants of each value of a three-state map of a borrowed shape.
+  ///
+  /// # Errors
+  ///
+  /// As for [`presence_map`](Self::presence_map).
+  pub fn presence_map_ref_through<C, K, V>(
+    mut self,
+    ids: &StreamIds,
+    slot: &mut Presence<C::PartialRefValue<'de>>,
+    want: Want<'_, V::Selector>,
+  ) -> Result<Taken, DecodeError>
+  where
+    C: Shape<Groto, A>
+      + Selectable<Null = Never>
+      + Selectable<Selector = <V as Selectable>::Selector>
+      + 'de,
+    K: Shape<Groto, A> + 'de,
+    V: Shape<Groto, A> + 'de,
+    C::PartialRefValue<'de>: Grow<'de, Groto, (K::Ref<'de>, V::PartialRef<'de>), A>,
+  {
+    let read = want.through(|part| {
+      let entry = |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| {
+        read_entry::<SingleOf<K>, SingleOf<V>, _, _, _>(
+          r,
+          cx,
+          K::decode_ref,
+          |r, cx| V::decode_partial_ref_single(r, part, cx),
+          V::null_partial_ref,
+        )
+      };
+      let whole =
+        |r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>| C::decode_partial_ref(r, part, cx);
+      self.presence_container(ids, slot, whole, entry, no_entry_is_null)
+    });
+    read.unwrap_or_else(|| self.skip())
+  }
+
   /// Passes over the record: nobody wants it after all.
   ///
   /// # Errors
@@ -773,6 +1261,113 @@ impl<'de, A> Incoming<'_, 'de, '_, A> {
     Ok(Taken(()))
   }
 
+  /// One value of a three-state field.
+  fn presence_one<T>(
+    &mut self,
+    slot: &mut Presence<T>,
+    merges: bool,
+    decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<T, DecodeError>,
+    merge: impl FnOnce(T, &mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<T, DecodeError>,
+  ) -> Result<Taken, DecodeError> {
+    let at = self.before.offset();
+    if self.form == Form::Null {
+      if !slot.is_absent() && policy(self.cx) == DuplicateFieldPolicy::Refuse {
+        return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+      }
+      self.r.skip(self.key)?;
+      *slot = Presence::Null;
+      return Ok(Taken(()));
+    }
+    one_value(self.form, at)?;
+    let old = match (core::mem::take(slot), policy(self.cx)) {
+      (Presence::Null | Presence::Value(_), DuplicateFieldPolicy::Refuse) => {
+        return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+      }
+      (Presence::Value(old), DuplicateFieldPolicy::ProtobufMerge) if merges => Some(old),
+      _ => None,
+    };
+    *slot = Presence::Value(match old {
+      Some(old) => merge(old, self.r, self.cx)?,
+      None => decode(self.r, self.cx)?,
+    });
+    Ok(Taken(()))
+  }
+
+  /// One value of a three-state field of a borrowed shape.
+  fn presence_one_lent<T>(
+    &mut self,
+    slot: &mut Presence<T>,
+    merges: bool,
+    decode: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<T, DecodeError>,
+  ) -> Result<Taken, DecodeError> {
+    let at = self.before.offset();
+    if self.form == Form::Null {
+      if !slot.is_absent() && policy(self.cx) == DuplicateFieldPolicy::Refuse {
+        return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+      }
+      self.r.skip(self.key)?;
+      *slot = Presence::Null;
+      return Ok(Taken(()));
+    }
+    one_value(self.form, at)?;
+    let refused = match (&*slot, policy(self.cx)) {
+      (Presence::Absent, _) => false,
+      (Presence::Null, DuplicateFieldPolicy::Refuse) => true,
+      (Presence::Null, DuplicateFieldPolicy::LastWins | DuplicateFieldPolicy::ProtobufMerge) => {
+        false
+      }
+      (Presence::Value(_), DuplicateFieldPolicy::Refuse) => true,
+      (Presence::Value(_), DuplicateFieldPolicy::LastWins) => false,
+      (Presence::Value(_), DuplicateFieldPolicy::ProtobufMerge) => merges,
+    };
+    if refused {
+      return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+    }
+    *slot = Presence::Value(decode(self.r, self.cx)?);
+    Ok(Taken(()))
+  }
+
+  /// One record of a three-state container.
+  fn presence_container<C, E>(
+    &mut self,
+    ids: &StreamIds,
+    slot: &mut Presence<C>,
+    whole: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<C, DecodeError>,
+    one: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<E, DecodeError>,
+    null: impl FnOnce(usize, &mut DecodeCx<'_, Groto, A>) -> Result<Option<E>, DecodeError>,
+  ) -> Result<Taken, DecodeError>
+  where
+    C: Grow<'de, Groto, E, A>,
+  {
+    let at = self.before.offset();
+    if self.form == Form::Null {
+      if !slot.is_absent() && policy(self.cx) == DuplicateFieldPolicy::Refuse {
+        return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+      }
+      self.r.skip(self.key)?;
+      let last = &mut self.elements[self.place as usize / 64];
+      let bit = 1_u64 << (self.place % 64);
+      *last &= !bit;
+      *slot = Presence::Null;
+      return Ok(Taken(()));
+    }
+    if self.form == Form::NullElement && !ids.nullable() {
+      return Err(DecodeError::new(DecodeErrorKind::UnexpectedNullElement, at));
+    }
+    if slot.is_null() && policy(self.cx) == DuplicateFieldPolicy::Refuse {
+      return Err(DecodeError::new(DecodeErrorKind::DuplicateField, at));
+    }
+    let mut inner = match core::mem::take(slot) {
+      Presence::Value(value) => Some(value),
+      Presence::Absent | Presence::Null => None,
+    };
+    let taken = self.container(ids, &mut inner, whole, one, null)?;
+    if let Some(value) = inner {
+      *slot = Presence::Value(value);
+    }
+    Ok(taken)
+  }
+
   /// One record of a container. `whole` reads a packed one, `one` an element, and `null` makes a null
   /// one, as [`Decode::null`] does.
   pub(super) fn container<C, E>(
@@ -788,6 +1383,9 @@ impl<'de, A> Incoming<'_, 'de, '_, A> {
   {
     let at = self.before.offset();
     let refused = |kind| DecodeError::new(kind, at);
+    if self.form == Form::Null {
+      return Err(refused(DecodeErrorKind::UnexpectedNull));
+    }
     let null_element = self.form == Form::NullElement;
     if null_element && !ids.nullable() {
       return Err(refused(DecodeErrorKind::UnexpectedNullElement));

@@ -9,6 +9,8 @@
 
 use core::convert::Infallible;
 
+use vitrina::Presence;
+
 use super::{
   Groto, Out, WireType,
   field::{Head, stream_wire},
@@ -337,6 +339,102 @@ where
     (Some(map), Want::All) => write_map::<KM, VM, K, V, _, _>(ids, map, &Whole, out, cx),
     (Some(map), Want::Part(part)) => {
       write_map::<KM, VM, K, V, _, _>(ids, map, &Select(part), out, cx)
+    }
+  }
+}
+
+/// How many bytes [`write_presence_list_through`] writes.
+pub(super) fn presence_list_len_through<M, E, L>(
+  ids: &StreamIds,
+  null: &Head,
+  list: Presence<&L>,
+  want: Want<'_, M::Selector>,
+  cx: &mut SizeCx<'_, Groto>,
+) -> usize
+where
+  M: Wire<Groto>,
+  E: PartialEncode<Groto, M> + ?Sized,
+  L: EachRef<E> + ?Sized,
+{
+  match (list, want) {
+    (Presence::Absent, _) | (_, Want::None) => 0,
+    (Presence::Null, _) => null.as_bytes().len(),
+    (Presence::Value(list), want) => list_len_through::<M, E, L>(ids, Some(list), want, cx),
+  }
+}
+
+/// Writes what is wanted of a three-state streamed list or set.
+///
+/// # Errors
+///
+/// As for [`write_list`].
+pub(super) fn write_presence_list_through<M, E, L>(
+  ids: &StreamIds,
+  null: &Head,
+  list: Presence<&L>,
+  want: Want<'_, M::Selector>,
+  out: &mut Out<'_>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError>
+where
+  M: Wire<Groto>,
+  E: PartialEncode<Groto, M> + ?Sized,
+  L: EachRef<E> + ?Sized,
+{
+  match (list, want) {
+    (Presence::Absent, _) | (_, Want::None) => Ok(()),
+    (Presence::Null, _) => out.put(null.as_bytes()),
+    (Presence::Value(list), want) => write_list_through::<M, E, L>(ids, Some(list), want, out, cx),
+  }
+}
+
+/// How many bytes [`write_presence_map_through`] writes.
+pub(super) fn presence_map_len_through<KM, VM, K, V, C>(
+  ids: &StreamIds,
+  null: &Head,
+  map: Presence<&C>,
+  want: Want<'_, VM::Selector>,
+  cx: &mut SizeCx<'_, Groto>,
+) -> usize
+where
+  KM: Wire<Groto>,
+  VM: Wire<Groto>,
+  K: Encode<Groto, KM>,
+  V: PartialEncode<Groto, VM>,
+  C: EachEntry<K, V> + ?Sized,
+{
+  match (map, want) {
+    (Presence::Absent, _) | (_, Want::None) => 0,
+    (Presence::Null, _) => null.as_bytes().len(),
+    (Presence::Value(map), want) => map_len_through::<KM, VM, K, V, C>(ids, Some(map), want, cx),
+  }
+}
+
+/// Writes what is wanted of a three-state streamed map.
+///
+/// # Errors
+///
+/// As for [`write_map`].
+pub(super) fn write_presence_map_through<KM, VM, K, V, C>(
+  ids: &StreamIds,
+  null: &Head,
+  map: Presence<&C>,
+  want: Want<'_, VM::Selector>,
+  out: &mut Out<'_>,
+  cx: &mut WriteCx<'_, Groto>,
+) -> Result<(), EncodeError>
+where
+  KM: Wire<Groto>,
+  VM: Wire<Groto>,
+  K: Encode<Groto, KM>,
+  V: PartialEncode<Groto, VM>,
+  C: EachEntry<K, V> + ?Sized,
+{
+  match (map, want) {
+    (Presence::Absent, _) | (_, Want::None) => Ok(()),
+    (Presence::Null, _) => out.put(null.as_bytes()),
+    (Presence::Value(map), want) => {
+      write_map_through::<KM, VM, K, V, C>(ids, Some(map), want, out, cx)
     }
   }
 }

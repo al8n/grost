@@ -129,3 +129,63 @@ fn a_field_that_is_completed() {
     Ok(Some(7))
   );
 }
+
+#[test]
+fn presence_keep_and_complete() {
+  let budget = &mut Budget::new(Limits::DEFAULT.with_element_memory(0));
+  assert_eq!(
+    into_partial_presence::<u32, _>(Presence::Absent, budget),
+    Ok(Presence::Absent)
+  );
+  assert_eq!(
+    into_partial_presence::<u32, _>(Presence::Null, budget),
+    Ok(Presence::Null)
+  );
+  assert_eq!(
+    into_partial_presence::<u32, _>(Presence::Value(7), budget),
+    Ok(Presence::Value(7))
+  );
+  assert_eq!(
+    complete_presence::<u32, _>(Presence::Absent, budget),
+    Ok(Presence::Absent)
+  );
+  assert_eq!(
+    complete_presence::<u32, _>(Presence::Null, budget),
+    Ok(Presence::Null)
+  );
+  assert_eq!(
+    complete_presence::<u32, _>(Presence::Value(7), budget),
+    Ok(Presence::Value(7))
+  );
+
+  // `Want::None` clears `Presence::Null` and `Presence::Value` alike to `Presence::Absent`.
+  let mut cleared = Presence::<PartialInner>::Null;
+  keep_presence(&mut cleared, Want::None).unwrap();
+  assert_eq!(cleared, Presence::Absent);
+
+  let mut kept_null = Presence::<PartialInner>::Null;
+  let only_x = InnerSelector::of(&[InnerIndex::X]);
+  keep_presence(&mut kept_null, Want::Part(&only_x)).unwrap();
+  assert_eq!(kept_null, Presence::Null);
+
+  let mut value = Presence::Value(PartialInner {
+    x: Some(2),
+    y: Some(3),
+  });
+  keep_presence(&mut value, Want::Part(&only_x)).unwrap();
+  assert_eq!(
+    value,
+    Presence::Value(PartialInner {
+      x: Some(2),
+      y: None,
+    })
+  );
+  keep_presence(&mut value, Want::None).unwrap();
+  assert_eq!(value, Presence::Absent);
+
+  let mut leaf = Presence::Null;
+  keep_presence_leaf::<u32>(&mut leaf, Want::All);
+  assert_eq!(leaf, Presence::Null);
+  keep_presence_leaf::<u32>(&mut leaf, Want::None);
+  assert_eq!(leaf, Presence::Absent);
+}
