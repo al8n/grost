@@ -4,6 +4,10 @@
 //! the array itself takes no heap memory. An input with more than `N` elements is refused with
 //! [`DecodeErrorKind::CapacityExceeded`], and one with fewer than `N` elements with
 //! [`DecodeErrorKind::LengthMismatch`].
+//!
+//! A fixed-length array cannot hold a half-filled value between streamed records, so it does not
+//! implement [`Grow`](crate::codec::Grow). Use `Vec<T, A>` or `arrayvec::ArrayVec<T, N>` (behind
+//! the `arrayvec_0_7` feature) where a list may arrive as a stream.
 
 use crate::{
   codec::{Decode, Each, PartialDecode, Put},

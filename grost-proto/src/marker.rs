@@ -42,7 +42,8 @@ pub trait Marker: Sealed {
 /// whose encodings nobody here knows. No other crate can add to it.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` can be neither a map's key nor a set's element",
-  note = "a key is a `bool`, an integer, a `char`, an enum, a text, bytes or an opaque value"
+  note = "a key is a `bool`, an integer, a `char`, an enum, a text, bytes or an opaque value",
+  note = "without a label an array of bytes is a list; name `bytes`, `wire = fixed128` (`[u8; 16]`) or `wire = fixed256` (`[u8; 32]`) at the field"
 )]
 pub trait KeyMarker: Marker {}
 

@@ -1158,7 +1158,8 @@ pub enum ACowerOfBytesWithoutALabel {}
 pub enum AVecDequeThatIsRead {}
 
 /// A fixed-length array `[T; N]` cannot hold a half-filled value between streamed records, so it
-/// does not implement `Grow`.
+/// does not implement `Grow`. Use `Vec<T, A>` or `arrayvec::ArrayVec<T, N>` where elements may
+/// arrive as a stream.
 ///
 /// ```
 /// use grost_proto::{codec::Grow, groto::Groto};
