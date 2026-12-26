@@ -141,8 +141,9 @@ mod owned {
   /// Beside the bytes of an immutable handle: what its clones share.
   ///
   /// Mirrors `packvec`'s `#[repr(C)]` shared-vector header (four machine words followed by `A`).
-  /// Because `packvec` places this header in the tail of the byte buffer, it reserves up to
-  /// `align_of::<Self>() - 1` extra bytes for alignment padding.
+  /// Unlike `limits::header_and_items` (header before bytes), `packvec` places this header at the
+  /// tail of the byte buffer and reserves up to `align_of::<Self>() - 1` extra bytes for tail
+  /// alignment padding.
   #[repr(C)]
   struct Shared<A> {
     _strong: Strong,
@@ -157,6 +158,9 @@ mod owned {
   }
 
   /// Beside the bytes of a mutable handle: where its window on them stands.
+  ///
+  /// Unlike `limits::header_and_items`, `packvec` allocates the window block and byte buffer as two
+  /// separate allocations, so no inter-field padding is added between them.
   struct Window<A> {
     _words: [usize; 6],
     _alloc: A,
