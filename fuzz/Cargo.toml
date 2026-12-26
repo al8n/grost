@@ -11,6 +11,7 @@ cargo-fuzz = true
 grost-family = { path = "../family" }
 grost-proto = { path = "../grost-proto" }
 libfuzzer-sys = "0.4"
+packvec = { version = "0.2", default-features = false }
 
 [[bin]]
 name = "skip"

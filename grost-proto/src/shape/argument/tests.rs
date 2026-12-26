@@ -33,9 +33,10 @@ fn not_null<T: EncodeParam<Scope, Groto>>(value: &NonNull<T>) -> Vec<u8> {
 
 /// There and back, for an argument that owns what it holds. `T!` has the partial value of `T`.
 fn whole<T: Param<Scope, Groto>>(value: NonNull<T>) -> (Option<Vec<u8>>, bool) {
-  let part = <NonNull<T> as OwnedShape>::into_partial_value(value);
+  let budget = &mut Default::default();
+  let part = <NonNull<T> as Complete>::into_partial_value(value, budget).unwrap();
   let bytes = part.as_ref().map(written_part::<Value<T>, T::PartialValue>);
-  let back = part.map(|part| <T as OwnedShape>::complete_value(part, &mut Default::default()));
+  let back = part.map(|part| <T as Complete>::complete_value(part, budget));
   (bytes, back.is_some_and(|back| back.is_ok()))
 }
 

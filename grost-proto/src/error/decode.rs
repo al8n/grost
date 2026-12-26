@@ -116,6 +116,9 @@ pub enum DecodeErrorKind {
   /// The elements of containers need more memory than the limit allows.
   #[error("elements need more memory than the limit allows")]
   MemoryLimit,
+  /// The allocator gave no memory. The limit had allowed it.
+  #[error("the allocator gave no memory")]
+  OutOfMemory,
   /// There are more unknown fields to keep than the limit allows.
   #[error("there are more unknown fields than the limit allows")]
   UnknownFieldLimit,

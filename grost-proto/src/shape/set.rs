@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, vec::Vec};
 
 use crate::{
+  alloc::{Allocator, Global},
   codec::{
     Decode, Each, EachRef, Encode, Grow, PartialDecode, PartialEncode, Put, ReadList, Whole,
   },
@@ -10,16 +11,17 @@ use crate::{
   limits::Budget,
   marker::{KeyMarker, SetMarker, Wire},
   shape::{
-    Encodable, IntoOwnedList, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
+    Complete, Encodable, IntoOwnedList, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape,
     list::{add, one_form, vec_lists},
     tree,
   },
 };
 
-/// What is written as a set: as a list, but whole or not at all. The type needs `iter`.
+/// What is written as a set: as a list, but whole or not at all. The type needs `iter`. `$alloc` is
+/// the parameter for its allocator, with a comma in front, where it has one.
 macro_rules! written_set {
-  ($($ty:ty),*) => {$(
-    impl<F: Flavor, M: Wire<F>, T: Encode<F, M>> Encode<F, SetMarker<M>> for $ty {
+  ([$($alloc:tt)*] $ty:ty) => {
+    impl<F: Flavor, M: Wire<F>, T: Encode<F, M> $($alloc)*> Encode<F, SetMarker<M>> for $ty {
       fn encoded_len(&self, cx: &mut SizeCx<'_, F>) -> usize {
         F::list_len::<M, T, _, _>(self.iter(), &Whole, cx)
       }
@@ -33,7 +35,7 @@ macro_rules! written_set {
       }
     }
 
-    impl<F: Flavor, M: Wire<F>, T: Encode<F, M>> PartialEncode<F, SetMarker<M>> for $ty {
+    impl<F: Flavor, M: Wire<F>, T: Encode<F, M> $($alloc)*> PartialEncode<F, SetMarker<M>> for $ty {
       fn partial_encoded_len(&self, _: &(), cx: &mut SizeCx<'_, F>) -> usize {
         <Self as Encode<F, SetMarker<M>>>::encoded_len(self, cx)
       }
@@ -47,41 +49,52 @@ macro_rules! written_set {
         <Self as Encode<F, SetMarker<M>>>::encode(self, out, cx)
       }
     }
-  )*};
+  };
 }
-written_set!(Vec<T>, BTreeSet<T>);
+written_set!([, A: Allocator] Vec<T, A>);
+written_set!([] BTreeSet<T>);
 
 /// A borrowed set. It keeps what comes twice, because to look for it would need memory.
-impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> Decode<'de, F, SetMarker<M>> for Vec<T> {
-  fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
-    <Self as ReadList<'de, F, M, T>>::read(r, T::null, T::decode, cx)
+impl<'de, F, M, T, A> Decode<'de, F, SetMarker<M>, A> for Vec<T, A>
+where
+  F: Flavor,
+  M: Wire<F>,
+  T: Decode<'de, F, M, A>,
+  A: Allocator + Clone,
+{
+  fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>) -> Result<Self, DecodeError> {
+    <Self as ReadList<'de, F, M, T, A>>::read(r, T::null, T::decode, cx)
   }
 
-  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>) -> Result<Self, DecodeError> {
     let at = F::offset(r);
-    let more = <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)?;
+    let more = <Self as Decode<'de, F, SetMarker<M>, A>>::decode(r, cx)?;
     add(self, more, at, cx.budget())
   }
 }
 
-impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M>> PartialDecode<'de, F, SetMarker<M>>
-  for Vec<T>
+impl<'de, F, M, T, A> PartialDecode<'de, F, SetMarker<M>, A> for Vec<T, A>
+where
+  F: Flavor,
+  M: Wire<F>,
+  T: Decode<'de, F, M, A>,
+  A: Allocator + Clone,
 {
   fn partial_decode(
     r: &mut F::Reader<'de>,
     _: &(),
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, F, SetMarker<M>>>::decode(r, cx)
+    <Self as Decode<'de, F, SetMarker<M>, A>>::decode(r, cx)
   }
 
   fn partial_merge(
     self,
     r: &mut F::Reader<'de>,
     _: &(),
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self, DecodeError> {
-    <Self as Decode<'de, F, SetMarker<M>>>::merge(self, r, cx)
+    <Self as Decode<'de, F, SetMarker<M>, A>>::merge(self, r, cx)
   }
 }
 
@@ -97,13 +110,18 @@ where
 {
   type Partial = Self;
   type PartialValue = Self;
+}
 
-  fn into_partial(self) -> Self {
-    self
+impl<T> Complete for BTreeSet<T>
+where
+  T: OwnedShape<Partial = T> + Selectable<Selector = (), Null = Never> + Ord,
+{
+  fn into_partial(self, _: &mut Budget) -> Result<Self, CompleteError> {
+    Ok(self)
   }
 
-  fn into_partial_value(self) -> Option<Self> {
-    Some(self)
+  fn into_partial_value(self, _: &mut Budget) -> Result<Option<Self>, CompleteError> {
+    Ok(Some(self))
   }
 
   fn complete(partial: Self, _: &mut Budget) -> Result<Self, CompleteError> {
@@ -157,13 +175,18 @@ impl<'s, T> Unique<'s, T> {
 impl<T: Ord> Put<T> for Unique<'_, T> {
   /// A tree makes its nodes as they are needed, and all of them are paid for here.
   #[inline]
-  fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+  fn reserve<A>(&mut self, n: usize, at: usize, budget: &mut Budget<A>) -> Result<(), DecodeError> {
     budget.charge_elements(1, tree::memory::<T, ()>(n), at)
   }
 
   /// Most elements find room in a node that is there. One that comes again takes none.
   #[inline]
-  fn room_for(&mut self, item: &T, at: usize, budget: &mut Budget) -> Result<(), DecodeError> {
+  fn room_for<A>(
+    &mut self,
+    item: &T,
+    at: usize,
+    budget: &mut Budget<A>,
+  ) -> Result<(), DecodeError> {
     let growth = tree::growth::<T, ()>(self.set.len());
     if growth == 0 || self.set.contains(item) {
       return Ok(());
@@ -187,7 +210,7 @@ impl<'de, F: Flavor, M: Wire<F>, T: Decode<'de, F, M> + Ord> Decode<'de, F, SetM
   fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
     let mut set = BTreeSet::new();
     let put = Unique::new(&mut set, cx);
-    F::read_list::<M, _>(r, &mut Each::new(T::null, T::decode, put), cx)?;
+    F::read_list::<M, _, _>(r, &mut Each::new(T::null, T::decode, put), cx)?;
     Ok(set)
   }
 
@@ -293,8 +316,8 @@ where
     = T::PartialListRef<'a>
   where
     Self: 'a;
-  vec_lists!();
-  one_form!(F);
+  vec_lists!(Global);
+  one_form!(F, Global);
 
   fn decode_ref<'a>(
     r: &mut F::Reader<'a>,

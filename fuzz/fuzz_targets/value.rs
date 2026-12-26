@@ -28,6 +28,7 @@ use grost_proto::{
   numbers::Numbers,
 };
 use libfuzzer_sys::fuzz_target;
+use packvec::Utf8Bytes;
 
 /// The memory that the elements of one read may take.
 const MEMORY: usize = 64 << 10;
@@ -144,7 +145,7 @@ where
 {
   let context = Context::default();
   let mut r = Reader::new(input);
-  let read = read_entry::<KM, VM, K, V>(
+  let read = read_entry::<KM, VM, K, V, _>(
     &mut r,
     &mut DecodeCx::new(&context),
     <K as Decode<'a, Groto, KM>>::decode,
@@ -207,11 +208,11 @@ fuzz_target!(|data: &[u8]| {
       Option<[u8; 16]>
     ),
     13 => {
-      read::<ListMarker<Texts>, Vec<Option<String>>>(input);
+      read::<ListMarker<Texts>, Vec<Option<Utf8Bytes>>>(input);
       read::<ListMarker<Texts>, Vec<Option<&str>>>(input);
     }
     14 => {
-      read::<ListMarker<StringMarker>, Vec<String>>(input);
+      read::<ListMarker<StringMarker>, Vec<Utf8Bytes>>(input);
       read::<ListMarker<StringMarker>, Vec<&str>>(input);
     }
     15 => {
@@ -224,7 +225,7 @@ fuzz_target!(|data: &[u8]| {
     }
     17 => {
       type Lists = NullMarker<ListMarker<Texts>>;
-      read::<ListMarker<Lists>, Vec<Option<Vec<Option<String>>>>>(input);
+      read::<ListMarker<Lists>, Vec<Option<Vec<Option<Utf8Bytes>>>>>(input);
       read::<ListMarker<Lists>, Vec<Option<Vec<Option<&str>>>>>(input);
     }
     18 => {

@@ -25,8 +25,9 @@ use grost_proto::{
   marker::{BytesMarker, ListMarker, Marker, NullMarker, ScalarMarker},
   narrow::{complete_field, keep_field, keep_leaf},
   numbers::Numbers,
-  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
+  shape::{Complete, IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
+use packvec::Bytes;
 
 /// A colour. It is closed: a number that it does not list is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +130,7 @@ pub struct Scalars {
   /// A shade of an open one.
   pub shade: Option<Shade>,
   /// Bytes.
-  pub blob: Vec<u8>,
+  pub blob: Bytes,
   /// An opaque value of 16 bytes.
   pub id: [u8; 16],
   /// One of 32 bytes.
@@ -162,7 +163,7 @@ pub struct PartialScalars {
   /// A shade of an open one.
   pub shade: Option<Shade>,
   /// Bytes.
-  pub blob: Option<Vec<u8>>,
+  pub blob: Option<Bytes>,
   /// An opaque value of 16 bytes.
   pub id: Option<[u8; 16]>,
   /// One of 32 bytes.
@@ -315,41 +316,46 @@ impl Message for Scalars {
 impl OwnedShape for Scalars {
   type Partial = PartialScalars;
   type PartialValue = PartialScalars;
+}
 
-  fn into_partial(self) -> Self::Partial {
-    PartialScalars {
-      small: OwnedShape::into_partial_value(self.small),
-      signed: OwnedShape::into_partial_value(self.signed),
-      long: OwnedShape::into_partial_value(self.long),
-      wide: OwnedShape::into_partial_value(self.wide),
-      half: OwnedShape::into_partial_value(self.half),
-      real: OwnedShape::into_partial_value(self.real),
-      letter: OwnedShape::into_partial_value(self.letter),
-      color: OwnedShape::into_partial_value(self.color),
-      shade: OwnedShape::into_partial_value(self.shade),
+impl Complete for Scalars {
+  fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+    Ok(PartialScalars {
+      small: Complete::into_partial_value(self.small, budget)?,
+      signed: Complete::into_partial_value(self.signed, budget)?,
+      long: Complete::into_partial_value(self.long, budget)?,
+      wide: Complete::into_partial_value(self.wide, budget)?,
+      half: Complete::into_partial_value(self.half, budget)?,
+      real: Complete::into_partial_value(self.real, budget)?,
+      letter: Complete::into_partial_value(self.letter, budget)?,
+      color: Complete::into_partial_value(self.color, budget)?,
+      shade: Complete::into_partial_value(self.shade, budget)?,
       blob: Some(self.blob),
       id: Some(self.id),
       digest: self.digest,
       stamp: Some(self.stamp),
       steps: self.steps,
-    }
+    })
   }
 
-  fn into_partial_value(self) -> Option<Self::PartialValue> {
-    Some(self.into_partial())
+  fn into_partial_value(
+    self,
+    budget: &mut Budget,
+  ) -> Result<Option<Self::PartialValue>, CompleteError> {
+    Complete::into_partial(self, budget).map(Some)
   }
 
   fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
     Ok(Self {
-      small: complete_field::<Option<u8>>(partial.small, "Scalars.small", budget)?,
-      signed: complete_field::<i32>(partial.signed, "Scalars.signed", budget)?,
-      long: complete_field::<Option<i64>>(partial.long, "Scalars.long", budget)?,
-      wide: complete_field::<Option<u128>>(partial.wide, "Scalars.wide", budget)?,
-      half: complete_field::<Option<f32>>(partial.half, "Scalars.half", budget)?,
-      real: complete_field::<f64>(partial.real, "Scalars.real", budget)?,
-      letter: complete_field::<Option<char>>(partial.letter, "Scalars.letter", budget)?,
-      color: complete_field::<Color>(partial.color, "Scalars.color", budget)?,
-      shade: complete_field::<Option<Shade>>(partial.shade, "Scalars.shade", budget)?,
+      small: complete_field::<Option<u8>, _>(partial.small, "Scalars.small", budget)?,
+      signed: complete_field::<i32, _>(partial.signed, "Scalars.signed", budget)?,
+      long: complete_field::<Option<i64>, _>(partial.long, "Scalars.long", budget)?,
+      wide: complete_field::<Option<u128>, _>(partial.wide, "Scalars.wide", budget)?,
+      half: complete_field::<Option<f32>, _>(partial.half, "Scalars.half", budget)?,
+      real: complete_field::<f64, _>(partial.real, "Scalars.real", budget)?,
+      letter: complete_field::<Option<char>, _>(partial.letter, "Scalars.letter", budget)?,
+      color: complete_field::<Color, _>(partial.color, "Scalars.color", budget)?,
+      shade: complete_field::<Option<Shade>, _>(partial.shade, "Scalars.shade", budget)?,
       blob: partial.blob.ok_or(Incomplete::new("Scalars.blob"))?,
       id: partial.id.ok_or(Incomplete::new("Scalars.id"))?,
       digest: partial.digest,
@@ -738,7 +744,7 @@ impl Scalars {
       stamp = Some(old_stamp);
       steps = old_steps;
     }
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       ScalarsIndex::Small => record.value::<SingleOf<Option<u8>>, _>(&mut small),
       ScalarsIndex::Signed => record.value::<SingleOf<i32>, _>(&mut signed),
       ScalarsIndex::Long => record.value::<SingleOf<Option<i64>>, _>(&mut long),
@@ -760,24 +766,24 @@ impl Scalars {
         ),
     })?;
     Ok(Self {
-      small: finish_field::<SingleOf<Option<u8>>, _>(small, "Scalars.small", at, cx)?,
-      signed: finish_field::<SingleOf<i32>, _>(signed, "Scalars.signed", at, cx)?,
-      long: finish_field::<SingleOf<Option<i64>>, _>(long, "Scalars.long", at, cx)?,
-      wide: finish_field::<SingleOf<Option<u128>>, _>(wide, "Scalars.wide", at, cx)?,
-      half: finish_field::<SingleOf<Option<f32>>, _>(half, "Scalars.half", at, cx)?,
-      real: finish_field::<SingleOf<f64>, _>(real, "Scalars.real", at, cx)?,
-      letter: finish_field::<SingleOf<Option<char>>, _>(letter, "Scalars.letter", at, cx)?,
-      color: finish_field::<SingleOf<Color>, _>(color, "Scalars.color", at, cx)?,
-      shade: finish_field::<SingleOf<Option<Shade>>, _>(shade, "Scalars.shade", at, cx)?,
-      blob: finish_field::<BytesMarker, _>(blob, "Scalars.blob", at, cx)?,
-      id: finish_field::<ScalarMarker<[u8; 16], Fixed128>, _>(id, "Scalars.id", at, cx)?,
-      digest: finish_field::<NullMarker<ScalarMarker<[u8; 32], Fixed256>>, _>(
+      small: finish_field::<SingleOf<Option<u8>>, _, _>(small, "Scalars.small", at, cx)?,
+      signed: finish_field::<SingleOf<i32>, _, _>(signed, "Scalars.signed", at, cx)?,
+      long: finish_field::<SingleOf<Option<i64>>, _, _>(long, "Scalars.long", at, cx)?,
+      wide: finish_field::<SingleOf<Option<u128>>, _, _>(wide, "Scalars.wide", at, cx)?,
+      half: finish_field::<SingleOf<Option<f32>>, _, _>(half, "Scalars.half", at, cx)?,
+      real: finish_field::<SingleOf<f64>, _, _>(real, "Scalars.real", at, cx)?,
+      letter: finish_field::<SingleOf<Option<char>>, _, _>(letter, "Scalars.letter", at, cx)?,
+      color: finish_field::<SingleOf<Color>, _, _>(color, "Scalars.color", at, cx)?,
+      shade: finish_field::<SingleOf<Option<Shade>>, _, _>(shade, "Scalars.shade", at, cx)?,
+      blob: finish_field::<BytesMarker, _, _>(blob, "Scalars.blob", at, cx)?,
+      id: finish_field::<ScalarMarker<[u8; 16], Fixed128>, _, _>(id, "Scalars.id", at, cx)?,
+      digest: finish_field::<NullMarker<ScalarMarker<[u8; 32], Fixed256>>, _, _>(
         digest,
         "Scalars.digest",
         at,
         cx,
       )?,
-      stamp: finish_field::<ScalarMarker<u64, Fixed64>, _>(stamp, "Scalars.stamp", at, cx)?,
+      stamp: finish_field::<ScalarMarker<u64, Fixed64>, _, _>(stamp, "Scalars.stamp", at, cx)?,
       steps,
     })
   }
@@ -813,7 +819,7 @@ impl<'de> PartialDecodeBody<'de, ScalarsSelector> for PartialScalars {
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       ScalarsIndex::Small => {
         record.value_through::<ValueOf<Option<u8>>, _>(&mut self.small, sel.want_small())
       }
@@ -872,7 +878,7 @@ impl<'a> DecodeBody<'a> for ScalarsRef<'a> {
     let mut digest = None;
     let mut stamp = None;
     let mut steps = None;
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       ScalarsIndex::Small => record.value_ref::<Option<u8>>(&mut small),
       ScalarsIndex::Signed => record.value_ref::<i32>(&mut signed),
       ScalarsIndex::Long => record.value_ref::<Option<i64>>(&mut long),
@@ -894,24 +900,24 @@ impl<'a> DecodeBody<'a> for ScalarsRef<'a> {
         ),
     })?;
     Ok(Self {
-      small: finish_field_ref::<Option<u8>>(small, "Scalars.small", at, cx)?,
-      signed: finish_field_ref::<i32>(signed, "Scalars.signed", at, cx)?,
-      long: finish_field_ref::<Option<i64>>(long, "Scalars.long", at, cx)?,
-      wide: finish_field_ref::<Option<u128>>(wide, "Scalars.wide", at, cx)?,
-      half: finish_field_ref::<Option<f32>>(half, "Scalars.half", at, cx)?,
-      real: finish_field_ref::<f64>(real, "Scalars.real", at, cx)?,
-      letter: finish_field_ref::<Option<char>>(letter, "Scalars.letter", at, cx)?,
-      color: finish_field_ref::<Color>(color, "Scalars.color", at, cx)?,
-      shade: finish_field_ref::<Option<Shade>>(shade, "Scalars.shade", at, cx)?,
-      blob: finish_field::<BytesMarker, _>(blob, "Scalars.blob", at, cx)?,
-      id: finish_field::<ScalarMarker<[u8; 16], Fixed128>, _>(id, "Scalars.id", at, cx)?,
-      digest: finish_field::<NullMarker<ScalarMarker<[u8; 32], Fixed256>>, _>(
+      small: finish_field_ref::<Option<u8>, _>(small, "Scalars.small", at, cx)?,
+      signed: finish_field_ref::<i32, _>(signed, "Scalars.signed", at, cx)?,
+      long: finish_field_ref::<Option<i64>, _>(long, "Scalars.long", at, cx)?,
+      wide: finish_field_ref::<Option<u128>, _>(wide, "Scalars.wide", at, cx)?,
+      half: finish_field_ref::<Option<f32>, _>(half, "Scalars.half", at, cx)?,
+      real: finish_field_ref::<f64, _>(real, "Scalars.real", at, cx)?,
+      letter: finish_field_ref::<Option<char>, _>(letter, "Scalars.letter", at, cx)?,
+      color: finish_field_ref::<Color, _>(color, "Scalars.color", at, cx)?,
+      shade: finish_field_ref::<Option<Shade>, _>(shade, "Scalars.shade", at, cx)?,
+      blob: finish_field::<BytesMarker, _, _>(blob, "Scalars.blob", at, cx)?,
+      id: finish_field::<ScalarMarker<[u8; 16], Fixed128>, _, _>(id, "Scalars.id", at, cx)?,
+      digest: finish_field::<NullMarker<ScalarMarker<[u8; 32], Fixed256>>, _, _>(
         digest,
         "Scalars.digest",
         at,
         cx,
       )?,
-      stamp: finish_field::<ScalarMarker<u64, Fixed64>, _>(stamp, "Scalars.stamp", at, cx)?,
+      stamp: finish_field::<ScalarMarker<u64, Fixed64>, _, _>(stamp, "Scalars.stamp", at, cx)?,
       steps,
       __meta: Meta::new(),
     })
@@ -942,7 +948,7 @@ impl<'a> PartialDecodeBody<'a, ScalarsSelector> for PartialScalarsRef<'a> {
       __meta: Meta::new(),
     };
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       ScalarsIndex::Small => {
         record.value_ref_through::<Option<u8>>(&mut part.small, sel.want_small())
       }
@@ -995,11 +1001,7 @@ impl IntoOwnedShape<Groto, Scalars> for ScalarsRef<'_> {
       letter: IntoOwnedShape::to_owned_shape(&self.letter, cx)?,
       color: IntoOwnedShape::to_owned_shape(&self.color, cx)?,
       shade: IntoOwnedShape::to_owned_shape(&self.shade, cx)?,
-      blob: {
-        let bytes = self.blob;
-        cx.budget().charge_elements(bytes.len(), 1, 0)?;
-        bytes.to_vec()
-      },
+      blob: IntoOwnedShape::to_owned_shape(&self.blob, cx)?,
       id: self.id,
       digest: self.digest,
       stamp: self.stamp,
@@ -1020,13 +1022,7 @@ impl IntoOwnedShape<Groto, PartialScalars> for PartialScalarsRef<'_> {
       letter: IntoOwnedShape::to_owned_shape(&self.letter, cx)?,
       color: IntoOwnedShape::to_owned_shape(&self.color, cx)?,
       shade: IntoOwnedShape::to_owned_shape(&self.shade, cx)?,
-      blob: match self.blob {
-        Some(bytes) => {
-          cx.budget().charge_elements(bytes.len(), 1, 0)?;
-          Some(bytes.to_vec())
-        }
-        None => None,
-      },
+      blob: IntoOwnedShape::to_owned_shape(&self.blob, cx)?,
       id: self.id,
       digest: self.digest,
       stamp: self.stamp,

@@ -19,12 +19,12 @@ use crate::{
 /// - at an identifier that is not the one of the part which has to stand there;
 /// - at the end of an entry that lacks its key, or its value when a value may not be null;
 /// - at a byte behind the value.
-pub fn read_entry<'de, KM, VM, K, V>(
+pub fn read_entry<'de, KM, VM, K, V, A>(
   r: &mut Reader<'de>,
-  cx: &mut DecodeCx<'_, Groto>,
-  key: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<K, DecodeError>,
-  value: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto>) -> Result<V, DecodeError>,
-  null: impl FnOnce(usize, &mut DecodeCx<'_, Groto>) -> Result<Option<V>, DecodeError>,
+  cx: &mut DecodeCx<'_, Groto, A>,
+  key: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<K, DecodeError>,
+  value: impl FnOnce(&mut Reader<'de>, &mut DecodeCx<'_, Groto, A>) -> Result<V, DecodeError>,
+  null: impl FnOnce(usize, &mut DecodeCx<'_, Groto, A>) -> Result<Option<V>, DecodeError>,
 ) -> Result<(K, V), DecodeError>
 where
   KM: Wire<Groto>,

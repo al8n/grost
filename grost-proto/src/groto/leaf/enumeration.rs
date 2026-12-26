@@ -5,7 +5,7 @@
 //! here.
 
 use crate::{
-  codec::{Decode, PartialEncode},
+  codec::PartialEncode,
   context::DecodeCx,
   enumeration::{Enum, EnumRepr},
   error::{DecodeError, DecodeErrorKind, EncodeError},
@@ -20,19 +20,20 @@ impl<E: Enum> Wire<Groto> for EnumMarker<E> {
 
 impl<E> Leaf<Groto> for EnumMarker<E>
 where
-  E: Enum + PartialEncode<Groto, Self> + for<'de> Decode<'de, Groto, Self>,
+  E: Enum + PartialEncode<Groto, Self>,
 {
   type Ref<'a>
     = E
   where
     Self: 'a;
 
+  // As the codec of each enum does. No bound can say that it is there under every allocator.
   #[inline]
-  fn decode_ref<'a>(r: &mut Reader<'a>, cx: &mut DecodeCx<'_, Groto>) -> Result<E, DecodeError>
+  fn decode_ref<'a, A>(r: &mut Reader<'a>, _: &mut DecodeCx<'_, Groto, A>) -> Result<E, DecodeError>
   where
     Self: 'a,
   {
-    <E as Decode<'a, Groto, Self>>::decode(r, cx)
+    enum_decode(r)
   }
 }
 
@@ -111,13 +112,14 @@ macro_rules! enum_leaf {
       }
     }
 
-    impl<'de> $crate::codec::Decode<'de, $crate::groto::Groto, $crate::marker::EnumMarker<$ty>>
+    impl<'de, __A>
+      $crate::codec::Decode<'de, $crate::groto::Groto, $crate::marker::EnumMarker<$ty>, __A>
       for $ty
     {
       #[inline]
       fn decode(
         r: &mut $crate::groto::Reader<'de>,
-        _: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        _: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, __A>,
       ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
         $crate::groto::__private::enum_decode(r)
       }

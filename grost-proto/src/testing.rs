@@ -1,9 +1,15 @@
 //! What the unit tests share: a value to bytes and back, in each way that there is.
 
-use core::fmt::Debug;
+use core::{
+  alloc::Layout,
+  cell::{Cell, RefCell},
+  fmt::Debug,
+  ptr::NonNull,
+};
 use std::{vec, vec::Vec};
 
 use crate::{
+  alloc::{AllocError, Allocator, Global},
   codec::{Decode, Encode, PartialDecode, PartialEncode},
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
@@ -185,4 +191,88 @@ where
   let all = refusals::<T>(bytes, 1 << 20);
   assert_eq!(all, [all[0]; 4]);
   all[0].unwrap()
+}
+
+/// An allocator of the system's memory that keeps a ledger. Each block has to come back once, with
+/// the layout that it was asked for. It gives more than it is asked for, as an allocator may, and
+/// can be told how often it gives at all.
+pub(crate) struct Ledger {
+  blocks: RefCell<Vec<(NonNull<u8>, Layout)>>,
+  /// Whether something came back that was not out. No function of an allocator may unwind, so it is
+  /// noted.
+  wrong: Cell<bool>,
+  asked: Cell<usize>,
+  grants: Cell<usize>,
+}
+
+impl Ledger {
+  /// What stands behind each block.
+  const MORE: usize = 24;
+
+  pub(crate) fn new() -> Self {
+    Self::granting(usize::MAX)
+  }
+
+  /// It refuses every request behind the first `n`.
+  pub(crate) fn granting(n: usize) -> Self {
+    Self {
+      // Room for its own entries is made here, so that it asks for none later.
+      blocks: RefCell::new(Vec::with_capacity(1_024)),
+      wrong: Cell::new(false),
+      asked: Cell::new(0),
+      grants: Cell::new(n),
+    }
+  }
+
+  /// How often it was asked for a block.
+  pub(crate) fn asked(&self) -> usize {
+    self.asked.get()
+  }
+
+  /// How many bytes are out, by what was asked for.
+  pub(crate) fn holds(&self) -> usize {
+    self
+      .blocks
+      .borrow()
+      .iter()
+      .map(|(_, layout)| layout.size())
+      .sum()
+  }
+
+  /// Whether everything came back, as it went out.
+  pub(crate) fn is_even(&self) -> bool {
+    self.blocks.borrow().is_empty() && !self.wrong.get()
+  }
+
+  fn real(layout: Layout) -> Result<Layout, AllocError> {
+    let size = layout.size().checked_add(Self::MORE).ok_or(AllocError)?;
+    Layout::from_size_align(size, layout.align()).map_err(|_| AllocError)
+  }
+}
+
+#[allow(unsafe_code, reason = "the allocator of the tests")]
+// SAFETY: each block is one of `Global`, which gives it back once: when it is found in the ledger,
+// and then it is taken out of there. A block that is not found stays as it is.
+unsafe impl Allocator for Ledger {
+  fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+    self.asked.set(self.asked.get() + 1);
+    let grants = self.grants.get().checked_sub(1).ok_or(AllocError)?;
+    let block = Global.allocate(Self::real(layout)?)?;
+    self.grants.set(grants);
+    self.blocks.borrow_mut().push((block.cast(), layout));
+    Ok(block)
+  }
+
+  unsafe fn deallocate(&self, block: NonNull<u8>, layout: Layout) {
+    let mut blocks = self.blocks.borrow_mut();
+    let found = blocks.iter().position(|out| *out == (block, layout));
+    let (Some(found), Ok(real)) = (found, Self::real(layout)) else {
+      self.wrong.set(true);
+      return;
+    };
+    blocks.swap_remove(found);
+    // SAFETY: the block is out, so `allocate` got it from `Global` for this layout, and nobody has
+    // given it back.
+    unsafe { Global.deallocate(block, real) };
+  }
 }

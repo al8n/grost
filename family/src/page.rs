@@ -16,8 +16,8 @@ use grost_proto::{
   limits::Budget,
   narrow::{complete_field, keep_field},
   shape::{
-    Arg, EncodeParam, IntoOwnedShape, Keep, Message, Never, OwnedArg, OwnedShape, Param,
-    Selectable, Shape, ascending,
+    Arg, Complete, CompleteArg, EncodeParam, IntoOwnedShape, Keep, Message, Never, OwnedArg,
+    OwnedShape, Param, Selectable, Shape, ascending,
   },
 };
 use vitrina::Nullness;
@@ -124,26 +124,31 @@ impl<T: Arg<Scope>> Message for Page<T> {
 impl<T: OwnedArg<Scope>> OwnedShape for Page<T> {
   type Partial = PartialPage<T>;
   type PartialValue = PartialPage<T>;
+}
 
-  fn into_partial(self) -> Self::Partial {
-    PartialPage {
-      items: OwnedShape::into_partial_value(self.items),
-      maybe: OwnedShape::into_partial_value(self.maybe),
-      first: OwnedShape::into_partial_value(self.first),
-      feed: OwnedShape::into_partial_value(self.feed),
-    }
+impl<T: CompleteArg<Scope>> Complete for Page<T> {
+  fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+    Ok(PartialPage {
+      items: Complete::into_partial_value(self.items, budget)?,
+      maybe: Complete::into_partial_value(self.maybe, budget)?,
+      first: Complete::into_partial_value(self.first, budget)?,
+      feed: Complete::into_partial_value(self.feed, budget)?,
+    })
   }
 
-  fn into_partial_value(self) -> Option<Self::PartialValue> {
-    Some(self.into_partial())
+  fn into_partial_value(
+    self,
+    budget: &mut Budget,
+  ) -> Result<Option<Self::PartialValue>, CompleteError> {
+    Complete::into_partial(self, budget).map(Some)
   }
 
   fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
     Ok(Self {
-      items: complete_field::<Vec<T>>(partial.items, "Page.items", budget)?,
-      maybe: complete_field::<T>(partial.maybe, "Page.maybe", budget)?,
-      first: complete_field::<NonNull<T>>(partial.first, "Page.first", budget)?,
-      feed: complete_field::<Vec<T>>(partial.feed, "Page.feed", budget)?,
+      items: complete_field::<Vec<T>, _>(partial.items, "Page.items", budget)?,
+      maybe: complete_field::<T, _>(partial.maybe, "Page.maybe", budget)?,
+      first: complete_field::<NonNull<T>, _>(partial.first, "Page.first", budget)?,
+      feed: complete_field::<Vec<T>, _>(partial.feed, "Page.feed", budget)?,
     })
   }
 
@@ -156,7 +161,7 @@ impl<T: OwnedArg<Scope>> OwnedShape for Page<T> {
 }
 
 grost_proto::message_parts! {
-  [T: OwnedArg<Scope>] Page<T>, PartialPage<T> {
+  [T: CompleteArg<Scope>] Page<T>, PartialPage<T> {
     items, maybe, first, feed,
   }
 }
@@ -347,7 +352,7 @@ impl<T: Param<Scope, Groto>> Page<T> {
       first = Some(old_first);
       feed = Some(old_feed);
     }
-    read_fields::<1, _>(r, cx, field_of::<T>, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of::<T>, |field, record| match field {
       PageIndex::Items => {
         record.list::<SingleOf<Vec<T>>, SingleOf<T>, _, _>(&Page::<T>::__ITEMS, &mut items)
       }
@@ -358,10 +363,10 @@ impl<T: Param<Scope, Groto>> Page<T> {
       }
     })?;
     Ok(Self {
-      items: finish_field::<SingleOf<Vec<T>>, _>(items, "Page.items", at, cx)?,
-      maybe: finish_field::<SingleOf<T>, _>(maybe, "Page.maybe", at, cx)?,
-      first: finish_field::<SingleOf<NonNull<T>>, _>(first, "Page.first", at, cx)?,
-      feed: finish_field::<SingleOf<Vec<T>>, _>(feed, "Page.feed", at, cx)?,
+      items: finish_field::<SingleOf<Vec<T>>, _, _>(items, "Page.items", at, cx)?,
+      maybe: finish_field::<SingleOf<T>, _, _>(maybe, "Page.maybe", at, cx)?,
+      first: finish_field::<SingleOf<NonNull<T>>, _, _>(first, "Page.first", at, cx)?,
+      feed: finish_field::<SingleOf<Vec<T>>, _, _>(feed, "Page.feed", at, cx)?,
     })
   }
 }
@@ -398,7 +403,7 @@ impl<'de, T: Param<Scope, Groto>> PartialDecodeBody<'de, PageSelector<T::Selecto
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
     let wanted = |key| field_of::<T>(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       PageIndex::Items => record.list_through::<ValueOf<Vec<T>>, SingleOf<T>, _, _>(
         &Page::<T>::__ITEMS,
         &mut self.items,
@@ -425,17 +430,17 @@ impl<'a, T: Param<Scope, Groto> + 'a> DecodeBody<'a> for PageRef<'a, T> {
     let mut maybe = None;
     let mut first = None;
     let mut feed = None;
-    read_fields::<1, _>(r, cx, field_of::<T>, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of::<T>, |field, record| match field {
       PageIndex::Items => record.list_ref::<Vec<T>, T>(&Page::<T>::__ITEMS, &mut items),
       PageIndex::Maybe => record.value_ref::<T>(&mut maybe),
       PageIndex::First => record.value_ref::<NonNull<T>>(&mut first),
       PageIndex::Feed => record.list_ref::<Vec<T>, T>(&Page::<T>::__FEED, &mut feed),
     })?;
     Ok(Self {
-      items: finish_field_ref::<Vec<T>>(items, "Page.items", at, cx)?,
-      maybe: finish_field_ref::<T>(maybe, "Page.maybe", at, cx)?,
-      first: finish_field_ref::<NonNull<T>>(first, "Page.first", at, cx)?,
-      feed: finish_field_ref::<Vec<T>>(feed, "Page.feed", at, cx)?,
+      items: finish_field_ref::<Vec<T>, _>(items, "Page.items", at, cx)?,
+      maybe: finish_field_ref::<T, _>(maybe, "Page.maybe", at, cx)?,
+      first: finish_field_ref::<NonNull<T>, _>(first, "Page.first", at, cx)?,
+      feed: finish_field_ref::<Vec<T>, _>(feed, "Page.feed", at, cx)?,
       __meta: Meta::new(),
     })
   }
@@ -457,7 +462,7 @@ impl<'a, T: Param<Scope, Groto> + 'a> PartialDecodeBody<'a, PageSelector<T::Sele
       __meta: Meta::new(),
     };
     let wanted = |key| field_of::<T>(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       PageIndex::Items => {
         record.list_ref_through::<Vec<T>, T>(&Page::<T>::__ITEMS, &mut part.items, sel.want_items())
       }

@@ -21,7 +21,7 @@ bitflags = { version = "2", default-features = false }
 buffo = { version = "0.9.1", default-features = false }
 # The `unsafe` code in `grost-proto/src/window` rests on what packvec promises. When this version
 # moves, read that code again beside the new promises.
-packvec = { version = "0.1.2", default-features = false }
+packvec = { version = "0.2", default-features = false }
 thiserror = { version = "2", default-features = false }
 varing = { version = "0.14", default-features = false }
 # `Nullness` stands in the public API, as a bound on a type parameter.

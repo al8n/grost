@@ -2,9 +2,9 @@
 
 use crate::{
   error::{CompleteError, Edited, Incomplete, NotNarrowed, NotNarrowedKind},
-  limits::Budget,
+  limits::{Budget, Limits},
   selector::{Selector, Want},
-  shape::{Keep, OwnedShape},
+  shape::{Complete, Keep},
 };
 
 /// Lets go of what `want` leaves out of one field of a partial shape.
@@ -42,17 +42,30 @@ pub fn keep_leaf<V>(field: &mut Option<V>, want: Want<'_, ()>) {
 /// # Errors
 ///
 /// [`Incomplete`] with `name` when the field is missing and may not be null, and those of
-/// [`OwnedShape::complete_value`] and [`OwnedShape::absent`].
+/// [`Complete::complete_value`] and [`Complete::absent`].
 #[doc(hidden)]
-pub fn complete_field<T: OwnedShape>(
+pub fn complete_field<T: Complete<A>, A>(
   field: Option<T::PartialValue>,
   name: &'static str,
-  budget: &mut Budget,
+  budget: &mut Budget<A>,
 ) -> Result<T, CompleteError> {
   match field {
     Some(value) => T::complete_value(value, budget),
     None => T::absent(budget)?.ok_or(Incomplete::new(name).into()),
   }
+}
+
+/// A whole value as a part of it. It has no limit: the whole is there already, and by how much a part
+/// of it can be larger is a matter of the two types.
+///
+/// # Errors
+///
+/// Those of [`Complete::into_partial`].
+#[doc(hidden)]
+pub fn into_part<T: Complete>(whole: T) -> Result<T::Partial, CompleteError> {
+  whole.into_partial(&mut Budget::new(
+    Limits::DEFAULT.with_element_memory(usize::MAX),
+  ))
 }
 
 /// Lets go of what `want` does not want. `had` is what the shape was read through, because a shape

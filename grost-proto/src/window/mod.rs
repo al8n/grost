@@ -232,12 +232,11 @@ impl<'b> Window<'b> {
     let Self { memory, pos } = self;
     // SAFETY: Two contracts hold here.
     //
-    // packvec's, for `as_uninit_slice_mut`: "The caller **must not** read from the referenced memory
-    // and **must not** write **uninitialized** bytes to the slice either. This is because `BufMut`
-    // implementation that created the `UninitSlice` knows which parts are initialized."
+    // packvec's, for `as_uninit_slice_mut`: "The caller **must not** read a byte that may still be
+    // uninitialized, and **must not** write **uninitialized** bytes to the slice either. A byte that
+    // the caller has written may be read back."
     // - Nothing is written here.
-    // - The first `pos` bytes will be read, by whoever gets the result. The reason above allows that
-    //   for these bytes: this module knows that they are initialised, because it wrote each of them
+    // - The first `pos` bytes will be read, by whoever gets the result. This module wrote each of them
     //   (the invariant of `Window`).
     // - Nothing behind `pos` leaves this function.
     //
@@ -262,18 +261,16 @@ impl Window<'_> {
   /// Runs `f` over a window on the room behind the contents of `buf`, and lengthens `buf` by what was
   /// written.
   ///
-  /// The window has at least `room` bytes, or all that `buf` can have when it cannot grow so far.
-  /// Nothing else depends on `room`. When `f` fails or panics, `buf` keeps its length.
+  /// The window has at least `room` bytes, or all that `buf` can have when it cannot grow so far,
+  /// or when its allocator gives no memory. Nothing else depends on `room`. When `f` fails or
+  /// panics, `buf` keeps its length.
   ///
-  /// It makes room as `Vec::reserve` does, so many appends to one buffer take linear time.
+  /// It makes room as `Vec::try_reserve` does, so many appends to one buffer take linear time.
   ///
   /// # Errors
   ///
-  /// As for [`fill`](Self::fill).
-  ///
-  /// # Panics
-  ///
-  /// Where `Vec::reserve` does: when the buffer would have to hold more than `isize::MAX` bytes.
+  /// As for [`fill`](Self::fill). A write that has no room is a [`NoRoom`], whatever the reason is
+  /// that there is none.
   #[allow(
     unsafe_code,
     reason = "lengthens the buffer by what `fill` found written"

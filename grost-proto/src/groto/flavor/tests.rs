@@ -216,7 +216,7 @@ fn a_refused_head_begins_nothing() {
     &[0x05, 0x80, 0x80, 0x80, 0x80, 0x04],
     &[0x06, 0x01, 1, 0, 0, 0, 0],
   ] {
-    Groto::read_list::<Element, _>(&mut Reader::new(bytes), &mut Never, &mut cx).unwrap_err();
+    Groto::read_list::<Element, _, _>(&mut Reader::new(bytes), &mut Never, &mut cx).unwrap_err();
   }
   for bytes in [
     &[0x06, 0x03, 0x01, 1, 0, 0, 0][..],
@@ -225,7 +225,7 @@ fn a_refused_head_begins_nothing() {
     &[0x05, 0xff, 0xff, 0xff, 0xff, 0x1f],
   ] {
     let mut r = Reader::new(bytes);
-    Groto::read_list::<NullMarker<Element>, _>(&mut r, &mut Never, &mut cx).unwrap_err();
+    Groto::read_list::<NullMarker<Element>, _, _>(&mut r, &mut Never, &mut cx).unwrap_err();
   }
 }
 

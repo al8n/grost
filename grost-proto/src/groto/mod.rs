@@ -26,8 +26,9 @@ pub use key::{Key, MAX_TAG, NULL, NULL_ELEMENT, WireType, identifier};
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use message::to_vec;
 pub use message::{
-  Body, DecodeBody, PartialBody, PartialDecodeBody, Pass, Projection, WriteFields, append, decode,
-  encode, encode_to, encoded_len, partial_decode,
+  Body, DecodeBody, PartialBody, PartialDecodeBody, Pass, Projection, WriteFields, append,
+  append_in, decode, decode_in, encode, encode_in, encode_to, encode_to_in, encoded_len,
+  partial_decode, partial_decode_in,
 };
 pub use out::Out;
 pub use reader::Reader;

@@ -4,6 +4,8 @@
 
 use std::{
   alloc::{GlobalAlloc, Layout, System},
+  any::type_name,
+  borrow::Cow,
   cell::Cell,
   collections::{BTreeMap, BTreeSet},
   hint::black_box,
@@ -16,8 +18,12 @@ use grost_proto::{
   error::{CompleteError, DecodeError, DecodeErrorKind, Edited, Incomplete},
   groto::{Body, Context, Groto, Out, Reader, encoding::Fixed32, selector::decode},
   limits::{Budget, Limits},
-  marker::{MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker, Wire},
-  shape::{Encodable, Keep, Never, OwnedShape, Selectable, Shape},
+  marker::{BytesMarker, MapMarker, NullMarker, ScalarMarker, SetMarker, StringMarker, Wire},
+  shape::{Complete, Encodable, IntoOwnedShape, Keep, Never, OwnedShape, Selectable, Shape},
+};
+use packvec::{
+  Bytes, BytesMut, Utf8Bytes, Utf8BytesMut, Utf8Vec, Utf8VecMut, WritableSize,
+  typenum::{U0, U16, U24, U32, U64},
 };
 
 struct Counting;
@@ -29,6 +35,12 @@ thread_local! {
   /// How often this thread has allocated, and how many bytes. The test harness has threads of its
   /// own. A constant that needs no drop is there without an allocation.
   static ALLOCATED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+  /// Whether this thread gets no memory.
+  static REFUSED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn refusing() -> bool {
+  REFUSED.try_with(Cell::get).unwrap_or(false)
 }
 
 fn count(bytes: usize) {
@@ -39,21 +51,31 @@ fn count(bytes: usize) {
   });
 }
 
-// SAFETY: every call goes to `System` as it came, and counting touches no memory but the counter.
+// SAFETY: every call goes to `System` as it came, or is answered by a null, which says that there is no
+// memory and leaves a block that was to grow as it is. Counting touches no memory but the counter.
 unsafe impl GlobalAlloc for Counting {
   unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+    if refusing() {
+      return std::ptr::null_mut();
+    }
     count(layout.size());
     // SAFETY: the caller keeps the contract of `alloc`, which is the same.
     unsafe { System.alloc(layout) }
   }
 
   unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+    if refusing() {
+      return std::ptr::null_mut();
+    }
     count(layout.size());
     // SAFETY: the caller keeps the contract of `alloc_zeroed`, which is the same.
     unsafe { System.alloc_zeroed(layout) }
   }
 
   unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+    if refusing() {
+      return std::ptr::null_mut();
+    }
     count(size);
     // SAFETY: the caller keeps the contract of `realloc`, which is the same.
     unsafe { System.realloc(block, layout, size) }
@@ -205,6 +227,108 @@ fn a_shared_pointer_pays_for_its_counters() {
   assert_eq!(whole, Ok(Rc::new(7)));
 }
 
+/// `Rc<str>` and `Arc<str>` pay for the full alignment-padded `RcBox`/`ArcInner` allocation, both
+/// when decoded from the wire and when copied via `IntoOwnedShape::to_owned_shape`.
+#[test]
+fn a_counted_text_pays_for_its_padding() {
+  #[track_caller]
+  fn check<T>()
+  where
+    T: for<'de> Decode<'de, Groto, StringMarker> + PartialEq + core::fmt::Debug,
+    for<'a> &'a str: IntoOwnedShape<Groto, T>,
+  {
+    let text_buf = "a".repeat(2 * size_of::<usize>() + 3);
+    for len in 0..=text_buf.len() {
+      let text = &text_buf[..len];
+      let bytes = written::<StringMarker, _>(&text);
+
+      let (decoded, (times, taken)) = counted(|| {
+        T::decode(
+          &mut Reader::new(&bytes),
+          &mut DecodeCx::new(&Context::default()),
+        )
+      });
+      assert!(decoded.is_ok(), "{}: len {len}", type_name::<T>());
+      assert_eq!(times, 1, "{}: len {len}", type_name::<T>());
+
+      // Decode: one byte short refuses at offset 0 with zero allocations; exact budget succeeds.
+      let (refused, allocated) = counted(|| {
+        T::decode(
+          &mut Reader::new(&bytes),
+          &mut DecodeCx::new(&within(taken - 1)),
+        )
+      });
+      assert_eq!(
+        refused,
+        Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 0)),
+        "{}: len {len}, takes {taken}",
+        type_name::<T>()
+      );
+      assert_eq!(allocated, (0, 0), "{}: len {len}", type_name::<T>());
+
+      let (ok, allocated) =
+        counted(|| T::decode(&mut Reader::new(&bytes), &mut DecodeCx::new(&within(taken))));
+      assert!(ok.is_ok(), "{}: len {len}, takes {taken}", type_name::<T>());
+      assert_eq!(allocated, (1, taken), "{}: len {len}", type_name::<T>());
+
+      // Non-zero decode offset is preserved on MemoryLimit refusal.
+      let mut prefixed = Vec::with_capacity(bytes.len() + 1);
+      prefixed.push(0);
+      prefixed.extend_from_slice(&bytes);
+      let (refused, allocated) = counted(|| {
+        let mut r = Reader::new(&prefixed);
+        r.take(1).expect("prefix byte");
+        T::decode(&mut r, &mut DecodeCx::new(&within(taken - 1)))
+      });
+      assert_eq!(
+        refused,
+        Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 1)),
+        "{}: len {len}, offset 1",
+        type_name::<T>()
+      );
+      assert_eq!(allocated, (0, 0), "{}: len {len}", type_name::<T>());
+
+      // `IntoOwnedShape::to_owned_shape`: refuses one byte short at offset 0 with zero allocations;
+      // accepts the exact padded size.
+      let (refused, allocated) = counted(|| {
+        <&str as IntoOwnedShape<Groto, T>>::to_owned_shape(
+          &text,
+          &mut DecodeCx::new(&within(taken - 1)),
+        )
+      });
+      assert_eq!(
+        refused,
+        Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 0)),
+        "{}: copy len {len}, takes {taken}",
+        type_name::<T>()
+      );
+      assert_eq!(allocated, (0, 0), "{}: copy len {len}", type_name::<T>());
+
+      let (ok, allocated) = counted(|| {
+        <&str as IntoOwnedShape<Groto, T>>::to_owned_shape(
+          &text,
+          &mut DecodeCx::new(&within(taken)),
+        )
+      });
+      assert!(
+        ok.is_ok(),
+        "{}: copy len {len}, takes {taken}",
+        type_name::<T>()
+      );
+      assert_eq!(
+        allocated,
+        (1, taken),
+        "{}: copy len {len}",
+        type_name::<T>()
+      );
+    }
+  }
+
+  check::<Rc<str>>();
+  #[cfg(target_has_atomic = "ptr")]
+  check::<std::sync::Arc<str>>();
+}
+
 /// A message by hand, as a generator would write it. The format does not know its `cache`.
 #[derive(Debug, Clone, PartialEq)]
 struct Row {
@@ -231,13 +355,15 @@ impl Keep<()> for PartialRow {
 impl OwnedShape for Row {
   type Partial = PartialRow;
   type PartialValue = PartialRow;
+}
 
-  fn into_partial(self) -> PartialRow {
-    PartialRow { id: Some(self.id) }
+impl Complete for Row {
+  fn into_partial(self, _: &mut Budget) -> Result<PartialRow, CompleteError> {
+    Ok(PartialRow { id: Some(self.id) })
   }
 
-  fn into_partial_value(self) -> Option<PartialRow> {
-    Some(self.into_partial())
+  fn into_partial_value(self, budget: &mut Budget) -> Result<Option<PartialRow>, CompleteError> {
+    self.into_partial(budget).map(Some)
   }
 
   fn complete(partial: PartialRow, budget: &mut Budget) -> Result<Self, CompleteError> {
@@ -281,15 +407,17 @@ impl Keep<()> for PartialLack {
 impl OwnedShape for Lack {
   type Partial = PartialLack;
   type PartialValue = PartialLack;
+}
 
-  fn into_partial(self) -> PartialLack {
-    PartialLack {
-      a: self.a.into_partial_value(),
-    }
+impl Complete for Lack {
+  fn into_partial(self, budget: &mut Budget) -> Result<PartialLack, CompleteError> {
+    Ok(PartialLack {
+      a: self.a.into_partial_value(budget)?,
+    })
   }
 
-  fn into_partial_value(self) -> Option<PartialLack> {
-    Some(self.into_partial())
+  fn into_partial_value(self, budget: &mut Budget) -> Result<Option<PartialLack>, CompleteError> {
+    self.into_partial(budget).map(Some)
   }
 
   fn complete(partial: PartialLack, budget: &mut Budget) -> Result<Self, CompleteError> {
@@ -309,7 +437,7 @@ impl OwnedShape for Lack {
 #[track_caller]
 fn completing_costs<T>(partial: &T::Partial, whole: &T, cost: usize)
 where
-  T: OwnedShape<Partial: Clone> + PartialEq + std::fmt::Debug,
+  T: Complete<Partial: Clone> + PartialEq + std::fmt::Debug,
 {
   let mut all = budget(cost);
   assert_eq!(T::complete(partial.clone(), &mut all).as_ref(), Ok(whole));
@@ -397,15 +525,17 @@ impl Keep<()> for PartialSix {
 impl OwnedShape for Six {
   type Partial = PartialSix;
   type PartialValue = PartialSix;
+}
 
-  fn into_partial(self) -> PartialSix {
-    PartialSix {
+impl Complete for Six {
+  fn into_partial(self, _: &mut Budget) -> Result<PartialSix, CompleteError> {
+    Ok(PartialSix {
       numbers: self.numbers.map(Some),
-    }
+    })
   }
 
-  fn into_partial_value(self) -> Option<PartialSix> {
-    Some(self.into_partial())
+  fn into_partial_value(self, budget: &mut Budget) -> Result<Option<PartialSix>, CompleteError> {
+    self.into_partial(budget).map(Some)
   }
 
   fn complete(partial: PartialSix, _: &mut Budget) -> Result<Self, CompleteError> {
@@ -438,7 +568,8 @@ fn where_a_list_is_completed() {
     numbers: [1, 2, 3, 4, 5, 6],
     cache: 0,
   };
-  let list = vec![six.clone().into_partial(); COUNT];
+  let part = six.clone().into_partial(&mut budget(0)).unwrap();
+  let list = vec![part; COUNT];
   let (whole, allocated) = counted(|| <Vec<Six>>::complete(list, &mut budget(0)));
   assert_eq!(whole.unwrap(), vec![six; COUNT]);
   assert_eq!(allocated, (1, COUNT * size_of::<Six>()));
@@ -535,6 +666,79 @@ where
   );
   let context = within(2 * taken);
   assert!(read(&context).is_ok(), "{what}: it takes {taken}");
+}
+
+/// A handle of `T` allocates nothing for a value of up to `inline` bytes, which stands in it, and pays
+/// for what it takes for a longer one.
+#[track_caller]
+fn a_handle_pays<M, T>(inline: usize)
+where
+  M: Wire<Groto>,
+  T: for<'de> Decode<'de, Groto, M>,
+{
+  for len in 0..=200 {
+    // A text and a string of bytes are the same on the wire.
+    let bytes = written::<BytesMarker, _>(&vec![b'a'; len]);
+    let what = format!("{}, {len} bytes", type_name::<T>());
+    if len > inline {
+      pays_for_what_it_takes::<M, T>(&bytes, &what);
+      continue;
+    }
+    let context = within(0);
+    let (value, allocated) =
+      counted(|| T::decode(&mut Reader::new(&bytes), &mut DecodeCx::new(&context)));
+    assert!(value.is_ok(), "{what}");
+    assert_eq!(allocated, (0, 0), "{what}");
+  }
+}
+
+fn handles_pay<S: WritableSize<u8>>() {
+  a_handle_pays::<StringMarker, Utf8Vec<S>>(Utf8Vec::<S>::INLINE_CAPACITY);
+  a_handle_pays::<StringMarker, Utf8VecMut<S>>(Utf8VecMut::<S>::INLINE_CAPACITY);
+  a_handle_pays::<BytesMarker, packvec::Vec<u8, S>>(packvec::Vec::<u8, S>::INLINE_CAPACITY);
+  a_handle_pays::<BytesMarker, packvec::VecMut<u8, S>>(packvec::VecMut::<u8, S>::INLINE_CAPACITY);
+}
+
+#[test]
+fn what_a_handle_pays() {
+  handles_pay::<U0>();
+  handles_pay::<U16>();
+  handles_pay::<U24>();
+  handles_pay::<U32>();
+  handles_pay::<U64>();
+}
+
+/// Reading a `T` of 100 bytes from an allocator that gives nothing is an error, and no end of the process.
+#[track_caller]
+fn copy_is_refused<M, T>()
+where
+  M: Wire<Groto>,
+  T: for<'de> Decode<'de, Groto, M>,
+{
+  let bytes = written::<BytesMarker, _>(&vec![b'a'; 100]);
+  let context = Context::default();
+  REFUSED.set(true);
+  let error = T::decode(&mut Reader::new(&bytes), &mut DecodeCx::new(&context)).err();
+  REFUSED.set(false);
+  assert_eq!(
+    error,
+    Some(DecodeError::new(DecodeErrorKind::OutOfMemory, 0)),
+    "{}",
+    type_name::<T>()
+  );
+}
+
+#[test]
+fn a_refused_copy() {
+  copy_is_refused::<StringMarker, Utf8Bytes>();
+  copy_is_refused::<StringMarker, Utf8BytesMut>();
+  copy_is_refused::<StringMarker, String>();
+  copy_is_refused::<StringMarker, Cow<'static, str>>();
+  copy_is_refused::<StringMarker, Box<str>>();
+  copy_is_refused::<BytesMarker, Bytes>();
+  copy_is_refused::<BytesMarker, BytesMut>();
+  copy_is_refused::<BytesMarker, Vec<u8>>();
+  copy_is_refused::<BytesMarker, Cow<'static, [u8]>>();
 }
 
 /// The numbers that `tree::memory` says are what std's nodes take.

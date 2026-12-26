@@ -13,8 +13,8 @@ use grost_proto::{
   limits::Budget,
   narrow::{complete_field, keep_field},
   shape::{
-    Arg, EncodeParam, IntoOwnedShape, Keep, Message, Never, OwnedArg, OwnedShape, Param,
-    Selectable, ascending,
+    Arg, Complete, CompleteArg, EncodeParam, IntoOwnedShape, Keep, Message, Never, OwnedArg,
+    OwnedShape, Param, Selectable, ascending,
   },
 };
 
@@ -109,24 +109,29 @@ impl<T: Arg<Scope>> Message for Tree<T> {
 impl<T: OwnedArg<Scope>> OwnedShape for Tree<T> {
   type Partial = PartialTree<T>;
   type PartialValue = PartialTree<T>;
+}
 
-  fn into_partial(self) -> Self::Partial {
-    PartialTree {
-      value: OwnedShape::into_partial_value(self.value),
-      kids: OwnedShape::into_partial_value(self.kids),
-      next: OwnedShape::into_partial_value(self.next),
-    }
+impl<T: CompleteArg<Scope>> Complete for Tree<T> {
+  fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+    Ok(PartialTree {
+      value: Complete::into_partial_value(self.value, budget)?,
+      kids: Complete::into_partial_value(self.kids, budget)?,
+      next: Complete::into_partial_value(self.next, budget)?,
+    })
   }
 
-  fn into_partial_value(self) -> Option<Self::PartialValue> {
-    Some(self.into_partial())
+  fn into_partial_value(
+    self,
+    budget: &mut Budget,
+  ) -> Result<Option<Self::PartialValue>, CompleteError> {
+    Complete::into_partial(self, budget).map(Some)
   }
 
   fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
     Ok(Self {
-      value: complete_field::<Box<T>>(partial.value, "Tree.value", budget)?,
-      kids: complete_field::<Vec<Tree<T>>>(partial.kids, "Tree.kids", budget)?,
-      next: complete_field::<Option<Box<Tree<T>>>>(partial.next, "Tree.next", budget)?,
+      value: complete_field::<Box<T>, _>(partial.value, "Tree.value", budget)?,
+      kids: complete_field::<Vec<Tree<T>>, _>(partial.kids, "Tree.kids", budget)?,
+      next: complete_field::<Option<Box<Tree<T>>>, _>(partial.next, "Tree.next", budget)?,
     })
   }
 
@@ -139,7 +144,7 @@ impl<T: OwnedArg<Scope>> OwnedShape for Tree<T> {
 }
 
 grost_proto::message_parts! {
-  [T: OwnedArg<Scope>] Tree<T>, PartialTree<T> {
+  [T: CompleteArg<Scope>] Tree<T>, PartialTree<T> {
     value, kids, next,
   }
 }
@@ -309,16 +314,16 @@ impl<T: Param<Scope, Groto>> Tree<T> {
       kids = Some(old_kids);
       next = Some(old_next);
     }
-    read_fields::<1, _>(r, cx, field_of::<T>, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of::<T>, |field, record| match field {
       TreeIndex::Value => record.value::<SingleOf<Box<T>>, _>(&mut value),
       TreeIndex::Kids => record
         .list::<SingleOf<Vec<Tree<T>>>, SingleOf<Tree<T>>, _, _>(&Tree::<T>::__KIDS, &mut kids),
       TreeIndex::Next => record.value::<SingleOf<Option<Box<Tree<T>>>>, _>(&mut next),
     })?;
     Ok(Self {
-      value: finish_field::<SingleOf<Box<T>>, _>(value, "Tree.value", at, cx)?,
-      kids: finish_field::<SingleOf<Vec<Tree<T>>>, _>(kids, "Tree.kids", at, cx)?,
-      next: finish_field::<SingleOf<Option<Box<Tree<T>>>>, _>(next, "Tree.next", at, cx)?,
+      value: finish_field::<SingleOf<Box<T>>, _, _>(value, "Tree.value", at, cx)?,
+      kids: finish_field::<SingleOf<Vec<Tree<T>>>, _, _>(kids, "Tree.kids", at, cx)?,
+      next: finish_field::<SingleOf<Option<Box<Tree<T>>>>, _, _>(next, "Tree.next", at, cx)?,
     })
   }
 }
@@ -355,7 +360,7 @@ impl<'de, T: Param<Scope, Groto>> PartialDecodeBody<'de, TreeSelector<T::Selecto
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
     let wanted = |key| field_of::<T>(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       TreeIndex::Value => {
         record.value_through::<ValueOf<Box<T>>, _>(&mut self.value, sel.want_value())
       }
@@ -378,15 +383,15 @@ impl<'a, T: Param<Scope, Groto> + 'a> DecodeBody<'a> for TreeRef<'a, T> {
     let mut value = None;
     let mut kids = None;
     let mut next = None;
-    read_fields::<1, _>(r, cx, field_of::<T>, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of::<T>, |field, record| match field {
       TreeIndex::Value => record.value_ref::<Box<T>>(&mut value),
       TreeIndex::Kids => record.list_ref::<Vec<Tree<T>>, Tree<T>>(&Tree::<T>::__KIDS, &mut kids),
       TreeIndex::Next => record.value_ref::<Option<Box<Tree<T>>>>(&mut next),
     })?;
     Ok(Self {
-      value: finish_field_ref::<Box<T>>(value, "Tree.value", at, cx)?,
-      kids: finish_field_ref::<Vec<Tree<T>>>(kids, "Tree.kids", at, cx)?,
-      next: finish_field_ref::<Option<Box<Tree<T>>>>(next, "Tree.next", at, cx)?,
+      value: finish_field_ref::<Box<T>, _>(value, "Tree.value", at, cx)?,
+      kids: finish_field_ref::<Vec<Tree<T>>, _>(kids, "Tree.kids", at, cx)?,
+      next: finish_field_ref::<Option<Box<Tree<T>>>, _>(next, "Tree.next", at, cx)?,
       __meta: Meta::new(),
     })
   }
@@ -407,7 +412,7 @@ impl<'a, T: Param<Scope, Groto> + 'a> PartialDecodeBody<'a, TreeSelector<T::Sele
       __meta: Meta::new(),
     };
     let wanted = |key| field_of::<T>(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       TreeIndex::Value => record.value_ref_through::<Box<T>>(&mut part.value, sel.want_value()),
       TreeIndex::Kids => record.list_ref_through::<Vec<Tree<T>>, Tree<T>>(
         &Tree::<T>::__KIDS,

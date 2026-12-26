@@ -50,7 +50,7 @@ where
   let context = Context::default().with_common(common);
   let mut cx = DecodeCx::new(&context);
   let mut slot = None;
-  read_fields::<1, _>(
+  read_fields::<1, _, _>(
     &mut Reader::new(body),
     &mut cx,
     |key| {
@@ -89,7 +89,7 @@ fn counts(body: &[u8], common: Common) -> Result<Option<Counts>, Refusal> {
     form: map_form,
   };
   let entry = |r: &mut Reader<'_>, cx: &mut DecodeCx<'_, Groto>| {
-    read_entry::<Key, Value, String, Option<u32>>(
+    read_entry::<Key, Value, String, Option<u32>, _>(
       r,
       cx,
       <String as Decode<'_, Groto, Key>>::decode,

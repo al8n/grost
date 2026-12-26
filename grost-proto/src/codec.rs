@@ -1,6 +1,7 @@
 //! The codecs: how a value is written and read under a [marker](crate::marker).
 
 use crate::{
+  alloc::Global,
   context::{DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError},
   flavor::Flavor,
@@ -61,9 +62,10 @@ pub trait PartialEncode<F: Flavor, M: Wire<F>>: Encode<F, M> {
   message = "`{Self}` cannot be read as `{M}` under `{F}`",
   note = "a reference is read where the input can lend what it points to: `&str`, and `&[u8]` under the label `bytes`",
   note = "every other reference points to a value that no input holds, so a type with such a field is written and not read",
-  note = "a `&'static str` in a type that has a lifetime is not read either: give the field that lifetime"
+  note = "a `&'static str` in a type that has a lifetime is not read either: give the field that lifetime",
+  note = "here its memory would come from `{A}`. A type is read under the allocator that its own lists and boxes have, so whatever holds it needs the same one. A `String` and a tree of std are read under `Global` alone, and a `packvec::Utf8Bytes<A>` is a text under any"
 )]
-pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
+pub trait Decode<'de, F: Flavor, M: Wire<F>, A = Global>: Sized {
   /// What a null becomes: an element whose slot begins at `at`, or a field that did not come, of the
   /// message that begins there. `None` for every type that has no null.
   ///
@@ -72,7 +74,7 @@ pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
   /// [`MemoryLimit`](DecodeErrorKind::MemoryLimit) at `at`. A null in a `Box` takes memory, though it
   /// costs next to nothing in the input.
   #[inline]
-  fn null(at: usize, cx: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
+  fn null(at: usize, cx: &mut DecodeCx<'_, F, A>) -> Result<Option<Self>, DecodeError> {
     let _ = (at, cx);
     Ok(None)
   }
@@ -81,9 +83,10 @@ pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
   ///
   /// # Errors
   ///
-  /// One for each rule of the encoding that the input breaks, at the item that breaks it, and one for
-  /// each limit that it exceeds.
-  fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError>;
+  /// One for each rule of the encoding that the input breaks, at the item that breaks it, one for
+  /// each limit that it exceeds, and [`OutOfMemory`](DecodeErrorKind::OutOfMemory) where the
+  /// allocator has none.
+  fn decode(r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>) -> Result<Self, DecodeError>;
 
   /// One more record of the same field, under [`ProtobufMerge`], where records add up. A container adds
   /// the new elements, a message reads the record into itself, and an `Option` and a pointer hand it
@@ -102,7 +105,7 @@ pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
   ///
   /// [`ProtobufMerge`]: crate::context::DuplicateFieldPolicy::ProtobufMerge
   #[inline]
-  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<Self, DecodeError> {
+  fn merge(self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>) -> Result<Self, DecodeError> {
     const { assert!(!M::MERGES, "what adds up needs a `merge` of its own") }
     Self::decode(r, cx)
   }
@@ -111,7 +114,7 @@ pub trait Decode<'de, F: Flavor, M: Wire<F>>: Sized {
 /// Reads what a selector wants of a value.
 ///
 /// After an error the reader means nothing any more.
-pub trait PartialDecode<'de, F: Flavor, M: Wire<F>>: Sized {
+pub trait PartialDecode<'de, F: Flavor, M: Wire<F>, A = Global>: Sized {
   /// What a null becomes: an element whose slot begins at `at`, or a field that did not come, of the
   /// message that begins there. `None` for every type that has no null.
   ///
@@ -120,7 +123,7 @@ pub trait PartialDecode<'de, F: Flavor, M: Wire<F>>: Sized {
   /// [`MemoryLimit`](DecodeErrorKind::MemoryLimit) at `at`. A null in a `Box` takes memory, though it
   /// costs next to nothing in the input.
   #[inline]
-  fn null(at: usize, cx: &mut DecodeCx<'_, F>) -> Result<Option<Self>, DecodeError> {
+  fn null(at: usize, cx: &mut DecodeCx<'_, F, A>) -> Result<Option<Self>, DecodeError> {
     let _ = (at, cx);
     Ok(None)
   }
@@ -133,7 +136,7 @@ pub trait PartialDecode<'de, F: Flavor, M: Wire<F>>: Sized {
   fn partial_decode(
     r: &mut F::Reader<'de>,
     sel: &M::Selector,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self, DecodeError>;
 
   /// One more record of the same field, under [`ProtobufMerge`], where records add up. A container adds
@@ -154,7 +157,7 @@ pub trait PartialDecode<'de, F: Flavor, M: Wire<F>>: Sized {
     self,
     r: &mut F::Reader<'de>,
     sel: &M::Selector,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self, DecodeError> {
     const {
       assert!(
@@ -245,7 +248,11 @@ impl<F: Flavor, M: Wire<F>, E: PartialEncode<F, M> + ?Sized> ItemWriter<F, M, E>
 ///
 /// A sink is told where it stands, because an error names a place in the input, and a sink that gets
 /// no reader cannot know one.
-pub trait Elements<'de, F: Flavor> {
+///
+/// A flavor that says a count gives as many elements. A sink that makes room for them checks that
+/// there is some left before it takes one more: a `Vec` that is full would make room by itself, and
+/// end the process where there is none.
+pub trait Elements<'de, F: Flavor, A = Global> {
   /// Once, before element 0. `at` is where the count stands. `None`: this flavor does not know the
   /// count ahead.
   ///
@@ -257,7 +264,7 @@ pub trait Elements<'de, F: Flavor> {
     &mut self,
     count: Option<usize>,
     at: usize,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<(), DecodeError>;
 
   /// Reads one element that is there. Where [`begin`](Self::begin) was told no count, this charges it
@@ -267,7 +274,11 @@ pub trait Elements<'de, F: Flavor> {
   ///
   /// Those of the element's codec, and [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the element
   /// needs more memory than is left.
-  fn value(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
+  fn value(
+    &mut self,
+    r: &mut F::Reader<'de>,
+    cx: &mut DecodeCx<'_, F, A>,
+  ) -> Result<(), DecodeError>;
 
   /// A null. Its slot begins at `at`. Where [`begin`](Self::begin) was told no count, this charges
   /// the element, as [`value`](Self::value) does.
@@ -277,14 +288,14 @@ pub trait Elements<'de, F: Flavor> {
   /// [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) when the elements have no null,
   /// and [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the element needs more memory than is
   /// left.
-  fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
+  fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F, A>) -> Result<(), DecodeError>;
 }
 
 /// Who receives the entries of a map while it is read.
 ///
 /// An entry arrives as [`key`](Self::key), and then as [`value`](Self::value) or
 /// [`null`](Self::null), because the keys and the values of a map can stand in two columns.
-pub trait Entries<'de, F: Flavor> {
+pub trait Entries<'de, F: Flavor, A = Global> {
   /// Once, before the first entry. `at` is where the count stands. `None`: this flavor does not know
   /// the count ahead.
   ///
@@ -295,7 +306,7 @@ pub trait Entries<'de, F: Flavor> {
     &mut self,
     count: Option<usize>,
     at: usize,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<(), DecodeError>;
 
   /// Reads the key of the next entry. Where [`begin`](Self::begin) was told no count, this charges the
@@ -306,14 +317,19 @@ pub trait Entries<'de, F: Flavor> {
   /// Those of the key's codec, [`DuplicateKey`](DecodeErrorKind::DuplicateKey) at a key that was
   /// there before, and [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the entry needs more memory
   /// than is left.
-  fn key(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
+  fn key(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F, A>)
+  -> Result<(), DecodeError>;
 
   /// Reads the value of that key, one that is there.
   ///
   /// # Errors
   ///
   /// Those of the value's codec.
-  fn value(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
+  fn value(
+    &mut self,
+    r: &mut F::Reader<'de>,
+    cx: &mut DecodeCx<'_, F, A>,
+  ) -> Result<(), DecodeError>;
 
   /// The value of that key is a null. Its slot begins at `at`.
   ///
@@ -321,7 +337,7 @@ pub trait Entries<'de, F: Flavor> {
   ///
   /// [`UnexpectedNullElement`](DecodeErrorKind::UnexpectedNullElement) when the values have no null,
   /// and [`MemoryLimit`](DecodeErrorKind::MemoryLimit) when the null needs more memory than is left.
-  fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError>;
+  fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F, A>) -> Result<(), DecodeError>;
 }
 
 /// A container that is filled one element at a time, because each came in a record of its own.
@@ -329,8 +345,10 @@ pub trait Entries<'de, F: Flavor> {
 /// `E` is what an element becomes: `T`, `Option<T>` or `(K, V)`. A container of another crate can have
 /// it too.
 ///
-/// What the container takes for an element is charged before it is taken.
-pub trait Grow<'a, F: Flavor, E>: Sized {
+/// What the container takes for an element is charged before it is taken, and it is taken in a way
+/// that can be refused. [`Budget::make_room`](crate::limits::Budget#method.make_room) does both for
+/// a `Vec`.
+pub trait Grow<'a, F: Flavor, E, A = Global>: Sized {
   /// Adds one element, and makes the container for the first one.
   ///
   /// `at` is where the element's record begins, and `record` is that record. A container that keeps where
@@ -349,7 +367,7 @@ pub trait Grow<'a, F: Flavor, E>: Sized {
     item: E,
     at: usize,
     record: F::Record<'a>,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<(), DecodeError>;
 
   /// Adds all of `more`, a second container under the same field, where a policy allows it. `at` and
@@ -366,7 +384,7 @@ pub trait Grow<'a, F: Flavor, E>: Sized {
     more: Self,
     at: usize,
     record: F::Record<'a>,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self, DecodeError>;
 }
 
@@ -397,7 +415,7 @@ pub trait EachEntry<K, V> {
 }
 
 /// How a borrowed list is read: `Vec<R>` collects, and a view of numbers keeps the bytes.
-pub trait ReadList<'a, F: Flavor, M: Wire<F>, R>: Sized {
+pub trait ReadList<'a, F: Flavor, M: Wire<F>, R, A = Global>: Sized {
   /// The whole list, as one value. `one` reads an element, and `null` makes a null one.
   ///
   /// # Errors
@@ -405,9 +423,9 @@ pub trait ReadList<'a, F: Flavor, M: Wire<F>, R>: Sized {
   /// Those of [`Flavor::read_list`].
   fn read(
     r: &mut F::Reader<'a>,
-    null: impl Fn(usize, &mut DecodeCx<'_, F>) -> Result<Option<R>, DecodeError>,
-    one: impl FnMut(&mut F::Reader<'a>, &mut DecodeCx<'_, F>) -> Result<R, DecodeError>,
-    cx: &mut DecodeCx<'_, F>,
+    null: impl Fn(usize, &mut DecodeCx<'_, F, A>) -> Result<Option<R>, DecodeError>,
+    one: impl FnMut(&mut F::Reader<'a>, &mut DecodeCx<'_, F, A>) -> Result<R, DecodeError>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<Self, DecodeError>;
 }
 
@@ -434,20 +452,21 @@ impl<N, D, P> Each<N, D, P> {
 /// Where an [`Each`] puts its elements.
 pub(crate) trait Put<R> {
   /// Makes room for exactly `n` elements, and takes what that costs from the `budget` first.
-  fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError>;
+  fn reserve<A>(&mut self, n: usize, at: usize, budget: &mut Budget<A>) -> Result<(), DecodeError>;
 
   /// The same for `item` alone, when nobody said how many will come.
-  fn room_for(&mut self, item: &R, at: usize, budget: &mut Budget) -> Result<(), DecodeError>;
+  fn room_for<A>(&mut self, item: &R, at: usize, budget: &mut Budget<A>)
+  -> Result<(), DecodeError>;
 
-  /// `at` is where the element began.
+  /// Takes an element for which there is room. `at` is where it began.
   fn put(&mut self, item: R, at: usize) -> Result<(), DecodeError>;
 }
 
-impl<'de, F, R, N, D, P> Elements<'de, F> for Each<N, D, P>
+impl<'de, F, A, R, N, D, P> Elements<'de, F, A> for Each<N, D, P>
 where
   F: Flavor,
-  N: Fn(usize, &mut DecodeCx<'_, F>) -> Result<Option<R>, DecodeError>,
-  D: FnMut(&mut F::Reader<'de>, &mut DecodeCx<'_, F>) -> Result<R, DecodeError>,
+  N: Fn(usize, &mut DecodeCx<'_, F, A>) -> Result<Option<R>, DecodeError>,
+  D: FnMut(&mut F::Reader<'de>, &mut DecodeCx<'_, F, A>) -> Result<R, DecodeError>,
   P: Put<R>,
 {
   #[inline]
@@ -455,7 +474,7 @@ where
     &mut self,
     count: Option<usize>,
     at: usize,
-    cx: &mut DecodeCx<'_, F>,
+    cx: &mut DecodeCx<'_, F, A>,
   ) -> Result<(), DecodeError> {
     self.counted = count.is_some();
     if let Some(count) = count {
@@ -465,7 +484,11 @@ where
   }
 
   #[inline]
-  fn value(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+  fn value(
+    &mut self,
+    r: &mut F::Reader<'de>,
+    cx: &mut DecodeCx<'_, F, A>,
+  ) -> Result<(), DecodeError> {
     let at = F::offset(r);
     let item = (self.one)(r, cx)?;
     if !self.counted {
@@ -475,7 +498,7 @@ where
   }
 
   #[inline]
-  fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+  fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F, A>) -> Result<(), DecodeError> {
     let item =
       (self.null)(at, cx)?.ok_or(DecodeError::new(DecodeErrorKind::UnexpectedNullElement, at))?;
     if !self.counted {
@@ -520,15 +543,26 @@ mod pairs {
   /// Where a [`Pairs`] puts its entries.
   pub(crate) trait PutEntry<K, V> {
     /// Makes room for exactly `n` entries, and takes what that costs from the `budget` first.
-    fn reserve(&mut self, n: usize, at: usize, budget: &mut Budget) -> Result<(), DecodeError>;
+    fn reserve<A>(
+      &mut self,
+      n: usize,
+      at: usize,
+      budget: &mut Budget<A>,
+    ) -> Result<(), DecodeError>;
 
     /// The same for the entry of `key` alone, when nobody said how many will come.
-    fn room_for(&mut self, key: &K, at: usize, budget: &mut Budget) -> Result<(), DecodeError>;
+    fn room_for<A>(
+      &mut self,
+      key: &K,
+      at: usize,
+      budget: &mut Budget<A>,
+    ) -> Result<(), DecodeError>;
 
     /// Whether this key is there already, and may not come again.
     fn refuses(&self, key: &K) -> bool;
 
-    fn put(&mut self, key: K, value: V);
+    /// Takes an entry for which there is room. `at` is where its value stands.
+    fn put(&mut self, key: K, value: V, at: usize) -> Result<(), DecodeError>;
   }
 
   impl<K, KD, N, D, P> Pairs<K, KD, N, D, P> {
@@ -543,12 +577,12 @@ mod pairs {
     }
   }
 
-  impl<'de, F, K, V, KD, N, D, P> Entries<'de, F> for Pairs<K, KD, N, D, P>
+  impl<'de, F, A, K, V, KD, N, D, P> Entries<'de, F, A> for Pairs<K, KD, N, D, P>
   where
     F: Flavor,
-    KD: FnMut(&mut F::Reader<'de>, &mut DecodeCx<'_, F>) -> Result<K, DecodeError>,
-    N: Fn(usize, &mut DecodeCx<'_, F>) -> Result<Option<V>, DecodeError>,
-    D: FnMut(&mut F::Reader<'de>, &mut DecodeCx<'_, F>) -> Result<V, DecodeError>,
+    KD: FnMut(&mut F::Reader<'de>, &mut DecodeCx<'_, F, A>) -> Result<K, DecodeError>,
+    N: Fn(usize, &mut DecodeCx<'_, F, A>) -> Result<Option<V>, DecodeError>,
+    D: FnMut(&mut F::Reader<'de>, &mut DecodeCx<'_, F, A>) -> Result<V, DecodeError>,
     P: PutEntry<K, V>,
   {
     #[inline]
@@ -556,7 +590,7 @@ mod pairs {
       &mut self,
       count: Option<usize>,
       at: usize,
-      cx: &mut DecodeCx<'_, F>,
+      cx: &mut DecodeCx<'_, F, A>,
     ) -> Result<(), DecodeError> {
       self.counted = count.is_some();
       if let Some(count) = count {
@@ -568,7 +602,11 @@ mod pairs {
     // A repeat is refused here and not when the entry is put, so that the key is named before a fault
     // in its value.
     #[inline]
-    fn key(&mut self, r: &mut F::Reader<'de>, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    fn key(
+      &mut self,
+      r: &mut F::Reader<'de>,
+      cx: &mut DecodeCx<'_, F, A>,
+    ) -> Result<(), DecodeError> {
       let at = F::offset(r);
       let key = (self.one_key)(r, cx)?;
       if self.put.refuses(&key) {
@@ -586,21 +624,20 @@ mod pairs {
     fn value(
       &mut self,
       r: &mut F::Reader<'de>,
-      cx: &mut DecodeCx<'_, F>,
+      cx: &mut DecodeCx<'_, F, A>,
     ) -> Result<(), DecodeError> {
-      let key = self.take_key(F::offset(r))?;
+      let at = F::offset(r);
+      let key = self.take_key(at)?;
       let value = (self.one)(r, cx)?;
-      self.put.put(key, value);
-      Ok(())
+      self.put.put(key, value, at)
     }
 
     #[inline]
-    fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F>) -> Result<(), DecodeError> {
+    fn null(&mut self, at: usize, cx: &mut DecodeCx<'_, F, A>) -> Result<(), DecodeError> {
       let key = self.take_key(at)?;
       let value =
         (self.null)(at, cx)?.ok_or(DecodeError::new(DecodeErrorKind::UnexpectedNullElement, at))?;
-      self.put.put(key, value);
-      Ok(())
+      self.put.put(key, value, at)
     }
   }
 }

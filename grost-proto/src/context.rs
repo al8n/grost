@@ -5,7 +5,10 @@
 //! before it has written the container. The first pass keeps each length, and the second asks for them
 //! in the same order.
 
+use core::fmt;
+
 use crate::{
+  alloc::{Allocator, Global},
   error::{DecodeError, EncodeError},
   flavor::Flavor,
   limits::{Budget, Limits},
@@ -140,16 +143,38 @@ impl AsRef<Common> for Common {
 #[derive(Debug)]
 pub struct SizeCx<'c, F: Flavor> {
   context: &'c F::Context,
-  lengths: Lengths,
+  lengths: Lengths<'c>,
 }
 
 impl<'c, F: Flavor> SizeCx<'c, F> {
-  /// A first pass that has seen nothing.
+  /// A first pass that has seen nothing, over the default allocator.
   #[inline]
   pub fn new(context: &'c F::Context) -> Self {
     Self {
       context,
       lengths: Lengths::new(),
+    }
+  }
+
+  /// A first pass that has seen nothing, whose list of lengths behind the sixteenth takes its
+  /// memory from `alloc`.
+  ///
+  /// Where `alloc` gives no memory, the list ends there with no error, and the second pass turns
+  /// each length behind it to the front of its content.
+  #[inline]
+  pub fn new_in(context: &'c F::Context, alloc: &'c dyn Allocator) -> Self {
+    Self {
+      context,
+      lengths: Lengths::new_in(alloc),
+    }
+  }
+
+  /// A first pass that keeps no lengths, for counting bytes alone.
+  #[inline]
+  pub(crate) fn counting(context: &'c F::Context) -> Self {
+    Self {
+      context,
+      lengths: Lengths::counting(),
     }
   }
 
@@ -176,7 +201,7 @@ impl<'c, F: Flavor> SizeCx<'c, F> {
 #[derive(Debug)]
 pub struct WriteCx<'c, F: Flavor> {
   context: &'c F::Context,
-  lengths: Option<Lengths>,
+  lengths: Option<Lengths<'c>>,
 }
 
 impl<'c, F: Flavor> WriteCx<'c, F> {
@@ -213,7 +238,8 @@ impl<'c, F: Flavor> WriteCx<'c, F> {
     self.context
   }
 
-  /// The next length that the first pass measured. `None` without one, and in a build without a heap.
+  /// The next length that the first pass measured. `None` without one, in a build without a heap,
+  /// or behind a length whose room the allocator refused.
   ///
   /// # Errors
   ///
@@ -240,21 +266,41 @@ impl<'c, F: Flavor> WriteCx<'c, F> {
   }
 }
 
-/// While a value is read.
-#[derive(Debug)]
-pub struct DecodeCx<'c, F: Flavor> {
+/// While a value is read. `A` is the allocator that the memory comes from.
+pub struct DecodeCx<'c, F: Flavor, A = Global> {
   context: &'c F::Context,
-  budget: Budget,
+  budget: Budget<A>,
 }
 
 impl<'c, F: Flavor> DecodeCx<'c, F> {
-  /// With the [`Limits`] of the context.
+  /// With the [`Limits`] of the context, over the default allocator.
   #[inline]
   pub fn new(context: &'c F::Context) -> Self {
     let common: &Common = context.as_ref();
     Self {
       context,
       budget: Budget::new(common.limits()),
+    }
+  }
+}
+
+impl<F: Flavor, A> fmt::Debug for DecodeCx<'_, F, A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("DecodeCx")
+      .field("context", &self.context)
+      .field("budget", &self.budget)
+      .finish()
+  }
+}
+
+impl<'c, F: Flavor, A> DecodeCx<'c, F, A> {
+  /// With the [`Limits`] of the context, over `alloc`.
+  #[inline]
+  pub fn new_in(context: &'c F::Context, alloc: A) -> Self {
+    let common: &Common = context.as_ref();
+    Self {
+      context,
+      budget: Budget::new_in(common.limits(), alloc),
     }
   }
 
@@ -266,7 +312,7 @@ impl<'c, F: Flavor> DecodeCx<'c, F> {
 
   /// What is left of the limits.
   #[inline]
-  pub fn budget(&mut self) -> &mut Budget {
+  pub fn budget(&mut self) -> &mut Budget<A> {
     &mut self.budget
   }
 

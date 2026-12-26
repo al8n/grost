@@ -14,6 +14,7 @@ use super::{
   stream::{self, StreamIds},
 };
 use crate::{
+  alloc::{Allocator, Global},
   codec::{EachEntry, EachRef, Encode, PartialEncode},
   context::{DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, EncodeError, NoRoom},
@@ -42,13 +43,14 @@ pub trait Body {
 }
 
 /// A message that an entry point can read.
-pub trait DecodeBody<'de>: Sized {
+pub trait DecodeBody<'de, A = Global>: Sized {
   /// Reads all records. The body ends where the reader does.
   ///
   /// # Errors
   ///
   /// One for each rule of the format that the input breaks, and one for each limit that it exceeds.
-  fn decode_body(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto>) -> Result<Self, DecodeError>;
+  fn decode_body(r: &mut Reader<'de>, cx: &mut DecodeCx<'_, Groto, A>)
+  -> Result<Self, DecodeError>;
 
   /// Reads the records of one more body of the same message into this one, which is complete by
   /// itself. A message inside another one is read so when it comes twice under
@@ -64,7 +66,7 @@ pub trait DecodeBody<'de>: Sized {
   fn merge_body(
     self,
     r: &mut Reader<'de>,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<Self, DecodeError> {
     let _ = cx;
     Err(two_bodies(r))
@@ -348,7 +350,7 @@ impl Pass for Write<'_, '_, '_> {
 }
 
 /// A part of a message that an entry point can read. `S` is the message's selector.
-pub trait PartialDecodeBody<'de, S>: Sized {
+pub trait PartialDecodeBody<'de, S, A = Global>: Sized {
   /// Reads all records, and keeps what `sel` wants. Nothing is missing in a part: a field that did not
   /// come is one that is not there. A field that is not wanted is passed over, and nothing in it is
   /// looked at but its frame.
@@ -359,7 +361,7 @@ pub trait PartialDecodeBody<'de, S>: Sized {
   fn partial_decode_body(
     r: &mut Reader<'de>,
     sel: &S,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<Self, DecodeError>;
 
   /// As [`DecodeBody::merge_body`], through the selector that this part was read through.
@@ -371,7 +373,7 @@ pub trait PartialDecodeBody<'de, S>: Sized {
     self,
     r: &mut Reader<'de>,
     sel: &S,
-    cx: &mut DecodeCx<'_, Groto>,
+    cx: &mut DecodeCx<'_, Groto, A>,
   ) -> Result<Self, DecodeError> {
     let _ = (sel, cx);
     Err(two_bodies(r))
@@ -399,10 +401,23 @@ fn two_bodies(r: &Reader<'_>) -> DecodeError {
 ///   message ['a, 'b] Event<'a, 'b>;
 ///   read ['de: 'a + 'b, 'a, 'b] 'de Event<'a, 'b> as Event<'a, 'b>;
 /// }
+/// grost_proto::groto_codec! {
+///   message [A: Allocator] Trade<A>;
+///   shapes [A: Allocator + Clone] in A: 'a Trade<A> = PartialTrade<A>, TradeRef<'a, A>, PartialTradeRef<'a, A>;
+/// }
+/// grost_proto::groto_codec! {
+///   message [] Price;
+///   shapes [] for [A: Allocator + Clone] in A: 'a Price = PartialPrice, PriceRef<'a>, PartialPriceRef<'a>;
+/// }
 /// ```
 ///
 /// Each line has the generics of its impls first. The value codecs stand under the marker of the message:
 /// the length in front of the body, and deeper by what the message counts when it is read.
+///
+/// A line that reads can name the allocator that the message is read under, with `in`. Without it
+/// that is the default one. Where the parameter for it is none of the message's own, as with one
+/// that owns no memory, it stands behind `for`. No impl that writes may have it. If there are
+/// generics in front of it, they end with a comma.
 ///
 /// | Line | From | It writes |
 /// |---|---|---|
@@ -437,7 +452,19 @@ macro_rules! groto_codec {
       $message:ty = $part:ty, $lent:ty, $lent_part:ty;
     $($rest:tt)*
   ) => {
-    impl<$($generics)*> $crate::shape::Shape<$crate::groto::Groto> for $message {
+    $crate::groto_codec! {
+      shapes [$($generics)*] in $crate::alloc::Global: $a $message = $part, $lent, $lent_part;
+      $($rest)*
+    }
+  };
+  (
+    shapes [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $a:lifetime
+      $message:ty = $part:ty, $lent:ty, $lent_part:ty;
+    $($rest:tt)*
+  ) => {
+    impl<$($generics)* $($($reader)*)?> $crate::shape::Shape<$crate::groto::Groto, $alloc>
+      for $message
+    {
       type Ref<$a>
         = $lent
       where
@@ -451,55 +478,57 @@ macro_rules! groto_codec {
       where
         Self: $a;
       type ListRef<$a>
-        = $crate::groto::__private::Vec<$lent>
+        = $crate::groto::__private::Vec<$lent, $alloc>
       where
         Self: $a;
       type NullListRef<$a>
-        = $crate::groto::__private::Vec<::core::option::Option<$lent>>
+        = $crate::groto::__private::Vec<::core::option::Option<$lent>, $alloc>
       where
         Self: $a;
       type PartialListRef<$a>
-        = $crate::groto::__private::Vec<$lent_part>
+        = $crate::groto::__private::Vec<$lent_part, $alloc>
       where
         Self: $a;
       type NullPartialListRef<$a>
-        = $crate::groto::__private::Vec<::core::option::Option<$lent_part>>
+        = $crate::groto::__private::Vec<::core::option::Option<$lent_part>, $alloc>
       where
         Self: $a;
 
       #[inline]
       fn decode_ref<$a>(
         r: &mut $crate::groto::Reader<$a>,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $alloc>,
       ) -> ::core::result::Result<$lent, $crate::error::DecodeError>
       where
         Self: $a,
       {
-        cx.nested(r, <$lent as $crate::groto::DecodeBody<$a>>::decode_body)
+        cx.nested(r, <$lent as $crate::groto::DecodeBody<$a, $alloc>>::decode_body)
       }
 
       #[inline]
       fn decode_ref_element<$a>(
         r: &mut $crate::groto::Reader<$a>,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $alloc>,
       ) -> ::core::result::Result<$lent, $crate::error::DecodeError>
       where
         Self: $a,
       {
-        cx.nested(r, <$lent as $crate::groto::DecodeBody<$a>>::decode_body)
+        cx.nested(r, <$lent as $crate::groto::DecodeBody<$a, $alloc>>::decode_body)
       }
 
       #[inline]
       fn decode_partial_ref<$a>(
         r: &mut $crate::groto::Reader<$a>,
         sel: &<Self as $crate::shape::Selectable>::Selector,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $alloc>,
       ) -> ::core::result::Result<$lent_part, $crate::error::DecodeError>
       where
         Self: $a,
       {
         cx.nested(r, |r, cx| {
-          <$lent_part as $crate::groto::PartialDecodeBody<$a, _>>::partial_decode_body(r, sel, cx)
+          <$lent_part as $crate::groto::PartialDecodeBody<$a, _, $alloc>>::partial_decode_body(
+            r, sel, cx,
+          )
         })
       }
 
@@ -507,13 +536,15 @@ macro_rules! groto_codec {
       fn decode_partial_ref_single<$a>(
         r: &mut $crate::groto::Reader<$a>,
         sel: &<Self as $crate::shape::Selectable>::Selector,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $alloc>,
       ) -> ::core::result::Result<$lent_part, $crate::error::DecodeError>
       where
         Self: $a,
       {
         cx.nested(r, |r, cx| {
-          <$lent_part as $crate::groto::PartialDecodeBody<$a, _>>::partial_decode_body(r, sel, cx)
+          <$lent_part as $crate::groto::PartialDecodeBody<$a, _, $alloc>>::partial_decode_body(
+            r, sel, cx,
+          )
         })
       }
 
@@ -521,21 +552,23 @@ macro_rules! groto_codec {
       fn decode_partial_ref_element<$a>(
         r: &mut $crate::groto::Reader<$a>,
         sel: &<Self as $crate::shape::Selectable>::Selector,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $alloc>,
       ) -> ::core::result::Result<$lent_part, $crate::error::DecodeError>
       where
         Self: $a,
       {
         cx.nested(r, |r, cx| {
-          <$lent_part as $crate::groto::PartialDecodeBody<$a, _>>::partial_decode_body(r, sel, cx)
+          <$lent_part as $crate::groto::PartialDecodeBody<$a, _, $alloc>>::partial_decode_body(
+            r, sel, cx,
+          )
         })
       }
     }
 
     $crate::groto_codec! {
-      read [$a, $($generics)*] $a $message as $message;
+      read [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $message as $message;
       write [$($generics)*] $part as $message;
-      read_part [$a, $($generics)*] $a $part as $message;
+      read_part [$a, $($generics)*] for [$($($reader)*)?] in $alloc: $a $part as $message;
       write [$a, $($generics)*] $lent as $message;
       write [$a, $($generics)*] $lent_part as $message;
       $($rest)*
@@ -591,39 +624,69 @@ macro_rules! groto_codec {
     $crate::groto_codec! { $($rest)* }
   };
   (read [$($generics:tt)*] $de:lifetime $shape:ty as $message:ty; $($rest:tt)*) => {
+    $crate::groto_codec! {
+      read [$($generics)*] in $crate::alloc::Global: $de $shape as $message;
+      $($rest)*
+    }
+  };
+  (
+    read [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $de:lifetime
+      $shape:ty as $message:ty;
+    $($rest:tt)*
+  ) => {
     #[allow(single_use_lifetimes)]
-    impl<$($generics)*>
-      $crate::codec::Decode<$de, $crate::groto::Groto, $crate::marker::ObjectMarker<$message>>
-      for $shape
+    impl<$($generics)* $($($reader)*)?>
+      $crate::codec::Decode<
+        $de,
+        $crate::groto::Groto,
+        $crate::marker::ObjectMarker<$message>,
+        $alloc,
+      > for $shape
     {
       fn decode(
         r: &mut $crate::groto::Reader<$de>,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $alloc>,
       ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
-        cx.nested(r, |r, cx| <Self as $crate::groto::DecodeBody<$de>>::decode_body(r, cx))
+        cx.nested(r, |r, cx| <Self as $crate::groto::DecodeBody<$de, $alloc>>::decode_body(r, cx))
       }
 
       fn merge(
         self,
         r: &mut $crate::groto::Reader<$de>,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $alloc>,
       ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
-        cx.nested(r, |r, cx| <Self as $crate::groto::DecodeBody<$de>>::merge_body(self, r, cx))
+        cx.nested(r, |r, cx| {
+          <Self as $crate::groto::DecodeBody<$de, $alloc>>::merge_body(self, r, cx)
+        })
       }
     }
 
     $crate::groto_codec! { $($rest)* }
   };
   (read_part [$($generics:tt)*] $de:lifetime $shape:ty as $message:ty; $($rest:tt)*) => {
+    $crate::groto_codec! {
+      read_part [$($generics)*] in $crate::alloc::Global: $de $shape as $message;
+      $($rest)*
+    }
+  };
+  (
+    read_part [$($generics:tt)*] $(for [$($reader:tt)*])? in $alloc:ty: $de:lifetime
+      $shape:ty as $message:ty;
+    $($rest:tt)*
+  ) => {
     #[allow(single_use_lifetimes)]
-    impl<$($generics)*>
-      $crate::codec::PartialDecode<$de, $crate::groto::Groto, $crate::marker::ObjectMarker<$message>>
-      for $shape
+    impl<$($generics)* $($($reader)*)?>
+      $crate::codec::PartialDecode<
+        $de,
+        $crate::groto::Groto,
+        $crate::marker::ObjectMarker<$message>,
+        $alloc,
+      > for $shape
     {
       fn partial_decode(
         r: &mut $crate::groto::Reader<$de>,
         sel: &<$message as $crate::shape::Selectable>::Selector,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $alloc>,
       ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
         cx.nested(r, |r, cx| {
           $crate::groto::PartialDecodeBody::partial_decode_body(r, sel, cx)
@@ -634,7 +697,7 @@ macro_rules! groto_codec {
         self,
         r: &mut $crate::groto::Reader<$de>,
         sel: &<$message as $crate::shape::Selectable>::Selector,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, $alloc>,
       ) -> ::core::result::Result<Self, $crate::error::DecodeError> {
         cx.nested(r, |r, cx| {
           $crate::groto::PartialDecodeBody::partial_merge_body(self, r, sel, cx)
@@ -646,7 +709,7 @@ macro_rules! groto_codec {
   };
 }
 
-impl DecodeCx<'_, Groto> {
+impl<A> DecodeCx<'_, Groto, A> {
   /// Reads a message that stands inside another one: its length, and then `body` over as many bytes,
   /// deeper by the levels that a `T` [counts](crate::limits::Limits::with_depth). They are given back
   /// when `body` returns.
@@ -669,11 +732,11 @@ impl DecodeCx<'_, Groto> {
 }
 
 /// The first pass: how long the message is, and what the second pass takes over.
-fn first_pass<'c, T: Body + ?Sized>(
+#[inline]
+fn measure<'c, T: Body + ?Sized>(
   message: &T,
-  context: &'c Context,
+  mut sizes: SizeCx<'c, Groto>,
 ) -> (usize, SizeCx<'c, Groto>) {
-  let mut sizes = SizeCx::new(context);
   let len = message.body_len(&mut sizes);
   (len, sizes)
 }
@@ -702,6 +765,7 @@ pub(super) fn exactly(
 }
 
 /// The second pass, over an `out` as [`exactly`] wants it.
+#[inline]
 fn second_pass<T: Body + ?Sized>(
   message: &T,
   len: usize,
@@ -713,9 +777,22 @@ fn second_pass<T: Body + ?Sized>(
   cx.finish()
 }
 
-/// How many bytes the message takes.
+/// How many bytes the message takes. It keeps no list of lengths, and asks no allocator.
 pub fn encoded_len<T: Body + ?Sized>(message: &T, context: &Context) -> usize {
-  first_pass(message, context).0
+  let mut sizes = SizeCx::counting(context);
+  message.body_len(&mut sizes)
+}
+
+#[inline]
+fn encode_with<'b, T: Body + ?Sized>(
+  message: &T,
+  out: &'b mut [MaybeUninit<u8>],
+  sizes: SizeCx<'_, Groto>,
+) -> Result<&'b mut [u8], EncodeError> {
+  let (len, sizes) = measure(message, sizes);
+  let room = out.len();
+  let memory = out.get_mut(..len).ok_or(NoRoom::new(len, room))?;
+  Out::fill(memory, |out| second_pass(message, len, sizes, out))
 }
 
 /// Writes the message to the front of `out`, and gives back what was written.
@@ -730,10 +807,37 @@ pub fn encode<'b, T: Body + ?Sized>(
   out: &'b mut [MaybeUninit<u8>],
   context: &Context,
 ) -> Result<&'b mut [u8], EncodeError> {
-  let (len, sizes) = first_pass(message, context);
-  let room = out.len();
-  let memory = out.get_mut(..len).ok_or(NoRoom::new(len, room))?;
-  Out::fill(memory, |out| second_pass(message, len, sizes, out))
+  encode_with(message, out, SizeCx::new(context))
+}
+
+/// As [`encode`], where lengths behind the sixteenth take their memory from `alloc`. Refused
+/// memory is no error: the bytes stay the same.
+///
+/// # Errors
+///
+/// As for [`encode`].
+pub fn encode_in<'b, T: Body + ?Sized>(
+  message: &T,
+  out: &'b mut [MaybeUninit<u8>],
+  context: &Context,
+  alloc: &dyn Allocator,
+) -> Result<&'b mut [u8], EncodeError> {
+  encode_with(message, out, SizeCx::new_in(context, alloc))
+}
+
+#[inline]
+fn encode_to_with<T: Body + ?Sized, B: ChunkMut + ?Sized>(
+  message: &T,
+  out: &mut B,
+  sizes: SizeCx<'_, Groto>,
+) -> Result<usize, EncodeError> {
+  let (len, sizes) = measure(message, sizes);
+  let buffer = out.buffer_mut();
+  let room = buffer.len();
+  let memory = buffer.get_mut(..len).ok_or(NoRoom::new(len, room))?;
+  Out::fill(memory, |out| second_pass(message, len, sizes, out))?;
+  out.advance_mut(len);
+  Ok(len)
 }
 
 /// Writes the message into a buffer of the caller's, advances it, and says by how much.
@@ -747,44 +851,71 @@ pub fn encode_to<T: Body + ?Sized, B: ChunkMut + ?Sized>(
   out: &mut B,
   context: &Context,
 ) -> Result<usize, EncodeError> {
-  let (len, sizes) = first_pass(message, context);
-  let buffer = out.buffer_mut();
-  let room = buffer.len();
-  let memory = buffer.get_mut(..len).ok_or(NoRoom::new(len, room))?;
-  Out::fill(memory, |out| second_pass(message, len, sizes, out))?;
-  out.advance_mut(len);
-  Ok(len)
+  encode_to_with(message, out, SizeCx::new(context))
+}
+
+/// As [`encode_to`], where lengths behind the sixteenth take their memory from `alloc`. Refused
+/// memory is no error: the bytes stay the same.
+///
+/// # Errors
+///
+/// As for [`encode_to`].
+pub fn encode_to_in<T: Body + ?Sized, B: ChunkMut + ?Sized>(
+  message: &T,
+  out: &mut B,
+  context: &Context,
+  alloc: &dyn Allocator,
+) -> Result<usize, EncodeError> {
+  encode_to_with(message, out, SizeCx::new_in(context, alloc))
+}
+
+#[inline]
+fn append_with<T: Body + ?Sized, B: Tail + ?Sized>(
+  message: &T,
+  buf: &mut B,
+  sizes: SizeCx<'_, Groto>,
+) -> Result<(), EncodeError> {
+  let (len, sizes) = measure(message, sizes);
+  Out::append(buf, len, |out| second_pass(message, len, sizes, out))
 }
 
 /// Writes the message behind what `buf` holds.
 ///
 /// # Errors
 ///
-/// As for [`encode`], where [`NoRoom`](EncodeError::NoRoom) is for a buffer that cannot grow so far.
-/// After an error `buf` has the length that it had.
-///
-/// # Panics
-///
-/// As [`Window::append`](crate::window::Window::append) does, when the message is longer than any
-/// buffer can be.
+/// As for [`encode`], where [`NoRoom`](EncodeError::NoRoom) is for a buffer that cannot grow so
+/// far, and for one whose allocator gives no memory. After an error `buf` has the length that it
+/// had.
 pub fn append<T: Body + ?Sized, B: Tail + ?Sized>(
   message: &T,
   buf: &mut B,
   context: &Context,
 ) -> Result<(), EncodeError> {
-  let (len, sizes) = first_pass(message, context);
-  Out::append(buf, len, |out| second_pass(message, len, sizes, out))
+  append_with(message, buf, SizeCx::new(context))
 }
 
-/// The message in a vector of its own.
+/// As [`append`], where lengths behind the sixteenth take their memory from `alloc`. Refused
+/// memory for those lengths is no error: the bytes stay the same. The buffer itself still grows in
+/// its own allocator.
 ///
 /// # Errors
 ///
 /// As for [`append`].
+pub fn append_in<T: Body + ?Sized, B: Tail + ?Sized>(
+  message: &T,
+  buf: &mut B,
+  context: &Context,
+  alloc: &dyn Allocator,
+) -> Result<(), EncodeError> {
+  append_with(message, buf, SizeCx::new_in(context, alloc))
+}
+
+/// The message in a vector of its own, over the default allocator. For one over another allocator
+/// make it, and call [`append_in`].
 ///
-/// # Panics
+/// # Errors
 ///
-/// As [`append`] does.
+/// As for [`append`].
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub fn to_vec<T: Body + ?Sized>(
@@ -796,7 +927,8 @@ pub fn to_vec<T: Body + ?Sized>(
   Ok(out)
 }
 
-/// Reads the message that `input` holds. A shape that borrows keeps what `input` lends.
+/// Reads the message that `input` holds. A shape that borrows keeps what `input` lends. What it
+/// takes besides comes from the default allocator.
 ///
 /// # Errors
 ///
@@ -806,6 +938,25 @@ pub fn decode<'de, T: DecodeBody<'de>>(
   context: &Context,
 ) -> Result<T, DecodeError> {
   T::decode_body(&mut Reader::new(input), &mut DecodeCx::new(context))
+}
+
+/// As [`decode`], from `alloc`. The lists and boxes of the message, and its longer texts and bytes,
+/// take their memory there, and nothing else takes any. The module [`alloc`](crate::alloc) says
+/// which type is read under which allocator.
+///
+/// # Errors
+///
+/// Those of the message, and [`OutOfMemory`](DecodeErrorKind::OutOfMemory) where `alloc` gives no
+/// more.
+pub fn decode_in<'de, T: DecodeBody<'de, A>, A>(
+  input: &'de [u8],
+  context: &Context,
+  alloc: A,
+) -> Result<T, DecodeError> {
+  T::decode_body(
+    &mut Reader::new(input),
+    &mut DecodeCx::new_in(context, alloc),
+  )
 }
 
 /// Reads of the message that `input` holds what `sel` wants. A shape that borrows keeps what `input`
@@ -820,6 +971,21 @@ pub fn partial_decode<'de, T: PartialDecodeBody<'de, S>, S>(
   context: &Context,
 ) -> Result<T, DecodeError> {
   T::partial_decode_body(&mut Reader::new(input), sel, &mut DecodeCx::new(context))
+}
+
+/// As [`partial_decode`], from `alloc`, as [`decode_in`] says it.
+///
+/// # Errors
+///
+/// As for [`decode_in`].
+pub fn partial_decode_in<'de, T: PartialDecodeBody<'de, S, A>, S, A>(
+  input: &'de [u8],
+  sel: &S,
+  context: &Context,
+  alloc: A,
+) -> Result<T, DecodeError> {
+  let cx = &mut DecodeCx::new_in(context, alloc);
+  T::partial_decode_body(&mut Reader::new(input), sel, cx)
 }
 
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]

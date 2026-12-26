@@ -3,6 +3,7 @@
 
 use core::convert::Infallible;
 use grost_proto::{
+  alloc::Allocator,
   codec::{Decode, Elements, Encode, Entries, ItemWriter, PartialDecode, PartialEncode},
   context::{Common, DecodeCx, SizeCx, WriteCx},
   error::{DecodeError, DecodeErrorKind, Edited, EncodeError, Rejected},
@@ -156,7 +157,7 @@ impl Flavor for Json {
   type Reader<'de> = Reader<'de>;
   type Writer<'b> = String;
   /// A text has no view of its numbers: they are collected.
-  type NumberList<'a, E: NumberItem + 'a> = Vec<E>;
+  type NumberList<'a, E: NumberItem + 'a, A: Allocator> = Vec<E, A>;
   /// An array is never in pieces.
   type Record<'de> = Infallible;
 
@@ -210,14 +211,14 @@ impl Flavor for Json {
     array::<M, E, W, I>(items, how, out, cx)
   }
 
-  fn read_list<'de, M, S>(
+  fn read_list<'de, M, S, A>(
     r: &mut Reader<'de>,
     sink: &mut S,
-    cx: &mut DecodeCx<'_, Self>,
+    cx: &mut DecodeCx<'_, Self, A>,
   ) -> Result<(), DecodeError>
   where
     M: Wire<Self>,
-    S: Elements<'de, Self>,
+    S: Elements<'de, Self, A>,
   {
     r.want(b'[')?;
     // Nobody knows how many there are.
@@ -272,15 +273,15 @@ impl Flavor for Json {
     object::<KM, VM, K, V, W, I>(entries, how, out, cx)
   }
 
-  fn read_map<'de, KM, VM, S>(
+  fn read_map<'de, KM, VM, S, A>(
     r: &mut Reader<'de>,
     sink: &mut S,
-    cx: &mut DecodeCx<'_, Self>,
+    cx: &mut DecodeCx<'_, Self, A>,
   ) -> Result<(), DecodeError>
   where
     KM: Wire<Self>,
     VM: Wire<Self>,
-    S: Entries<'de, Self>,
+    S: Entries<'de, Self, A>,
   {
     r.want(b'{')?;
     sink.begin(None, r.at, cx)?;

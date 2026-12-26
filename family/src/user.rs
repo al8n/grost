@@ -11,8 +11,9 @@ use grost_proto::{
   },
   limits::Budget,
   narrow::{complete_field, keep_field},
-  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
+  shape::{Complete, IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
+use packvec::Utf8Bytes;
 
 /// Somebody.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,9 +21,9 @@ pub struct User {
   /// The number of the user.
   pub id: u32,
   /// The name.
-  pub name: String,
+  pub name: Utf8Bytes,
   /// What friends say.
-  pub nick: Option<String>,
+  pub nick: Option<Utf8Bytes>,
   /// Whether the user may do everything.
   pub admin: bool,
 }
@@ -33,9 +34,9 @@ pub struct PartialUser {
   /// The number of the user.
   pub id: Option<u32>,
   /// The name.
-  pub name: Option<String>,
+  pub name: Option<Utf8Bytes>,
   /// What friends say.
-  pub nick: Option<String>,
+  pub nick: Option<Utf8Bytes>,
   /// Whether the user may do everything.
   pub admin: Option<bool>,
 }
@@ -88,8 +89,8 @@ grost_proto::message_selector! {
   /// What is wanted of a [`User`].
   tagged pub UserSelector [] UserIndex 1 {
     id want_id set_id: <u32 as Selectable>::Selector = Id 0,
-    name want_name set_name: <String as Selectable>::Selector = Name 1,
-    nick want_nick set_nick: <Option<String> as Selectable>::Selector = Nick 2,
+    name want_name set_name: <Utf8Bytes as Selectable>::Selector = Name 1,
+    nick want_nick set_nick: <Option<Utf8Bytes> as Selectable>::Selector = Nick 2,
     admin want_admin set_admin: <bool as Selectable>::Selector = Admin 3,
   }
 }
@@ -112,26 +113,31 @@ impl Message for User {
 impl OwnedShape for User {
   type Partial = PartialUser;
   type PartialValue = PartialUser;
+}
 
-  fn into_partial(self) -> Self::Partial {
-    PartialUser {
-      id: OwnedShape::into_partial_value(self.id),
-      name: OwnedShape::into_partial_value(self.name),
-      nick: OwnedShape::into_partial_value(self.nick),
-      admin: OwnedShape::into_partial_value(self.admin),
-    }
+impl Complete for User {
+  fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+    Ok(PartialUser {
+      id: Complete::into_partial_value(self.id, budget)?,
+      name: Complete::into_partial_value(self.name, budget)?,
+      nick: Complete::into_partial_value(self.nick, budget)?,
+      admin: Complete::into_partial_value(self.admin, budget)?,
+    })
   }
 
-  fn into_partial_value(self) -> Option<Self::PartialValue> {
-    Some(self.into_partial())
+  fn into_partial_value(
+    self,
+    budget: &mut Budget,
+  ) -> Result<Option<Self::PartialValue>, CompleteError> {
+    Complete::into_partial(self, budget).map(Some)
   }
 
   fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
     Ok(Self {
-      id: complete_field::<u32>(partial.id, "User.id", budget)?,
-      name: complete_field::<String>(partial.name, "User.name", budget)?,
-      nick: complete_field::<Option<String>>(partial.nick, "User.nick", budget)?,
-      admin: complete_field::<bool>(partial.admin, "User.admin", budget)?,
+      id: complete_field::<u32, _>(partial.id, "User.id", budget)?,
+      name: complete_field::<Utf8Bytes, _>(partial.name, "User.name", budget)?,
+      nick: complete_field::<Option<Utf8Bytes>, _>(partial.nick, "User.nick", budget)?,
+      admin: complete_field::<bool, _>(partial.admin, "User.admin", budget)?,
     })
   }
 
@@ -185,8 +191,8 @@ impl Keep<UserSelector> for PartialUserRef<'_> {
 }
 
 const ID: Head = Head::field::<SingleOf<u32>>(1);
-const NAME: Head = Head::field::<SingleOf<String>>(2);
-const NICK: Head = Head::field::<SingleOf<Option<String>>>(3);
+const NAME: Head = Head::field::<SingleOf<Utf8Bytes>>(2);
+const NICK: Head = Head::field::<SingleOf<Option<Utf8Bytes>>>(3);
 const ADMIN: Head = Head::field::<SingleOf<bool>>(4);
 
 /// Which field a record belongs to, and in which form. `None`: an unknown field.
@@ -217,8 +223,8 @@ impl WriteFields for User {
       admin,
     } = self;
     to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
-    to.field::<SingleOf<String>, _>(&NAME, Some(name), sel.want_name())?;
-    to.field::<SingleOf<Option<String>>, _>(&NICK, Some(nick), sel.want_nick())?;
+    to.field::<SingleOf<Utf8Bytes>, _>(&NAME, Some(name), sel.want_name())?;
+    to.field::<SingleOf<Option<Utf8Bytes>>, _>(&NICK, Some(nick), sel.want_nick())?;
     to.field::<SingleOf<bool>, _>(&ADMIN, Some(admin), sel.want_admin())?;
     Ok(())
   }
@@ -236,8 +242,8 @@ impl WriteFields for PartialUser {
       admin,
     } = self;
     to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<String>, _>(&NAME, name.as_ref(), sel.want_name())?;
-    to.field::<ValueOf<Option<String>>, _>(&NICK, nick.as_ref(), sel.want_nick())?;
+    to.field::<ValueOf<Utf8Bytes>, _>(&NAME, name.as_ref(), sel.want_name())?;
+    to.field::<ValueOf<Option<Utf8Bytes>>, _>(&NICK, nick.as_ref(), sel.want_nick())?;
     to.field::<ValueOf<bool>, _>(&ADMIN, admin.as_ref(), sel.want_admin())?;
     Ok(())
   }
@@ -256,8 +262,8 @@ impl WriteFields for UserRef<'_> {
       __meta: _,
     } = self;
     to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
-    to.field::<SingleOf<String>, _>(&NAME, Some(name), sel.want_name())?;
-    to.field::<SingleOf<Option<String>>, _>(&NICK, Some(nick), sel.want_nick())?;
+    to.field::<SingleOf<Utf8Bytes>, _>(&NAME, Some(name), sel.want_name())?;
+    to.field::<SingleOf<Option<Utf8Bytes>>, _>(&NICK, Some(nick), sel.want_nick())?;
     to.field::<SingleOf<bool>, _>(&ADMIN, Some(admin), sel.want_admin())?;
     Ok(())
   }
@@ -276,8 +282,8 @@ impl WriteFields for PartialUserRef<'_> {
       __meta: _,
     } = self;
     to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<String>, _>(&NAME, name.as_ref(), sel.want_name())?;
-    to.field::<ValueOf<Option<String>>, _>(&NICK, nick.as_ref(), sel.want_nick())?;
+    to.field::<ValueOf<Utf8Bytes>, _>(&NAME, name.as_ref(), sel.want_name())?;
+    to.field::<ValueOf<Option<Utf8Bytes>>, _>(&NICK, nick.as_ref(), sel.want_nick())?;
     to.field::<ValueOf<bool>, _>(&ADMIN, admin.as_ref(), sel.want_admin())?;
     Ok(())
   }
@@ -308,17 +314,17 @@ impl User {
       nick = Some(old_nick);
       admin = Some(old_admin);
     }
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       UserIndex::Id => record.value::<SingleOf<u32>, _>(&mut id),
-      UserIndex::Name => record.value::<SingleOf<String>, _>(&mut name),
-      UserIndex::Nick => record.value::<SingleOf<Option<String>>, _>(&mut nick),
+      UserIndex::Name => record.value::<SingleOf<Utf8Bytes>, _>(&mut name),
+      UserIndex::Nick => record.value::<SingleOf<Option<Utf8Bytes>>, _>(&mut nick),
       UserIndex::Admin => record.value::<SingleOf<bool>, _>(&mut admin),
     })?;
     Ok(Self {
-      id: finish_field::<SingleOf<u32>, _>(id, "User.id", at, cx)?,
-      name: finish_field::<SingleOf<String>, _>(name, "User.name", at, cx)?,
-      nick: finish_field::<SingleOf<Option<String>>, _>(nick, "User.nick", at, cx)?,
-      admin: finish_field::<SingleOf<bool>, _>(admin, "User.admin", at, cx)?,
+      id: finish_field::<SingleOf<u32>, _, _>(id, "User.id", at, cx)?,
+      name: finish_field::<SingleOf<Utf8Bytes>, _, _>(name, "User.name", at, cx)?,
+      nick: finish_field::<SingleOf<Option<Utf8Bytes>>, _, _>(nick, "User.nick", at, cx)?,
+      admin: finish_field::<SingleOf<bool>, _, _>(admin, "User.admin", at, cx)?,
     })
   }
 }
@@ -353,13 +359,13 @@ impl<'de> PartialDecodeBody<'de, UserSelector> for PartialUser {
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       UserIndex::Id => record.value_through::<ValueOf<u32>, _>(&mut self.id, sel.want_id()),
       UserIndex::Name => {
-        record.value_through::<ValueOf<String>, _>(&mut self.name, sel.want_name())
+        record.value_through::<ValueOf<Utf8Bytes>, _>(&mut self.name, sel.want_name())
       }
       UserIndex::Nick => {
-        record.value_through::<ValueOf<Option<String>>, _>(&mut self.nick, sel.want_nick())
+        record.value_through::<ValueOf<Option<Utf8Bytes>>, _>(&mut self.nick, sel.want_nick())
       }
       UserIndex::Admin => {
         record.value_through::<ValueOf<bool>, _>(&mut self.admin, sel.want_admin())
@@ -376,17 +382,17 @@ impl<'a> DecodeBody<'a> for UserRef<'a> {
     let mut name = None;
     let mut nick = None;
     let mut admin = None;
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       UserIndex::Id => record.value_ref::<u32>(&mut id),
-      UserIndex::Name => record.value_ref::<String>(&mut name),
-      UserIndex::Nick => record.value_ref::<Option<String>>(&mut nick),
+      UserIndex::Name => record.value_ref::<Utf8Bytes>(&mut name),
+      UserIndex::Nick => record.value_ref::<Option<Utf8Bytes>>(&mut nick),
       UserIndex::Admin => record.value_ref::<bool>(&mut admin),
     })?;
     Ok(Self {
-      id: finish_field_ref::<u32>(id, "User.id", at, cx)?,
-      name: finish_field_ref::<String>(name, "User.name", at, cx)?,
-      nick: finish_field_ref::<Option<String>>(nick, "User.nick", at, cx)?,
-      admin: finish_field_ref::<bool>(admin, "User.admin", at, cx)?,
+      id: finish_field_ref::<u32, _>(id, "User.id", at, cx)?,
+      name: finish_field_ref::<Utf8Bytes, _>(name, "User.name", at, cx)?,
+      nick: finish_field_ref::<Option<Utf8Bytes>, _>(nick, "User.nick", at, cx)?,
+      admin: finish_field_ref::<bool, _>(admin, "User.admin", at, cx)?,
       __meta: Meta::new(),
     })
   }
@@ -406,11 +412,11 @@ impl<'a> PartialDecodeBody<'a, UserSelector> for PartialUserRef<'a> {
       __meta: Meta::new(),
     };
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       UserIndex::Id => record.value_ref_through::<u32>(&mut part.id, sel.want_id()),
-      UserIndex::Name => record.value_ref_through::<String>(&mut part.name, sel.want_name()),
+      UserIndex::Name => record.value_ref_through::<Utf8Bytes>(&mut part.name, sel.want_name()),
       UserIndex::Nick => {
-        record.value_ref_through::<Option<String>>(&mut part.nick, sel.want_nick())
+        record.value_ref_through::<Option<Utf8Bytes>>(&mut part.nick, sel.want_nick())
       }
       UserIndex::Admin => record.value_ref_through::<bool>(&mut part.admin, sel.want_admin()),
     })?;

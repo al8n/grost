@@ -115,17 +115,17 @@ fn a_shape_that_was_changed() {
 #[test]
 fn a_field_that_is_completed() {
   let budget = &mut Budget::new(Limits::DEFAULT.with_element_memory(0));
-  assert_eq!(complete_field::<u32>(Some(7), "Outer.id", budget), Ok(7));
+  assert_eq!(complete_field::<u32, _>(Some(7), "Outer.id", budget), Ok(7));
   assert_eq!(
-    complete_field::<u32>(None, "Outer.id", budget),
+    complete_field::<u32, _>(None, "Outer.id", budget),
     Err(Incomplete::new("Outer.id").into())
   );
   assert_eq!(
-    complete_field::<Option<u32>>(None, "Outer.id", budget),
+    complete_field::<Option<u32>, _>(None, "Outer.id", budget),
     Ok(None)
   );
   assert_eq!(
-    complete_field::<Option<u32>>(Some(7), "Outer.id", budget),
+    complete_field::<Option<u32>, _>(Some(7), "Outer.id", budget),
     Ok(Some(7))
   );
 }

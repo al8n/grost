@@ -135,16 +135,16 @@ impl Node {
       named = Some(old.named);
       next = old.next;
     }
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       NodeIndex::Id => record.value::<Number, _>(&mut id),
       NodeIndex::Kids => record.list::<Kids, Kid, _, _>(&KIDS, &mut kids),
       NodeIndex::Named => record.map::<Named, StringMarker, Object, _, _, _>(&NAMED, &mut named),
       NodeIndex::Next => record.value::<Object, _>(&mut next),
     })?;
     Ok(Self {
-      id: finish_field::<Number, _>(id, "Node.id", at, cx)?,
-      kids: finish_field::<Kids, _>(kids, "Node.kids", at, cx)?,
-      named: finish_field::<Named, _>(named, "Node.named", at, cx)?,
+      id: finish_field::<Number, _, _>(id, "Node.id", at, cx)?,
+      kids: finish_field::<Kids, _, _>(kids, "Node.kids", at, cx)?,
+      named: finish_field::<Named, _, _>(named, "Node.named", at, cx)?,
       next,
     })
   }
@@ -186,7 +186,7 @@ impl<'de> PartialDecodeBody<'de, NodeSelector> for PartialNode {
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       NodeIndex::Id => record.value_through::<Number, _>(&mut self.id, sel.want_id()),
       NodeIndex::Kids => {
         record.list_through::<Kids, Kid, _, _>(&KIDS, &mut self.kids, sel.want_kids())

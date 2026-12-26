@@ -8,6 +8,7 @@ mod bytes;
 mod enumeration;
 mod float;
 mod integer;
+mod packed;
 #[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;
 mod text;

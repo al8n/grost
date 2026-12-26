@@ -133,7 +133,7 @@ fn rooms() {
   let mut list = Vec::new();
   let mut capacities = Vec::new();
   for element in 0..20_u32 {
-    budget.make_room(&mut list, 1, 0, 7).unwrap();
+    budget.make_room(&mut list, 1, 7).unwrap();
     list.push(element);
     if capacities.last() != Some(&list.capacity()) {
       capacities.push(list.capacity());
@@ -141,11 +141,57 @@ fn rooms() {
   }
   assert_eq!(capacities, [4, 8, 16, 20]);
   let refused = DecodeError::new(DecodeErrorKind::MemoryLimit, 7);
-  assert_eq!(budget.make_room(&mut list, 1, 0, 7), Err(refused));
+  assert_eq!(budget.make_room(&mut list, 1, 7), Err(refused));
   assert_eq!(list.capacity(), 20);
 
   // Of elements of more than a kilobyte there is room for one at first.
   let mut list = Vec::<[u8; 2_000]>::new();
-  Budget::default().make_room(&mut list, 1, 0, 0).unwrap();
+  Budget::default().make_room(&mut list, 1, 0).unwrap();
   assert_eq!(list.capacity(), 1);
+}
+
+/// More elements than any list has. The limit says so first, and where it has room for everything,
+/// or where they cost nothing, the list does.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn a_room_that_no_list_has() {
+  use std::{vec, vec::Vec};
+
+  let limit = Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 7));
+  let memory = Err(DecodeError::new(DecodeErrorKind::OutOfMemory, 7));
+  let mut unlimited = Budget::new(Limits::DEFAULT.with_element_memory(usize::MAX));
+
+  let mut list = Vec::<u8>::new();
+  let made = Budget::default().make_room(&mut list, usize::MAX, 7);
+  assert_eq!(made, limit);
+  assert_eq!(unlimited.make_room(&mut list, usize::MAX, 7), memory);
+  assert_eq!(unlimited.make_room(&mut vec![0_u16], usize::MAX, 7), limit);
+  assert_eq!(list.capacity(), 0);
+
+  let mut list = vec![()];
+  assert_eq!(Budget::default().make_room(&mut list, 1_000, 7), Ok(()));
+  let made = Budget::default().make_room(&mut list, usize::MAX, 7);
+  assert_eq!(made, memory);
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn header_and_items_pads_and_checks_overflow() {
+  type Header = ([usize; 2], ());
+  let word = size_of::<usize>();
+
+  assert_eq!(header_and_items::<(), u8>(0, 0), Ok(0));
+  assert_eq!(header_and_items::<(), u8>(5, 0), Ok(5));
+  assert_eq!(header_and_items::<Header, u8>(0, 0), Ok(2 * word));
+  assert_eq!(header_and_items::<Header, u8>(1, 0), Ok(3 * word));
+  assert_eq!(header_and_items::<Header, u8>(word, 0), Ok(3 * word));
+  assert_eq!(header_and_items::<Header, u8>(word + 1, 0), Ok(4 * word));
+  assert_eq!(
+    header_and_items::<Header, u8>(usize::MAX, 9),
+    Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 9))
+  );
+  assert_eq!(
+    header_and_items::<Header, u8>(isize::MAX as usize, 9),
+    Err(DecodeError::new(DecodeErrorKind::MemoryLimit, 9))
+  );
 }

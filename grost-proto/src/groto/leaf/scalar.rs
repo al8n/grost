@@ -14,14 +14,14 @@ macro_rules! scalar_leaf {
         Self: 'a;
 
       #[inline]
-      fn decode_ref<'a>(
+      fn decode_ref<'a, A>(
         r: &mut $crate::groto::Reader<'a>,
-        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        cx: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, A>,
       ) -> Result<$schema, $crate::error::DecodeError>
       where
         Self: 'a,
       {
-        <$schema as $crate::codec::Decode<'a, $crate::groto::Groto, Self>>::decode(r, cx)
+        <$schema as $crate::codec::Decode<'a, $crate::groto::Groto, Self, A>>::decode(r, cx)
       }
     }
   };
@@ -83,17 +83,18 @@ macro_rules! varint_codec {
       }
     }
 
-    impl<'de>
+    impl<'de, A>
       $crate::codec::Decode<
         'de,
         $crate::groto::Groto,
         $crate::marker::ScalarMarker<$schema, $crate::groto::encoding::Varint>,
+        A,
       > for $ty
     {
       #[inline]
       fn decode(
         r: &mut $crate::groto::Reader<'de>,
-        _: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        _: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, A>,
       ) -> Result<Self, $crate::error::DecodeError> {
         let at = r.offset();
         let $number = r.$varint()?;
@@ -145,17 +146,18 @@ macro_rules! fixed_codec {
       }
     }
 
-    impl<'de>
+    impl<'de, A>
       $crate::codec::Decode<
         'de,
         $crate::groto::Groto,
         $crate::marker::ScalarMarker<$schema, $encoding>,
+        A,
       > for $ty
     {
       #[inline]
       fn decode(
         r: &mut $crate::groto::Reader<'de>,
-        _: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto>,
+        _: &mut $crate::context::DecodeCx<'_, $crate::groto::Groto, A>,
       ) -> Result<Self, $crate::error::DecodeError> {
         let at = r.offset();
         let $bytes: [u8; $width] = r.array()?;

@@ -21,8 +21,9 @@ use grost_proto::{
   limits::Budget,
   narrow::{complete_field, keep_field},
   numbers::Numbers,
-  shape::{IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
+  shape::{Complete, IntoOwnedShape, Keep, Message, Never, OwnedShape, Selectable, ascending},
 };
+use packvec::Utf8Bytes;
 
 /// Each container of leaves, in both deliveries.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,13 +31,13 @@ pub struct Sample {
   /// The number of the sample.
   pub id: u32,
   /// Its name.
-  pub name: Option<String>,
+  pub name: Option<Utf8Bytes>,
   /// Its sizes.
   pub sizes: Vec<u32>,
   /// Its notes.
-  pub notes: Option<Vec<Option<String>>>,
+  pub notes: Option<Vec<Option<Utf8Bytes>>>,
   /// What was counted.
-  pub counts: BTreeMap<String, Option<u32>>,
+  pub counts: BTreeMap<Utf8Bytes, Option<u32>>,
   /// Its marks, each once.
   pub marks: BTreeSet<u32>,
   /// Its rows.
@@ -51,13 +52,13 @@ pub struct PartialSample {
   /// The number of the sample.
   pub id: Option<u32>,
   /// Its name.
-  pub name: Option<String>,
+  pub name: Option<Utf8Bytes>,
   /// Its sizes.
   pub sizes: Option<Vec<u32>>,
   /// Its notes.
-  pub notes: Option<Vec<Option<String>>>,
+  pub notes: Option<Vec<Option<Utf8Bytes>>>,
   /// What was counted.
-  pub counts: Option<BTreeMap<String, Option<u32>>>,
+  pub counts: Option<BTreeMap<Utf8Bytes, Option<u32>>>,
   /// Its marks, each once.
   pub marks: Option<BTreeSet<u32>>,
   /// Its rows.
@@ -138,10 +139,10 @@ grost_proto::message_selector! {
   /// What is wanted of a [`Sample`].
   tagged pub SampleSelector [] SampleIndex 2 {
     id want_id set_id: <u32 as Selectable>::Selector = Id 0,
-    name want_name set_name: <Option<String> as Selectable>::Selector = Name 1,
+    name want_name set_name: <Option<Utf8Bytes> as Selectable>::Selector = Name 1,
     sizes want_sizes set_sizes: <Vec<u32> as Selectable>::Selector = Sizes 2,
-    notes want_notes set_notes: <Option<Vec<Option<String>>> as Selectable>::Selector = Notes 3,
-    counts want_counts set_counts: <BTreeMap<String, Option<u32>> as Selectable>::Selector = Counts 4,
+    notes want_notes set_notes: <Option<Vec<Option<Utf8Bytes>>> as Selectable>::Selector = Notes 3,
+    counts want_counts set_counts: <BTreeMap<Utf8Bytes, Option<u32>> as Selectable>::Selector = Counts 4,
     marks want_marks set_marks: <BTreeSet<u32> as Selectable>::Selector = Marks 5,
     rows want_rows set_rows: <Vec<Vec<u32>> as Selectable>::Selector = Rows 6,
     on want_on set_on: <bool as Selectable>::Selector = On 7,
@@ -166,38 +167,47 @@ impl Message for Sample {
 impl OwnedShape for Sample {
   type Partial = PartialSample;
   type PartialValue = PartialSample;
+}
 
-  fn into_partial(self) -> Self::Partial {
-    PartialSample {
-      id: OwnedShape::into_partial_value(self.id),
-      name: OwnedShape::into_partial_value(self.name),
-      sizes: OwnedShape::into_partial_value(self.sizes),
-      notes: OwnedShape::into_partial_value(self.notes),
-      counts: OwnedShape::into_partial_value(self.counts),
-      marks: OwnedShape::into_partial_value(self.marks),
-      rows: OwnedShape::into_partial_value(self.rows),
-      on: OwnedShape::into_partial_value(self.on),
-    }
+impl Complete for Sample {
+  fn into_partial(self, budget: &mut Budget) -> Result<Self::Partial, CompleteError> {
+    Ok(PartialSample {
+      id: Complete::into_partial_value(self.id, budget)?,
+      name: Complete::into_partial_value(self.name, budget)?,
+      sizes: Complete::into_partial_value(self.sizes, budget)?,
+      notes: Complete::into_partial_value(self.notes, budget)?,
+      counts: Complete::into_partial_value(self.counts, budget)?,
+      marks: Complete::into_partial_value(self.marks, budget)?,
+      rows: Complete::into_partial_value(self.rows, budget)?,
+      on: Complete::into_partial_value(self.on, budget)?,
+    })
   }
 
-  fn into_partial_value(self) -> Option<Self::PartialValue> {
-    Some(self.into_partial())
+  fn into_partial_value(
+    self,
+    budget: &mut Budget,
+  ) -> Result<Option<Self::PartialValue>, CompleteError> {
+    Complete::into_partial(self, budget).map(Some)
   }
 
   fn complete(partial: Self::Partial, budget: &mut Budget) -> Result<Self, CompleteError> {
     Ok(Self {
-      id: complete_field::<u32>(partial.id, "Sample.id", budget)?,
-      name: complete_field::<Option<String>>(partial.name, "Sample.name", budget)?,
-      sizes: complete_field::<Vec<u32>>(partial.sizes, "Sample.sizes", budget)?,
-      notes: complete_field::<Option<Vec<Option<String>>>>(partial.notes, "Sample.notes", budget)?,
-      counts: complete_field::<BTreeMap<String, Option<u32>>>(
+      id: complete_field::<u32, _>(partial.id, "Sample.id", budget)?,
+      name: complete_field::<Option<Utf8Bytes>, _>(partial.name, "Sample.name", budget)?,
+      sizes: complete_field::<Vec<u32>, _>(partial.sizes, "Sample.sizes", budget)?,
+      notes: complete_field::<Option<Vec<Option<Utf8Bytes>>>, _>(
+        partial.notes,
+        "Sample.notes",
+        budget,
+      )?,
+      counts: complete_field::<BTreeMap<Utf8Bytes, Option<u32>>, _>(
         partial.counts,
         "Sample.counts",
         budget,
       )?,
-      marks: complete_field::<BTreeSet<u32>>(partial.marks, "Sample.marks", budget)?,
-      rows: complete_field::<Vec<Vec<u32>>>(partial.rows, "Sample.rows", budget)?,
-      on: complete_field::<bool>(partial.on, "Sample.on", budget)?,
+      marks: complete_field::<BTreeSet<u32>, _>(partial.marks, "Sample.marks", budget)?,
+      rows: complete_field::<Vec<Vec<u32>>, _>(partial.rows, "Sample.rows", budget)?,
+      on: complete_field::<bool, _>(partial.on, "Sample.on", budget)?,
     })
   }
 
@@ -267,9 +277,9 @@ impl Keep<SampleSelector> for PartialSampleRef<'_> {
 }
 
 const ID: Head = Head::field::<SingleOf<u32>>(1);
-const NAME: Head = Head::field::<SingleOf<Option<String>>>(2);
+const NAME: Head = Head::field::<SingleOf<Option<Utf8Bytes>>>(2);
 const SIZES: StreamIds = StreamIds::list::<SingleOf<u32>>(3);
-const NOTES: StreamIds = StreamIds::list::<SingleOf<Option<String>>>(4);
+const NOTES: StreamIds = StreamIds::list::<SingleOf<Option<Utf8Bytes>>>(4);
 const COUNTS: StreamIds = StreamIds::map(5);
 const MARKS: StreamIds = StreamIds::list::<SingleOf<u32>>(6);
 const ROWS: StreamIds = StreamIds::list::<SingleOf<Vec<u32>>>(7);
@@ -325,10 +335,10 @@ impl WriteFields for Sample {
       on,
     } = self;
     to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
-    to.field::<SingleOf<Option<String>>, _>(&NAME, Some(name), sel.want_name())?;
+    to.field::<SingleOf<Option<Utf8Bytes>>, _>(&NAME, Some(name), sel.want_name())?;
     to.field::<SingleOf<Vec<u32>>, _>(SIZES.packed(), Some(sizes), sel.want_sizes())?;
-    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
-    to.map::<SingleOf<String>, SingleOf<Option<u32>>, _, _, _>(
+    to.list::<SingleOf<Option<Utf8Bytes>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
+    to.map::<SingleOf<Utf8Bytes>, SingleOf<Option<u32>>, _, _, _>(
       &COUNTS,
       Some(counts),
       sel.want_counts(),
@@ -356,10 +366,10 @@ impl WriteFields for PartialSample {
       on,
     } = self;
     to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<Option<String>>, _>(&NAME, name.as_ref(), sel.want_name())?;
+    to.field::<ValueOf<Option<Utf8Bytes>>, _>(&NAME, name.as_ref(), sel.want_name())?;
     to.field::<ValueOf<Vec<u32>>, _>(SIZES.packed(), sizes.as_ref(), sel.want_sizes())?;
-    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
-    to.map::<SingleOf<String>, SingleOf<Option<u32>>, _, _, _>(
+    to.list::<SingleOf<Option<Utf8Bytes>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
+    to.map::<SingleOf<Utf8Bytes>, SingleOf<Option<u32>>, _, _, _>(
       &COUNTS,
       counts.as_ref(),
       sel.want_counts(),
@@ -388,10 +398,10 @@ impl WriteFields for SampleRef<'_> {
       __meta: _,
     } = self;
     to.field::<SingleOf<u32>, _>(&ID, Some(id), sel.want_id())?;
-    to.field::<SingleOf<Option<String>>, _>(&NAME, Some(name), sel.want_name())?;
+    to.field::<SingleOf<Option<Utf8Bytes>>, _>(&NAME, Some(name), sel.want_name())?;
     to.field::<SingleOf<Vec<u32>>, _>(SIZES.packed(), Some(sizes), sel.want_sizes())?;
-    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
-    to.map::<SingleOf<String>, SingleOf<Option<u32>>, _, _, _>(
+    to.list::<SingleOf<Option<Utf8Bytes>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
+    to.map::<SingleOf<Utf8Bytes>, SingleOf<Option<u32>>, _, _, _>(
       &COUNTS,
       Some(counts),
       sel.want_counts(),
@@ -420,10 +430,10 @@ impl WriteFields for PartialSampleRef<'_> {
       __meta: _,
     } = self;
     to.field::<ValueOf<u32>, _>(&ID, id.as_ref(), sel.want_id())?;
-    to.field::<ValueOf<Option<String>>, _>(&NAME, name.as_ref(), sel.want_name())?;
+    to.field::<ValueOf<Option<Utf8Bytes>>, _>(&NAME, name.as_ref(), sel.want_name())?;
     to.field::<ValueOf<Vec<u32>>, _>(SIZES.packed(), sizes.as_ref(), sel.want_sizes())?;
-    to.list::<SingleOf<Option<String>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
-    to.map::<SingleOf<String>, SingleOf<Option<u32>>, _, _, _>(
+    to.list::<SingleOf<Option<Utf8Bytes>>, _, _>(&NOTES, notes.as_ref(), sel.want_notes())?;
+    to.map::<SingleOf<Utf8Bytes>, SingleOf<Option<u32>>, _, _, _>(
       &COUNTS,
       counts.as_ref(),
       sel.want_counts(),
@@ -472,32 +482,32 @@ impl Sample {
       rows = Some(old_rows);
       on = Some(old_on);
     }
-    read_fields::<1, _>(r, cx, field_of, |field, record| {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| {
       match field {
       SampleIndex::Id => record.value::<SingleOf<u32>, _>(&mut id),
-      SampleIndex::Name => record.value::<SingleOf<Option<String>>, _>(&mut name),
+      SampleIndex::Name => record.value::<SingleOf<Option<Utf8Bytes>>, _>(&mut name),
       SampleIndex::Sizes => record.list::<SingleOf<Vec<u32>>, SingleOf<u32>, _, _>(&SIZES, &mut sizes),
-      SampleIndex::Notes => record.list::<SingleOf<Vec<Option<String>>>, SingleOf<Option<String>>, _, _>(&NOTES, &mut notes),
-      SampleIndex::Counts => record.map::<SingleOf<BTreeMap<String, Option<u32>>>, SingleOf<String>, SingleOf<Option<u32>>, _, _, _>(&COUNTS, &mut counts),
+      SampleIndex::Notes => record.list::<SingleOf<Vec<Option<Utf8Bytes>>>, SingleOf<Option<Utf8Bytes>>, _, _>(&NOTES, &mut notes),
+      SampleIndex::Counts => record.map::<SingleOf<BTreeMap<Utf8Bytes, Option<u32>>>, SingleOf<Utf8Bytes>, SingleOf<Option<u32>>, _, _, _>(&COUNTS, &mut counts),
       SampleIndex::Marks => record.list::<SingleOf<BTreeSet<u32>>, SingleOf<u32>, _, _>(&MARKS, &mut marks),
       SampleIndex::Rows => record.list::<SingleOf<Vec<Vec<u32>>>, SingleOf<Vec<u32>>, _, _>(&ROWS, &mut rows),
       SampleIndex::On => record.value::<SingleOf<bool>, _>(&mut on),
     }
     })?;
     Ok(Self {
-      id: finish_field::<SingleOf<u32>, _>(id, "Sample.id", at, cx)?,
-      name: finish_field::<SingleOf<Option<String>>, _>(name, "Sample.name", at, cx)?,
-      sizes: finish_field::<SingleOf<Vec<u32>>, _>(sizes, "Sample.sizes", at, cx)?,
+      id: finish_field::<SingleOf<u32>, _, _>(id, "Sample.id", at, cx)?,
+      name: finish_field::<SingleOf<Option<Utf8Bytes>>, _, _>(name, "Sample.name", at, cx)?,
+      sizes: finish_field::<SingleOf<Vec<u32>>, _, _>(sizes, "Sample.sizes", at, cx)?,
       notes,
-      counts: finish_field::<SingleOf<BTreeMap<String, Option<u32>>>, _>(
+      counts: finish_field::<SingleOf<BTreeMap<Utf8Bytes, Option<u32>>>, _, _>(
         counts,
         "Sample.counts",
         at,
         cx,
       )?,
-      marks: finish_field::<SingleOf<BTreeSet<u32>>, _>(marks, "Sample.marks", at, cx)?,
-      rows: finish_field::<SingleOf<Vec<Vec<u32>>>, _>(rows, "Sample.rows", at, cx)?,
-      on: finish_field::<SingleOf<bool>, _>(on, "Sample.on", at, cx)?,
+      marks: finish_field::<SingleOf<BTreeSet<u32>>, _, _>(marks, "Sample.marks", at, cx)?,
+      rows: finish_field::<SingleOf<Vec<Vec<u32>>>, _, _>(rows, "Sample.rows", at, cx)?,
+      on: finish_field::<SingleOf<bool>, _, _>(on, "Sample.on", at, cx)?,
     })
   }
 }
@@ -532,13 +542,13 @@ impl<'de> PartialDecodeBody<'de, SampleSelector> for PartialSample {
     cx: &mut DecodeCx<'_, Groto>,
   ) -> Result<Self, DecodeError> {
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| {
       match field {
       SampleIndex::Id => record.value_through::<ValueOf<u32>, _>(&mut self.id, sel.want_id()),
-      SampleIndex::Name => record.value_through::<ValueOf<Option<String>>, _>(&mut self.name, sel.want_name()),
+      SampleIndex::Name => record.value_through::<ValueOf<Option<Utf8Bytes>>, _>(&mut self.name, sel.want_name()),
       SampleIndex::Sizes => record.list_through::<ValueOf<Vec<u32>>, SingleOf<u32>, _, _>(&SIZES, &mut self.sizes, sel.want_sizes()),
-      SampleIndex::Notes => record.list_through::<ValueOf<Vec<Option<String>>>, SingleOf<Option<String>>, _, _>(&NOTES, &mut self.notes, sel.want_notes()),
-      SampleIndex::Counts => record.map_through::<ValueOf<BTreeMap<String, Option<u32>>>, SingleOf<String>, SingleOf<Option<u32>>, _, _, _>(&COUNTS, &mut self.counts, sel.want_counts()),
+      SampleIndex::Notes => record.list_through::<ValueOf<Vec<Option<Utf8Bytes>>>, SingleOf<Option<Utf8Bytes>>, _, _>(&NOTES, &mut self.notes, sel.want_notes()),
+      SampleIndex::Counts => record.map_through::<ValueOf<BTreeMap<Utf8Bytes, Option<u32>>>, SingleOf<Utf8Bytes>, SingleOf<Option<u32>>, _, _, _>(&COUNTS, &mut self.counts, sel.want_counts()),
       SampleIndex::Marks => record.list_through::<ValueOf<BTreeSet<u32>>, SingleOf<u32>, _, _>(&MARKS, &mut self.marks, sel.want_marks()),
       SampleIndex::Rows => record.list_through::<ValueOf<Vec<Vec<u32>>>, SingleOf<Vec<u32>>, _, _>(&ROWS, &mut self.rows, sel.want_rows()),
       SampleIndex::On => record.value_through::<ValueOf<bool>, _>(&mut self.on, sel.want_on()),
@@ -559,29 +569,33 @@ impl<'a> DecodeBody<'a> for SampleRef<'a> {
     let mut marks = None;
     let mut rows = None;
     let mut on = None;
-    read_fields::<1, _>(r, cx, field_of, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, field_of, |field, record| match field {
       SampleIndex::Id => record.value_ref::<u32>(&mut id),
-      SampleIndex::Name => record.value_ref::<Option<String>>(&mut name),
+      SampleIndex::Name => record.value_ref::<Option<Utf8Bytes>>(&mut name),
       SampleIndex::Sizes => record.list_ref::<Vec<u32>, u32>(&SIZES, &mut sizes),
       SampleIndex::Notes => {
-        record.list_ref::<Vec<Option<String>>, Option<String>>(&NOTES, &mut notes)
+        record.list_ref::<Vec<Option<Utf8Bytes>>, Option<Utf8Bytes>>(&NOTES, &mut notes)
       }
-      SampleIndex::Counts => {
-        record.map_ref::<BTreeMap<String, Option<u32>>, String, Option<u32>>(&COUNTS, &mut counts)
-      }
+      SampleIndex::Counts => record
+        .map_ref::<BTreeMap<Utf8Bytes, Option<u32>>, Utf8Bytes, Option<u32>>(&COUNTS, &mut counts),
       SampleIndex::Marks => record.list_ref::<BTreeSet<u32>, u32>(&MARKS, &mut marks),
       SampleIndex::Rows => record.list_ref::<Vec<Vec<u32>>, Vec<u32>>(&ROWS, &mut rows),
       SampleIndex::On => record.value_ref::<bool>(&mut on),
     })?;
     Ok(Self {
-      id: finish_field_ref::<u32>(id, "Sample.id", at, cx)?,
-      name: finish_field_ref::<Option<String>>(name, "Sample.name", at, cx)?,
-      sizes: finish_field_ref::<Vec<u32>>(sizes, "Sample.sizes", at, cx)?,
+      id: finish_field_ref::<u32, _>(id, "Sample.id", at, cx)?,
+      name: finish_field_ref::<Option<Utf8Bytes>, _>(name, "Sample.name", at, cx)?,
+      sizes: finish_field_ref::<Vec<u32>, _>(sizes, "Sample.sizes", at, cx)?,
       notes,
-      counts: finish_field_ref::<BTreeMap<String, Option<u32>>>(counts, "Sample.counts", at, cx)?,
-      marks: finish_field_ref::<BTreeSet<u32>>(marks, "Sample.marks", at, cx)?,
-      rows: finish_field_ref::<Vec<Vec<u32>>>(rows, "Sample.rows", at, cx)?,
-      on: finish_field_ref::<bool>(on, "Sample.on", at, cx)?,
+      counts: finish_field_ref::<BTreeMap<Utf8Bytes, Option<u32>>, _>(
+        counts,
+        "Sample.counts",
+        at,
+        cx,
+      )?,
+      marks: finish_field_ref::<BTreeSet<u32>, _>(marks, "Sample.marks", at, cx)?,
+      rows: finish_field_ref::<Vec<Vec<u32>>, _>(rows, "Sample.rows", at, cx)?,
+      on: finish_field_ref::<bool, _>(on, "Sample.on", at, cx)?,
       __meta: Meta::new(),
     })
   }
@@ -605,21 +619,21 @@ impl<'a> PartialDecodeBody<'a, SampleSelector> for PartialSampleRef<'a> {
       __meta: Meta::new(),
     };
     let wanted = |key| field_of(key).filter(|(field, _)| sel.contains(*field));
-    read_fields::<1, _>(r, cx, wanted, |field, record| match field {
+    read_fields::<1, _, _>(r, cx, wanted, |field, record| match field {
       SampleIndex::Id => record.value_ref_through::<u32>(&mut part.id, sel.want_id()),
       SampleIndex::Name => {
-        record.value_ref_through::<Option<String>>(&mut part.name, sel.want_name())
+        record.value_ref_through::<Option<Utf8Bytes>>(&mut part.name, sel.want_name())
       }
       SampleIndex::Sizes => {
         record.list_ref_through::<Vec<u32>, u32>(&SIZES, &mut part.sizes, sel.want_sizes())
       }
-      SampleIndex::Notes => record.list_ref_through::<Vec<Option<String>>, Option<String>>(
+      SampleIndex::Notes => record.list_ref_through::<Vec<Option<Utf8Bytes>>, Option<Utf8Bytes>>(
         &NOTES,
         &mut part.notes,
         sel.want_notes(),
       ),
       SampleIndex::Counts => record
-        .map_ref_through::<BTreeMap<String, Option<u32>>, String, Option<u32>>(
+        .map_ref_through::<BTreeMap<Utf8Bytes, Option<u32>>, Utf8Bytes, Option<u32>>(
           &COUNTS,
           &mut part.counts,
           sel.want_counts(),

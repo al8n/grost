@@ -8,6 +8,7 @@
 //! field that is left out of what is written, kept or merged does not compile.
 #![deny(unsafe_code)]
 
+use packvec::Utf8Bytes;
 use vitrina::Nullness;
 
 pub mod comment;
@@ -40,6 +41,8 @@ macro_rules! never_null {
 }
 never_null!(
   u32,
+  Utf8Bytes,
+  Vec<Option<Utf8Bytes>>,
   String,
   Vec<Option<String>>,
   user::User,

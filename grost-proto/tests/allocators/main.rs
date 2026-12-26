@@ -1,0 +1,1127 @@
+//! What is read takes its memory from the caller's allocator, and from nobody else. Where that one
+//! has none to give, this is an answer.
+#![cfg(any(feature = "std", feature = "alloc"))]
+
+use core::{mem::MaybeUninit, num::NonZeroU32};
+use std::rc::Rc;
+
+use grost_proto::{
+  alloc::{Allocator, Global},
+  codec::{Decode, Encode},
+  context::{Common, DecodeCx, DuplicateFieldPolicy, SizeCx, WriteCx},
+  enum_leaf,
+  enumeration::Enum,
+  error::{CompleteError, DecodeError, DecodeErrorKind, EncodeError},
+  groto::{
+    Body, Context, DecodeBody, Groto, Out, PartialDecodeBody, Reader, SingleOf, append, append_in,
+    decode, decode_in, encode, encode_in, encode_to_in, encoded_len, encoding::Fixed128,
+    partial_decode, partial_decode_in, to_vec,
+  },
+  limits::{Budget, Limits},
+  marker::{BytesMarker, ListMarker, MapMarker, ScalarMarker, SetMarker, StringMarker, Wire},
+  numbers::Numbers,
+  shape::{Complete, Encodable, IntoOwnedShape, Keep},
+};
+use packvec::{
+  Bytes, BytesMut, Utf8Bytes, Utf8BytesMut, Utf8Vec, Utf8VecMut, WritableSize,
+  typenum::{U0, U16, U24, U32, U64},
+};
+
+mod heap;
+#[allow(
+  dead_code,
+  reason = "it has all that a derive writes, and not all of it is called"
+)]
+#[allow(
+  single_use_lifetimes,
+  reason = "one macro writes messages with and without a parameter"
+)]
+mod message;
+
+use heap::{Arena, Lane, Wide, heap_granting, without_heap};
+use message::{
+  PartialPrice, PartialPriceRef, PartialTrade, PartialTradeRef, Price, PriceRef, PriceSelector,
+  Trade, TradeIndex, TradeRef, TradeSelector,
+};
+
+/// Under Miri one length of forty is looked at.
+const STEP: usize = if cfg!(miri) { 40 } else { 1 };
+
+/// A text that stands in no handle.
+const LONG: &str = "a text of more than thirty bytes, which takes a block";
+
+const PRICE: Price = Price {
+  amount: -5,
+  scale: Some(2),
+};
+
+/// A trade that takes no memory.
+fn empty() -> Trade {
+  Trade {
+    id: 7,
+    note: None,
+    legs: vec![],
+    sizes: vec![],
+    names: vec![],
+    raw: Bytes::new(),
+    parent: None,
+    rows: vec![],
+    price: PRICE,
+  }
+}
+
+/// A trade with something in every field: a list of messages, one of numbers, one of texts that may
+/// be null, bytes, a list of lists, and a box. It has no more containers than a writer keeps the
+/// lengths of without memory.
+fn trade() -> Trade {
+  let leaf = Trade {
+    sizes: vec![1, 300],
+    names: vec![Some(LONG.into()), None, Some("short".into())],
+    raw: Bytes::copy_from_slice(LONG.as_bytes()),
+    ..empty()
+  };
+  Trade {
+    note: Some(LONG.into()),
+    legs: vec![leaf.clone(), leaf.clone()],
+    parent: Some(Box::new(leaf.clone())),
+    rows: vec![vec![1], vec![]],
+    ..leaf
+  }
+}
+
+fn bytes(value: &impl Body) -> Vec<u8> {
+  to_vec(value, &Context::default()).expect("a message")
+}
+
+/// So much memory, and the records of one field add up.
+fn within(memory: usize) -> Context {
+  let common = Common::default()
+    .with_limits(Limits::DEFAULT.with_element_memory(memory))
+    .with_duplicates(DuplicateFieldPolicy::ProtobufMerge);
+  Context::default().with_common(common)
+}
+
+fn merging() -> Context {
+  within(Limits::DEFAULT.element_memory())
+}
+
+/// Every way that a message goes under an allocator, once: read in each shape, whole and in part,
+/// and once more into what is there; copied, into the same allocator and into another one; to a
+/// part of itself and back; and written into a buffer. `slot` is memory to write into.
+fn every_way<A, B>(body: &[u8], alloc: &A, other: &B, slot: &mut [MaybeUninit<u8>])
+where
+  A: Allocator + Clone,
+  B: Allocator + Clone,
+{
+  let (context, merging) = (Context::default(), merging());
+  let all = TradeSelector::ALL;
+  let some = TradeSelector::of(&[TradeIndex::Legs, TradeIndex::Sizes, TradeIndex::Names]);
+  let mut is_the_body = |value: &dyn Written| {
+    assert!(
+      value.encode_in(slot, &context, alloc) == body,
+      "it is another one"
+    );
+  };
+  let whole = || decode_in::<Trade<A>, _>(body, &context, alloc.clone()).expect("a trade");
+  let part = || -> PartialTrade<A> {
+    partial_decode_in(body, &all, &context, alloc.clone()).expect("a part")
+  };
+
+  let lent: TradeRef<'_, A> = decode_in(body, &context, alloc.clone()).expect("a trade");
+  let lent_part: PartialTradeRef<'_, A> =
+    partial_decode_in(body, &all, &context, alloc.clone()).expect("a part");
+  is_the_body(&whole());
+  is_the_body(&part());
+  is_the_body(&lent);
+  is_the_body(&lent_part);
+
+  let mut kept = part();
+  kept.keep(&some).expect("nobody changed it");
+  assert!(kept.legs.is_some() && kept.raw.is_none());
+
+  let cx = &mut DecodeCx::<Groto, _>::new_in(&merging, alloc.clone());
+  let twice = whole().merge_body(&mut Reader::new(body), cx);
+  assert_eq!(twice.expect("two trades").legs.len(), 4);
+  let twice = part().partial_merge_body(&mut Reader::new(body), &all, cx);
+  assert_eq!(
+    twice.expect("two parts").names.map(|names| names.len()),
+    Some(6)
+  );
+
+  let same: Trade<A> = lent.to_owned_shape(cx).expect("a copy");
+  is_the_body(&same);
+  let cx = &mut DecodeCx::<Groto, _>::new_in(&context, other.clone());
+  let copy: Trade<B> = lent.to_owned_shape(cx).expect("a copy");
+  is_the_body(&copy);
+  let copy: PartialTrade<B> = lent_part.to_owned_shape(cx).expect("a copy");
+  is_the_body(&copy);
+
+  let budget = &mut Budget::new_in(Limits::DEFAULT, alloc.clone());
+  let there = Complete::into_partial(whole(), budget).expect("a part");
+  let back: Trade<A> = Complete::complete(there, budget).expect("a trade");
+  let there = Complete::into_partial_value(back, budget).expect("a part");
+  let back: Trade<A> = Complete::complete_value(there.expect("no null"), budget).expect("a trade");
+  is_the_body(&back);
+
+  let mut buffer = Vec::new_in(alloc.clone());
+  append_in(&back, &mut buffer, &context, alloc).expect("memory");
+  append_in(&back, &mut buffer, &context, alloc).expect("memory");
+  assert!(buffer.split_at(body.len()) == (body, body));
+  let mut buffer = BytesMut::new_in(alloc.clone());
+  append_in(&back, &mut buffer, &context, alloc).expect("memory");
+  assert!(buffer.as_slice() == body);
+}
+
+/// A message in one of its shapes, for a function that takes each of them.
+trait Written {
+  fn encode<'s>(&self, slot: &'s mut [MaybeUninit<u8>], context: &Context) -> &'s [u8];
+
+  fn encode_in<'s>(
+    &self,
+    slot: &'s mut [MaybeUninit<u8>],
+    context: &Context,
+    alloc: &dyn Allocator,
+  ) -> &'s [u8];
+}
+
+impl<T: Body> Written for T {
+  fn encode<'s>(&self, slot: &'s mut [MaybeUninit<u8>], context: &Context) -> &'s [u8] {
+    encode(self, slot, context).expect("room")
+  }
+
+  fn encode_in<'s>(
+    &self,
+    slot: &'s mut [MaybeUninit<u8>],
+    context: &Context,
+    alloc: &dyn Allocator,
+  ) -> &'s [u8] {
+    encode_in(self, slot, context, alloc).expect("room")
+  }
+}
+
+/// The system's heap gives nothing, and nobody asks it: not while anything is read, refused,
+/// copied, turned round, written or dropped. The allocator is an arena, a handle that has no size,
+/// one that is larger than a pointer, and one that is counted, of which no clone is lost.
+#[test]
+fn nobody_asks_global() {
+  let body = bytes(&trade());
+  let (arena, other, lane) = (Arena::new(), Arena::new(), Lane::open());
+  let (wide, counted) = (Wide(&other, [0; 3]), Rc::new(Arena::new()));
+  let mut slot = vec![MaybeUninit::uninit(); body.len()];
+  without_heap(|| {
+    every_way(&body, &&arena, &lane, &mut slot);
+    every_way(&body, &lane, &wide, &mut slot);
+    every_way(&body, &wide, &counted, &mut slot);
+    every_way(&body, &counted, &&arena, &mut slot);
+  });
+  for arena in [&arena, &other, &*counted] {
+    assert!(arena.asked() > 0 && arena.is_even());
+  }
+  assert_eq!(Rc::strong_count(&counted), 1);
+
+  // More than 16 containers: the list of lengths takes its memory from the caller's allocator, and
+  // `encoded_len` asks nobody.
+  let large = Trade {
+    legs: vec![trade(); 4],
+    ..trade()
+  };
+  let large_body = bytes(&large);
+  let mut large_slot = vec![MaybeUninit::uninit(); large_body.len()];
+  let mut out_bytes = vec![0_u8; large_body.len()];
+  let lengths = Arena::new();
+  let buf_arena = Arena::new();
+  let context = Context::default();
+  without_heap(|| {
+    assert_eq!(encoded_len(&large, &context), large_body.len());
+    let written = encode_in(&large, &mut large_slot, &context, &lengths).expect("room");
+    assert_eq!(written, large_body.as_slice());
+
+    let mut out_slice = &mut out_bytes[..];
+    assert_eq!(
+      encode_to_in(&large, &mut out_slice, &context, &lengths).expect("room"),
+      large_body.len()
+    );
+    assert_eq!(out_bytes, large_body);
+
+    let mut buffer = Vec::new_in(&buf_arena);
+    append_in(&large, &mut buffer, &context, &lengths).expect("memory");
+    assert_eq!(buffer.as_slice(), large_body.as_slice());
+  });
+  assert!(lengths.asked() > 0 && lengths.is_even());
+  assert!(buf_arena.asked() > 0 && buf_arena.is_even());
+
+  without_heap(|| {
+    for end in (0..body.len()).step_by(STEP) {
+      let cut = &body[..end];
+      assert!(decode_in::<Trade<_>, _>(cut, &context, &arena).is_err());
+      assert!(decode_in::<TradeRef<'_, _>, _>(cut, &context, &arena).is_err());
+    }
+  });
+  assert!(arena.is_even());
+}
+
+/// One body is the same message under the default allocator, in an arena and through a handle
+/// without a size, and so is each copy from one to the other.
+#[test]
+fn one_value_under_three() {
+  let body = bytes(&trade());
+  let (arena, lane) = (Arena::new(), Lane::open());
+  let mut slot = vec![MaybeUninit::uninit(); body.len()];
+  every_way(&body, &Global, &&arena, &mut slot);
+  every_way(&body, &&arena, &lane, &mut slot);
+  every_way(&body, &lane, &Global, &mut slot);
+
+  // The ways that name no allocator are those of the default one.
+  let part = trade().into_partial().expect("a part");
+  assert_eq!(bytes(&part.complete().expect("a trade")), body);
+}
+
+/// A body with one byte that is wrong is the same message under each, or is refused for the same
+/// reason.
+#[test]
+fn one_refusal_under_three() {
+  let body = bytes(&trade());
+  let (context, lane) = (Context::default(), Lane::open());
+  let mut refused = 0;
+  for at in (0..body.len()).step_by(STEP) {
+    let (mut body, arena) = (body.clone(), Arena::new());
+    body[at] ^= 0x55;
+    let whole = decode::<Trade>(&body, &context).map(|trade| bytes(&trade));
+    let in_an_arena = decode_in::<Trade<_>, _>(&body, &context, &arena);
+    assert_eq!(in_an_arena.map(|trade| bytes(&trade)), whole);
+    let in_a_lane = decode_in::<Trade<_>, _>(&body, &context, lane.clone());
+    assert_eq!(in_a_lane.map(|trade| bytes(&trade)), whole);
+
+    let lent = decode::<TradeRef<'_>>(&body, &context).map(|trade| bytes(&trade));
+    let in_an_arena = decode_in::<TradeRef<'_, _>, _>(&body, &context, &arena);
+    assert_eq!(in_an_arena.map(|trade| bytes(&trade)), lent);
+    let in_a_lane = decode_in::<TradeRef<'_, _>, _>(&body, &context, lane.clone());
+    assert_eq!(in_a_lane.map(|trade| bytes(&trade)), lent);
+    refused += usize::from(whole.is_err());
+  }
+  assert!(refused > 0);
+}
+
+/// What takes the place of a list or a box lies where that one lay, and what is read lies in the
+/// arena of who reads. Each arena gets back what it gave.
+#[test]
+fn two_arenas() {
+  let (body, context) = (bytes(&trade()), merging());
+  let (first, second) = (Arena::new(), Arena::new());
+  let whole: Trade<_> = decode_in(&body, &context, &first).expect("a trade");
+  let budget = &mut Budget::new_in(Limits::DEFAULT, &second);
+  let part = Complete::into_partial(whole, budget).expect("a part");
+  let whole: Trade<_> = Complete::complete(part, budget).expect("a trade");
+  assert_eq!(bytes(&whole), body);
+  assert_eq!(second.asked(), 0);
+
+  let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &second);
+  let twice = whole.merge_body(&mut Reader::new(&body), cx);
+  let twice = twice.expect("two trades");
+  assert_eq!(twice.names.len(), 6);
+  assert!(core::ptr::eq(*twice.names.allocator(), &first));
+  assert!(second.asked() > 0);
+  drop(twice);
+  assert!(first.is_even() && second.is_even());
+}
+
+/// What is copied out of an arena stays when the arena goes, and so does the input.
+#[test]
+fn out_of_the_frame() {
+  let body = bytes(&trade());
+  let another = Arena::new();
+  let (in_the_heap, in_another) = {
+    let (context, input, frame) = (Context::default(), body.clone(), Arena::new());
+    let lent: TradeRef<'_, _> = decode_in(&input, &context, &frame).expect("a trade");
+    let in_the_heap: Trade = lent
+      .to_owned_shape(&mut DecodeCx::<Groto>::new(&context))
+      .expect("a copy");
+    let in_another: Trade<_> = lent
+      .to_owned_shape(&mut DecodeCx::<Groto, _>::new_in(&context, &another))
+      .expect("a copy");
+    (in_the_heap, in_another)
+  };
+  assert_eq!(bytes(&in_the_heap), body);
+  assert_eq!(bytes(&in_another), body);
+}
+
+/// A message that owns no memory has no parameter, and is read under every allocator. It asks none
+/// of them.
+#[test]
+fn a_message_without_memory() {
+  let body = bytes(&PRICE);
+  let (context, arena, all) = (Context::default(), Arena::granting(0), PriceSelector::ALL);
+  let price: Price = decode_in(&body, &context, &arena).expect("a price");
+  let lent: PriceRef<'_> = decode_in(&body, &context, &arena).expect("a price");
+  let part: PartialPrice = partial_decode_in(&body, &all, &context, &arena).expect("a part");
+  let lent_part: PartialPriceRef<'_> =
+    partial_decode_in(&body, &all, &context, &arena).expect("a part");
+  let budget = &mut Budget::new_in(Limits::DEFAULT, &arena);
+  let back = <Price as Complete<_>>::complete(part.clone(), budget).expect("a price");
+  assert_eq!(arena.asked(), 0);
+  for written in [&price as &dyn Written, &lent, &part, &lent_part, &back] {
+    assert_eq!(
+      written.encode(&mut [MaybeUninit::uninit(); 16], &context),
+      body
+    );
+  }
+}
+
+/// Why something was refused. A write only says that there is no room, whatever the reason is.
+#[derive(Debug, PartialEq)]
+enum Refused {
+  NoMemory,
+  Otherwise,
+}
+
+impl From<DecodeError> for Refused {
+  fn from(error: DecodeError) -> Self {
+    match error.kind() {
+      DecodeErrorKind::OutOfMemory => Self::NoMemory,
+      _ => Self::Otherwise,
+    }
+  }
+}
+
+impl From<CompleteError> for Refused {
+  fn from(error: CompleteError) -> Self {
+    match error {
+      CompleteError::OutOfMemory => Self::NoMemory,
+      _ => Self::Otherwise,
+    }
+  }
+}
+
+impl From<EncodeError> for Refused {
+  fn from(error: EncodeError) -> Self {
+    match error {
+      EncodeError::NoRoom(_) => Self::NoMemory,
+      _ => Self::Otherwise,
+    }
+  }
+}
+
+/// Does `$go` with an allocator that grants its first `n` requests, for each `n` until that is
+/// enough, and then `$is` says whether it made what it should. Before that it has to say each time
+/// that there is no memory. The allocator is an arena, which gets everything back each time while
+/// nobody asks the system's heap, and it is the default one, over a system's heap that grants so
+/// many. Both refuse equally often, and this gives how often.
+macro_rules! refusals {
+  ($what:expr, |$alloc:ident| $go:expr, |$made:ident| $is:expr) => {{
+    let no_memory = |made: Result<bool, Refused>, n| match made {
+      Ok(is) => {
+        assert!(is, "{}, granting {n}", $what);
+        false
+      }
+      Err(refused) => {
+        assert_eq!(refused, Refused::NoMemory, "{}, granting {n}", $what);
+        true
+      }
+    };
+    let of_an_arena = (0..)
+      .take_while(|&n| {
+        let arena = Arena::granting(n);
+        let $alloc = &arena;
+        let made = without_heap(|| -> Result<_, Refused> { Ok($go) });
+        let refused = no_memory(made.map(|$made| $is), n);
+        assert!(arena.is_even(), "{}, granting {n}", $what);
+        refused
+      })
+      .count();
+    let of_the_heap = (0..)
+      .take_while(|&n| {
+        let $alloc = Global;
+        let (made, _) = heap_granting(n, || -> Result<_, Refused> { Ok($go) });
+        no_memory(made.map(|$made| $is), n)
+      })
+      .count();
+    assert!(of_an_arena > 0, "{} takes no memory", $what);
+    assert_eq!(of_an_arena, of_the_heap, "{}", $what);
+    of_an_arena
+  }};
+}
+
+/// Each request of each way is refused once, and each time that is an answer.
+#[test]
+fn every_refusal() {
+  let trade = trade();
+  let body = &bytes(&trade)[..];
+  let twice = &[body, body].concat()[..];
+  let (context, merging) = (Context::default(), merging());
+  let all = TradeSelector::ALL;
+  let lists = TradeSelector::of(&[
+    TradeIndex::Legs,
+    TradeIndex::Sizes,
+    TradeIndex::Names,
+    TradeIndex::Rows,
+  ]);
+  let lent: TradeRef<'_> = decode(body, &context).expect("a trade");
+  let doubled = {
+    let cx = &mut DecodeCx::<Groto>::new(&merging);
+    bytes(
+      &trade
+        .clone()
+        .merge_body(&mut Reader::new(body), cx)
+        .expect("two trades"),
+    )
+  };
+  let doubled_lists = {
+    let cx = &mut DecodeCx::<Groto>::new(&merging);
+    bytes(&PartialTrade::partial_decode_body(&mut Reader::new(twice), &lists, cx).expect("lists"))
+  };
+
+  let requests = refusals!(
+    "whole",
+    |alloc| decode_in::<Trade<_>, _>(body, &context, alloc)?,
+    |made| bytes(&made) == body
+  );
+  // Each of the four trades has a list of numbers, one of names, a name and a string of bytes. The
+  // outer one has a note, a list of legs, one of rows, a row of numbers, and a box.
+  assert_eq!(requests, 4 * 4 + 5);
+  refusals!(
+    "borrowed",
+    |alloc| decode_in::<TradeRef<'_, _>, _>(body, &context, alloc)?,
+    |made| bytes(&made) == body
+  );
+  refusals!(
+    "in part",
+    |alloc| partial_decode_in::<PartialTrade<_>, _, _>(body, &all, &context, alloc)?,
+    |made| bytes(&made) == body
+  );
+  refusals!(
+    "borrowed, in part",
+    |alloc| partial_decode_in::<PartialTradeRef<'_, _>, _, _>(body, &all, &context, alloc)?,
+    |made| bytes(&made) == body
+  );
+  refusals!(
+    "a second body",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&merging, alloc);
+      let first = Trade::decode_body(&mut Reader::new(body), cx)?;
+      first.merge_body(&mut Reader::new(body), cx)?
+    },
+    |made| bytes(&made) == doubled
+  );
+  refusals!(
+    "two bodies in one, borrowed",
+    |alloc| partial_decode_in::<PartialTradeRef<'_, _>, _, _>(twice, &lists, &merging, alloc)?,
+    |made| bytes(&made) == doubled_lists
+  );
+  refusals!(
+    "a copy",
+    |alloc| {
+      let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+      IntoOwnedShape::<Groto, Trade<_>, _>::to_owned_shape(&lent, cx)?
+    },
+    |made| bytes(&made) == body
+  );
+  refusals!(
+    "a part and back",
+    |alloc| {
+      let whole = decode_in::<Trade<_>, _>(body, &context, alloc)?;
+      let budget = &mut Budget::new_in(Limits::DEFAULT, alloc);
+      let part = Complete::into_partial(whole, budget)?;
+      <Trade<_> as Complete<_>>::complete(part, budget)?
+    },
+    |made| bytes(&made) == body
+  );
+  refusals!(
+    "a buffer",
+    |alloc| {
+      let mut buffer = Vec::new_in(alloc);
+      append(&trade, &mut buffer, &context)?;
+      append(&trade, &mut buffer, &context)?;
+      buffer
+    },
+    |made| made.split_at(body.len()) == (body, body)
+  );
+  refusals!(
+    "a buffer of packvec's",
+    |alloc| {
+      let mut buffer = BytesMut::new_in(alloc);
+      append(&trade, &mut buffer, &context)?;
+      buffer
+    },
+    |made| made.as_slice() == body
+  );
+}
+
+/// An enum of a user's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Side {
+  Buy,
+  Sell,
+}
+
+impl Enum for Side {
+  type Repr = u32;
+  const NAME: &'static str = "Side";
+
+  fn number(self) -> u32 {
+    self as u32
+  }
+
+  fn from_number(number: u32) -> Option<Self> {
+    [Self::Buy, Self::Sell]
+      .into_iter()
+      .find(|side| *side as u32 == number)
+  }
+}
+enum_leaf!(Side: Groto);
+
+/// The bytes of a value under `M`, in `slot`.
+fn written<'s, M: Wire<Groto>>(
+  value: &(impl Encode<Groto, M> + ?Sized),
+  slot: &'s mut [MaybeUninit<u8>],
+) -> &'s [u8] {
+  let context = Context::default();
+  let mut sizes = SizeCx::new(&context);
+  let len = value.encoded_len(&mut sizes);
+  let mut cx = WriteCx::after(sizes).expect("few lengths");
+  let mut out = Out::uninit(&mut slot[..len]);
+  value.encode(&mut out, &mut cx).expect("room");
+  cx.finish().expect("each length was used");
+  out.finish()
+}
+
+/// Reads `$value`, which is written under `$marker`, as each of the types, and writes it again.
+/// Those in the first brackets ask nobody for memory. Those in the second ones ask their allocator,
+/// and each request is refused once.
+macro_rules! read_under_an_allocator {
+  ($($marker:ty, $value:expr => [$($none:ty),*] [$($some:ty),*];)*) => {$({
+    let (mut slot, mut again) = ([MaybeUninit::uninit(); 256], [MaybeUninit::uninit(); 256]);
+    let bytes = written::<$marker>(&$value, &mut slot);
+    let context = Context::default();
+    $({
+      let arena = Arena::granting(0);
+      let read = without_heap(|| {
+        let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &arena);
+        <$none as Decode<'_, Groto, $marker, _>>::decode(&mut Reader::new(bytes), cx)
+      });
+      let value = read.expect(stringify!($none));
+      assert_eq!(written::<$marker>(&value, &mut again), bytes, stringify!($none));
+      assert_eq!(arena.asked(), 0, stringify!($none));
+    })*
+    $(refusals!(
+      stringify!($some),
+      |alloc| {
+        let cx = &mut DecodeCx::<Groto, _>::new_in(&context, alloc);
+        <$some as Decode<'_, Groto, $marker, _>>::decode(&mut Reader::new(bytes), cx)?
+      },
+      |made| written::<$marker>(&made, &mut again) == bytes
+    );)*
+  })*};
+}
+
+/// What the docs of the module `alloc` say is read under every allocator, and what is read under
+/// its own.
+#[test]
+fn what_is_read_under_an_allocator() {
+  type Number = SingleOf<u32>;
+  type Packed = <u32 as Encodable<Groto>>::Element;
+  let numbers = vec![1_u32, 2, 300, 4, 5];
+  let nullable = vec![Some(1_u32), None, Some(300)];
+  let entries = vec![("one", 1_u32), (LONG, 2)];
+  read_under_an_allocator! {
+    Number, 300_u32 => [u32, NonZeroU32] [Box<u32, _>, Box<NonZeroU32, _>];
+    SingleOf<bool>, true => [bool] [];
+    SingleOf<char>, 'x' => [char] [];
+    SingleOf<f64>, 1.5 => [f64] [];
+    SingleOf<Side>, Side::Sell => [Side] [Box<Side, _>];
+    ScalarMarker<[u8; 16], Fixed128>, [7_u8; 16] => [[u8; 16]] [];
+    SingleOf<Option<u32>>, Some(7_u32) => [Option<u32>] [Option<Box<u32, _>>];
+
+    StringMarker, *LONG => [&str, Utf8Vec<U64, _>, Utf8VecMut<U64, _>]
+      [Utf8Bytes<_>, Utf8BytesMut<_>, Utf8Vec<U0, _>, Box<&str, _>, Box<Utf8Bytes<_>, _>];
+    BytesMarker, *LONG.as_bytes() => [&[u8], packvec::Vec<u8, U64, _>, packvec::VecMut<u8, U64, _>]
+      [Vec<u8, _>, Bytes<_>, BytesMut<_>, packvec::Vec<u8, U0, _>, Box<&[u8], _>];
+
+    ListMarker<Packed>, numbers => [Numbers<'_, u32, _>]
+      [Vec<u32, _>, Vec<Box<u32, _>, _>, Box<Vec<u32, _>, _>, Box<Numbers<'_, u32, _>, _>];
+    SetMarker<Packed>, numbers => [Numbers<'_, u32, _>] [Vec<u32, _>];
+    SingleOf<Vec<Option<u32>>>, nullable => [Numbers<'_, Option<u32>, _>] [Vec<Option<u32>, _>];
+    ListMarker<StringMarker>, vec![LONG, "short"] => [] [Vec<&str, _>, Vec<Utf8Bytes<_>, _>];
+    MapMarker<StringMarker, Packed>, entries => []
+      [Vec<(&str, u32), _>, Vec<(Utf8Bytes<_>, u32), _>, Vec<(&str, Box<u32, _>), _>];
+  }
+}
+
+/// A box that comes again, as `ProtobufMerge` allows, stays the one that it was.
+#[test]
+fn a_box_that_comes_again() {
+  let parent = empty().into_partial().expect("a part");
+  let part = PartialTrade {
+    parent: Some(Box::new(parent)),
+    ..PartialTrade::default()
+  };
+  let body = bytes(&part).repeat(100);
+  let (context, arena, all) = (merging(), Arena::new(), TradeSelector::ALL);
+  let part: PartialTrade<_> = partial_decode_in(&body, &all, &context, &arena).expect("a part");
+  assert_eq!(part.parent.and_then(|parent| parent.id), Some(7));
+  assert_eq!(arena.asked(), 1);
+  assert!(arena.is_even());
+}
+
+/// What `f` takes from the limit, of `memory` bytes, and what it takes from an arena. It can be
+/// refused.
+fn costs<T, E>(
+  memory: usize,
+  f: impl for<'x> FnOnce(&mut DecodeCx<'_, Groto, &'x Arena>) -> Result<T, E>,
+) -> (usize, usize) {
+  let (context, arena) = (within(memory), Arena::new());
+  let mut cx = DecodeCx::new_in(&context, &arena);
+  let _ = f(&mut cx);
+  // Nobody says what is left. So this takes it, each power of two at most once.
+  let left: usize = (0..usize::BITS)
+    .rev()
+    .map(|bit| 1 << bit)
+    .filter(|&bytes| cx.budget().charge_elements(bytes, 1, 0).is_ok())
+    .sum();
+  (memory - left, arena.given())
+}
+
+/// An arena takes nothing back, so it gives more than the limit counts. How much more is said at
+/// `Limits::with_element_memory`.
+#[test]
+fn what_an_arena_gives() {
+  let all = TradeSelector::ALL;
+  let read = |memory: usize, body: &[u8]| {
+    costs(memory, |cx| {
+      PartialTrade::partial_decode_body(&mut Reader::new(body), &all, cx).map(drop)
+    })
+  };
+
+  // As much, for what comes in one record, and for a copy.
+  let one_record_each = PartialTrade {
+    note: Some(LONG.into()),
+    sizes: Some(vec![7; 100]),
+    raw: Some(Bytes::copy_from_slice(&[7; 100])),
+    parent: Some(Box::default()),
+    ..PartialTrade::default()
+  };
+  let (counted, given) = read(1 << 16, &bytes(&one_record_each));
+  assert!(0 < given && given <= counted, "{given} for {counted}");
+  let body = bytes(&trade());
+  let lent: TradeRef<'_> = decode(&body, &Context::default()).expect("a trade");
+  let (counted, given) = costs(1 << 16, |cx| {
+    IntoOwnedShape::<Groto, Trade<_>, _>::to_owned_shape(&lent, cx).map(drop)
+  });
+  assert!(0 < given && given <= counted, "{given} for {counted}");
+
+  // Less than three times as much, where a list comes one element at a time. It comes near to that
+  // where the last room is as large as the limit still allows, which is one element more than the
+  // one before.
+  let name = size_of::<Option<Utf8Bytes<&Arena>>>();
+  let names = PartialTrade {
+    names: Some(vec![None; 100]),
+    ..PartialTrade::default()
+  };
+  let names = bytes(&names);
+  for count in (1..=100).step_by(STEP) {
+    let (counted, given) = read(count * name, &names);
+    assert_eq!(counted, count * name);
+    assert!(given < 3 * counted, "{given} for {counted}");
+  }
+  let (counted, given) = read(65 * name, &names);
+  assert_eq!(
+    (counted, given),
+    (65 * name, (4 + 8 + 16 + 32 + 64 + 65) * name)
+  );
+
+  // Less than four times as much, where lists are added to each other, for each of them was given
+  // too. It comes near to that where each fills the room of those before it, and the last one goes
+  // to the limit.
+  let read_lists = |count: usize, lens: &[usize]| {
+    let list = |&len| {
+      bytes(&PartialTrade {
+        sizes: Some(vec![7; len]),
+        ..PartialTrade::default()
+      })
+    };
+    let body: Vec<u8> = lens.iter().flat_map(list).collect();
+    read(count * size_of::<u32>(), &body)
+  };
+  for count in (1..=130).step_by(STEP) {
+    for lens in [
+      &[4, 4, 8, 16, 32, 1, 1][..],
+      &[1; 100],
+      &[0, 3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9],
+    ] {
+      let (counted, given) = read_lists(count, lens);
+      assert!(given == 0 || given < 4 * counted, "{given} for {counted}");
+    }
+  }
+  let (counted, given) = read_lists(65, &[4, 4, 8, 16, 32, 1]);
+  let rooms = 8 + 16 + 32 + 64 + 65;
+  assert_eq!((counted, given), (65 * 4, (65 + rooms) * 4));
+}
+
+/// A value that goes to a part of itself, or back, takes a list of messages once more, and leaves a
+/// list of numbers, a text and a string of bytes where they are.
+#[test]
+fn what_a_part_takes() {
+  let whole = Trade {
+    note: Some(LONG.into()),
+    legs: vec![empty(); 3],
+    sizes: vec![7; 100],
+    raw: Bytes::copy_from_slice(&[7; 100]),
+    ..empty()
+  };
+  let (body, context, arena) = (bytes(&whole), Context::default(), Arena::new());
+  let whole: Trade<_> = decode_in(&body, &context, &arena).expect("a trade");
+  let budget = &mut Budget::new_in(Limits::DEFAULT, &arena);
+  let before = (arena.asked(), arena.given());
+  let part = Complete::into_partial(whole, budget).expect("a part");
+  let there = (arena.asked(), arena.given());
+  let parts = 3 * size_of::<PartialTrade<&Arena>>();
+  assert_eq!(there, (before.0 + 1, before.1 + parts));
+  let whole: Trade<_> = Complete::complete(part, budget).expect("a trade");
+  let wholes = 3 * size_of::<Trade<&Arena>>();
+  assert_eq!(
+    (arena.asked(), arena.given()),
+    (there.0 + 1, there.1 + wholes)
+  );
+  assert_eq!(bytes(&whole), body);
+}
+
+/// Where the limit allows nothing it says so before anybody asks the allocator.
+#[test]
+fn the_limit_is_asked_first() {
+  let (body, context, arena) = (bytes(&trade()), within(0), Arena::granting(0));
+  let is_the_limit = |error: Option<DecodeError>, what: &dyn core::fmt::Debug| {
+    let kind = error.map(|error| error.kind());
+    assert_eq!(kind, Some(DecodeErrorKind::MemoryLimit), "{what:?}");
+  };
+  for (field, borrows) in [
+    (TradeIndex::Note, true),
+    (TradeIndex::Legs, false),
+    (TradeIndex::Sizes, true),
+    (TradeIndex::Names, false),
+    (TradeIndex::Raw, true),
+    (TradeIndex::Parent, false),
+    (TradeIndex::Rows, false),
+  ] {
+    let sel = TradeSelector::of(&[field]);
+    let part = partial_decode_in::<PartialTrade<_>, _, _>(&body, &sel, &context, &arena);
+    is_the_limit(part.err(), &field);
+    let lent = partial_decode_in::<PartialTradeRef<'_, _>, _, _>(&body, &sel, &context, &arena);
+    if borrows {
+      assert!(lent.is_ok(), "{field:?}");
+    } else {
+      is_the_limit(lent.err(), &field);
+    }
+
+    let lent: PartialTradeRef<'_> =
+      partial_decode(&body, &sel, &Context::default()).expect("a part");
+    let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &arena);
+    let copy: Result<PartialTrade<_>, _> = lent.to_owned_shape(cx);
+    is_the_limit(copy.err(), &field);
+  }
+  assert_eq!(arena.asked(), 0);
+}
+
+/// Reads texts and strings of bytes of many lengths as a `T`, from `alloc`. What it takes, which
+/// `given` says, the limit has allowed first. Nothing is taken for up to `inline` bytes, which
+/// stand in the handle.
+fn a_handle_pays<M, T, L, A>(alloc: &A, given: &dyn Fn() -> usize, inline: usize)
+where
+  M: Wire<Groto>,
+  T: for<'de> Decode<'de, Groto, M, A>,
+  L: ?Sized,
+  for<'de> &'de L: Decode<'de, Groto, M, A> + IntoOwnedShape<Groto, T, A>,
+  A: Allocator + Clone,
+{
+  let mut slot = [MaybeUninit::uninit(); 256];
+  for len in (0..=200).step_by(STEP) {
+    let what = format!("{}, {len} bytes", core::any::type_name::<T>());
+    // The two are the same on the wire.
+    let bytes = written::<BytesMarker>(&[b'a'; 200][..len], &mut slot);
+    let read = |context: &Context| {
+      let before = given();
+      let cx = &mut DecodeCx::new_in(context, alloc.clone());
+      let refused = T::decode(&mut Reader::new(bytes), cx).err();
+      (refused.map(|error| error.kind()), given() - before)
+    };
+    let copy = |context: &Context| {
+      let lent = <&L as Decode<'_, Groto, M, A>>::decode(
+        &mut Reader::new(bytes),
+        &mut DecodeCx::new_in(&Context::default(), alloc.clone()),
+      )
+      .expect("borrowed leaf");
+      let before = given();
+      let cx = &mut DecodeCx::new_in(context, alloc.clone());
+      let refused = <&L as IntoOwnedShape<Groto, T, A>>::to_owned_shape(&lent, cx).err();
+      (refused.map(|error| error.kind()), given() - before)
+    };
+    let (refused, taken) = read(&Context::default());
+    assert_eq!(refused, None, "{what}");
+    assert_eq!(taken == 0, len <= inline, "{what}");
+    assert_eq!(copy(&Context::default()), (None, taken), "{what}");
+    if taken > 0 {
+      let limit = Some(DecodeErrorKind::MemoryLimit);
+      assert_eq!(
+        read(&within(taken - 1)),
+        (limit, 0),
+        "{what}: it takes {taken}"
+      );
+      assert_eq!(
+        copy(&within(taken - 1)),
+        (limit, 0),
+        "{what}: copy takes {taken}"
+      );
+    }
+    assert_eq!(
+      read(&within(2 * taken)),
+      (None, taken),
+      "{what}: it takes {taken}"
+    );
+    assert_eq!(
+      copy(&within(2 * taken)),
+      (None, taken),
+      "{what}: copy takes {taken}"
+    );
+  }
+}
+
+/// A handle keeps its allocator beside its bytes, and the limit counts it, however large it is.
+#[test]
+fn what_a_handle_pays() {
+  fn handles_pay<S: WritableSize<u8>, A: Allocator + Clone>(alloc: A, given: &dyn Fn() -> usize) {
+    let inline = Utf8Vec::<S>::INLINE_CAPACITY;
+    a_handle_pays::<StringMarker, Utf8Vec<S, A>, str, A>(&alloc, given, inline);
+    a_handle_pays::<StringMarker, Utf8VecMut<S, A>, str, A>(&alloc, given, inline);
+    a_handle_pays::<BytesMarker, packvec::Vec<u8, S, A>, [u8], A>(&alloc, given, inline);
+    a_handle_pays::<BytesMarker, packvec::VecMut<u8, S, A>, [u8], A>(&alloc, given, inline);
+  }
+  fn each_budget<A: Allocator + Clone>(alloc: &A, given: &dyn Fn() -> usize) {
+    handles_pay::<U0, A>(alloc.clone(), given);
+    handles_pay::<U16, A>(alloc.clone(), given);
+    handles_pay::<U24, A>(alloc.clone(), given);
+    handles_pay::<U32, A>(alloc.clone(), given);
+    handles_pay::<U64, A>(alloc.clone(), given);
+  }
+  let arena = Arena::with_room(1 << 24, usize::MAX);
+  let given = || arena.given();
+  each_budget(&Lane::open(), &Lane::given);
+  each_budget(&&arena, &given);
+  each_budget(&Wide(&arena, [0; 1]), &given);
+  each_budget(&Wide(&arena, [0; 3]), &given);
+}
+
+/// A deterministic generator for random test messages.
+struct Rng(u64);
+
+impl Rng {
+  fn next(&mut self) -> u64 {
+    let mut x = self.0;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    self.0 = x;
+    x
+  }
+
+  fn below(&mut self, bound: usize) -> usize {
+    (self.next() as usize) % bound
+  }
+}
+
+/// How many length-delimited containers `trade` writes.
+fn containers(trade: &PartialTrade) -> usize {
+  let mut count = 0;
+  if trade.sizes.is_some() {
+    count += 1;
+  }
+  if trade.price.is_some() {
+    count += 1;
+  }
+  if let Some(rows) = &trade.rows {
+    count += rows.len();
+  }
+  if let Some(parent) = &trade.parent {
+    count += 1 + containers(parent);
+  }
+  if let Some(legs) = &trade.legs {
+    for leg in legs {
+      count += 1 + containers(leg);
+    }
+  }
+  count
+}
+
+/// Builds a random partial trade that consumes up to `*left` containers, and at most `depth` levels
+/// deep. At the root (`depth == 10`) it consumes all of `*left`.
+fn random_trade(rng: &mut Rng, left: &mut usize, depth: usize) -> PartialTrade {
+  let mut part = PartialTrade::default();
+  if rng.below(2) == 0 {
+    part.id = Some(rng.next() as u32);
+  }
+  // Occasionally put a long payload so enclosing container lengths cross 128 bytes.
+  if rng.below(16) == 0 {
+    let len = 128 + rng.below(64);
+    part.raw = Some(Bytes::copy_from_slice(&[b'x'; 192][..len]));
+  } else if rng.below(3) == 0 {
+    let len = rng.below(12);
+    part.raw = Some(Bytes::copy_from_slice(&[b'a'; 12][..len]));
+  }
+  if *left > 0 && rng.below(3) == 0 {
+    *left -= 1;
+    let count = rng.below(5);
+    part.sizes = Some((0..count).map(|i| i as u32 + 1).collect());
+  }
+  if *left > 0 && rng.below(3) == 0 {
+    *left -= 1;
+    part.price = Some(PartialPrice {
+      amount: Some(-7),
+      scale: (rng.below(2) == 0).then_some(2),
+    });
+  }
+  if *left > 0 && rng.below(3) == 0 {
+    let take = (rng.below(6) + 1).min(*left);
+    *left -= take;
+    let rows = (0..take)
+      .map(|_| (0..rng.below(4)).map(|i| i as u32).collect())
+      .collect();
+    part.rows = Some(rows);
+  }
+  if *left > 0 && depth > 0 && rng.below(3) == 0 {
+    *left -= 1;
+    let mut sub = if *left == 0 {
+      0
+    } else {
+      rng.below((*left).min(12) + 1)
+    };
+    *left -= sub;
+    let child = random_trade(rng, &mut sub, depth - 1);
+    *left += sub;
+    part.parent = Some(Box::new(child));
+  }
+  if *left > 0 && depth > 0 {
+    let mut legs = Vec::new();
+    while *left > 0 && (depth == 10 || rng.below(4) != 0) {
+      *left -= 1;
+      let mut sub = if *left == 0 {
+        0
+      } else {
+        rng.below((*left).min(16) + 1)
+      };
+      *left -= sub;
+      let leg = random_trade(rng, &mut sub, depth - 1);
+      *left += sub;
+      legs.push(leg);
+    }
+    if !legs.is_empty() {
+      part.legs = Some(legs);
+    }
+  }
+  part
+}
+
+/// 10,000 random messages with up to 200 containers: the bytes are the same under `Global`, under
+/// an arena, and when the `n`-th request for the list of lengths is refused, for each `n`.
+#[test]
+fn a_list_that_ends() {
+  // Under Miri fewer messages run so each target finishes in time.
+  const MESSAGES: usize = if cfg!(miri) { 40 } else { 10_000 };
+  const BOUNDARIES: [usize; 14] = [0, 1, 15, 16, 17, 18, 20, 21, 24, 25, 32, 33, 48, 200];
+
+  let context = Context::default();
+  let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+  let mut slot = Vec::<MaybeUninit<u8>>::new();
+  let mut saw_refusal = false;
+
+  for i in 0..MESSAGES {
+    let target = BOUNDARIES.get(i).copied().unwrap_or_else(|| rng.below(201));
+    let mut left = target;
+    let message = random_trade(&mut rng, &mut left, 10);
+    assert_eq!(left, 0);
+    assert_eq!(containers(&message), target);
+
+    let expected = to_vec(&message, &context).expect("encoded");
+    let len = without_heap(|| encoded_len(&message, &context));
+    assert_eq!(len, expected.len());
+    if slot.len() < expected.len() {
+      slot.resize(expected.len(), MaybeUninit::uninit());
+    }
+
+    let arena = Arena::with_room(1 << 13, usize::MAX);
+    let same = without_heap(|| {
+      let written = encode_in(&message, &mut slot, &context, &arena)?;
+      Ok::<bool, EncodeError>(written == expected.as_slice())
+    });
+    assert_eq!(same, Ok(true), "case {i}");
+    assert!(arena.is_even());
+    assert!(
+      arena.given() <= 16 * target.saturating_sub(16),
+      "{} bytes for {target} containers",
+      arena.given()
+    );
+    let requests = arena.asked();
+    assert_eq!(requests > 0, target > 16);
+
+    for n in 0..=requests {
+      let room = if n == 0 { 64 } else { 1 << 13 };
+      let limited = Arena::with_room(room, n);
+      let same = without_heap(|| {
+        let written = encode_in(&message, &mut slot, &context, &limited)?;
+        Ok::<bool, EncodeError>(written == expected.as_slice())
+      });
+      assert_eq!(same, Ok(true), "case {i}, granting {n}");
+      assert!(limited.is_even(), "case {i}, granting {n}");
+      if n < requests {
+        saw_refusal = true;
+        // Once a length finds no room, the list ends and asks no more.
+        assert_eq!(limited.asked(), n + 1, "case {i}, granting {n}");
+      } else {
+        assert_eq!(limited.asked(), requests, "case {i}, granting {n}");
+      }
+    }
+
+    // Under `Global` too, refusing a length leaves the bytes the same.
+    if i < 64 || i.is_multiple_of(32) {
+      for n in 0..=requests {
+        let (same, asked) = heap_granting(n, || {
+          let written = encode(&message, &mut slot, &context)?;
+          Ok::<bool, EncodeError>(written == expected.as_slice())
+        });
+        assert_eq!(same, Ok(true), "Global case {i}, granting {n}");
+        if n < requests {
+          assert_eq!(asked, n + 1, "Global case {i}, granting {n}");
+        }
+      }
+    }
+
+    // `encode_to_in` and `append_in` with both unlimited and refusing length allocators.
+    if i < BOUNDARIES.len() || i.is_multiple_of(64) {
+      let mut raw_out = vec![0_u8; expected.len() + 8];
+      let zero = Arena::with_room(64, 0);
+      let count = without_heap(|| {
+        let mut out_slice = &mut raw_out[..];
+        encode_to_in(&message, &mut out_slice, &context, &zero)
+      });
+      assert_eq!(count, Ok(expected.len()), "encode_to_in case {i}");
+      assert_eq!(&raw_out[..expected.len()], expected.as_slice());
+      assert!(zero.is_even());
+
+      let buf_arena = Arena::with_room(expected.len().max(64) * 4 + 512, usize::MAX);
+      let mut vec_buf = Vec::new_in(&buf_arena);
+      let half = Arena::with_room(1 << 13, requests / 2);
+      let appended = without_heap(|| append_in(&message, &mut vec_buf, &context, &half));
+      assert_eq!(appended, Ok(()), "append_in Vec case {i}");
+      assert_eq!(vec_buf.as_slice(), expected.as_slice());
+      assert!(half.is_even());
+      drop(vec_buf);
+      assert!(buf_arena.is_even());
+
+      let mut bytes_buf = BytesMut::new_in(&buf_arena);
+      let zero = Arena::with_room(64, 0);
+      let appended = without_heap(|| append_in(&message, &mut bytes_buf, &context, &zero));
+      assert_eq!(appended, Ok(()), "append_in BytesMut case {i}");
+      assert_eq!(bytes_buf.as_slice(), expected.as_slice());
+      assert!(zero.is_even());
+      drop(bytes_buf);
+      assert!(buf_arena.is_even());
+    }
+  }
+  assert!(saw_refusal);
+}
