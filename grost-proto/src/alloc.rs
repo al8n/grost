@@ -7,9 +7,9 @@
 //!
 //! | Under | is read |
 //! |---|---|
-//! | every allocator | what takes no memory: a number, `bool`, `char`, `half::f16`, `uuid::Uuid`, an enum, `&str`, `&[u8]`, `[T; N]`, `ArrayVec<T, N>`, an `Option` of what is read under that allocator, and a `vitrina::Presence` field whose inner value is read under that allocator (`Absent` and `Null` take no memory) |
-//! | its own | `Vec<T, A>`, `Box<T, A>`, `Box<[T], A>`, a map that borrows, as `Vec<(K, V), A>`, [`Numbers<'_, E, A>`], the handles of packvec (such as `Utf8Bytes<A>`, `Bytes<A>` and `packvec::Vec<T, S, A>` under `list(..)`), and `cower::Cow` under the allocator of its policy's owned type |
-//! | [`Global`] alone | `String`, `Box<str>`, `Cow`, `Rc<T>`, `Rc<str>`, `Rc<[T]>`, `Arc<T>`, `Arc<str>`, `Arc<[T]>`, `BTreeMap`, `BTreeSet`, `HashMap`, `HashSet`, `bytes::Bytes`, `SmallVec`, `IndexMap`, `IndexSet`, and `triomphe::Arc` (`Arc<T>`, `Arc<str>`, `Arc<[T]>`), for which stable Rust or the crate takes no allocator |
+//! | every allocator | what takes no memory: a number, `bool`, `char`, `half::f16`, `uuid::Uuid`, an enum, a [`leaf!`](crate::leaf) newtype, a [`Via`](crate::proxy::Via) whose proxy's `Repr` is read under every allocator, `&str`, `&[u8]`, `[T; N]`, `ArrayVec<T, N>`, an `Option` of what is read under that allocator, and a `vitrina::Presence` field whose inner value is read under that allocator (`Absent` and `Null` take no memory) |
+//! | its own | `Vec<T, A>`, `Box<T, A>`, `Box<[T], A>`, a map that borrows, as `Vec<(K, V), A>`, [`Numbers<'_, E, A>`], a [`Via`](crate::proxy::Via) whose proxy's `Repr` is read under `A`, the handles of packvec (such as `Utf8Bytes<A>`, `Bytes<A>` and `packvec::Vec<T, S, A>` under `list(..)`), and `cower::Cow` under the allocator of its policy's owned type |
+//! | [`Global`] alone | `String`, `Box<str>`, `Cow`, `Rc<T>`, `Rc<str>`, `Rc<[T]>`, `Arc<T>`, `Arc<str>`, `Arc<[T]>`, `BTreeMap`, `BTreeSet`, `HashMap`, `HashSet`, `bytes::Bytes`, `SmallVec`, `IndexMap`, `IndexSet`, `triomphe::Arc` (`Arc<T>`, `Arc<str>`, `Arc<[T]>`), and a [`Via`](crate::proxy::Via) whose proxy's `Repr` is read under [`Global`] alone, for which stable Rust or the crate takes no allocator |
 //!
 //! A borrowed shape is read under an allocator exactly where the type that owns is. So the message
 //! of a `String` has none in an arena, though the text itself would be lent.

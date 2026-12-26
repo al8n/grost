@@ -75,7 +75,8 @@ impl<A> fmt::Debug for Meta<'_, A> {
   }
 }
 
-/// What the code of [`enum_leaf!`](crate::enum_leaf) calls. It is no interface of its own.
+/// What the code of [`enum_leaf!`](crate::enum_leaf) and [`leaf!`](crate::leaf) calls. It is no
+/// interface of its own.
 #[doc(hidden)]
 pub mod __private {
   #[cfg(any(feature = "std", feature = "alloc"))]

@@ -207,3 +207,69 @@ impl<W> KeyMarker for ScalarMarker<uuid_1::Uuid, W> {}
 impl KeyMarker for StringMarker {}
 impl KeyMarker for BytesMarker {}
 impl<E> KeyMarker for EnumMarker<E> {}
+
+/// The same schema type in another singular encoding (`wire = ...`).
+///
+/// A scalar's marker has an impl for each encoding `W` in its own set. [`NullMarker`] hands the
+/// option inward, because it has one thing inside; a list or a set does not.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` does not support the wire encoding `{W}`",
+  note = "`wire = fixed32` applies to 32-bit integers, `wire = fixed64` to 64-bit integers, `wire = fixed128` to 128-bit values, and `wire = varint` to varint-encoded scalars"
+)]
+pub trait WithWire<W>: Marker {
+  /// The marker with the requested singular encoding.
+  type Out: Marker<Selector = Self::Selector>;
+}
+
+/// The same schema type in another packed-container encoding (`packed = varint`).
+///
+/// [`NullMarker`], [`ListMarker`], and [`SetMarker`] hand the option inward.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` does not support the packed encoding `{W}`",
+  note = "`packed = varint` applies to 16-, 32-, and 64-bit integers inside a packed list, set, or map"
+)]
+pub trait WithPacked<W>: Marker {
+  /// The marker with the requested packed encoding.
+  type Out: Marker<Selector = Self::Selector>;
+}
+
+/// Short form of `packed = ...` on a whole container field: a list, a set, or a nullable one.
+///
+/// A map has two packed elements (keys and values) and implements no `Repacked`: write
+/// `map(key(packed = varint))` or `map(value(packed = varint))` instead.
+#[diagnostic::on_unimplemented(
+  message = "`{Self}` cannot be repacked as `{W}` at the field level",
+  note = "`packed = varint` on a field applies to a list, a set, or a nullable list or set of 16-, 32-, or 64-bit integers; for a map, place `packed = varint` inside `key(..)` or `value(..)`"
+)]
+pub trait Repacked<W>: Marker {
+  /// The container marker whose elements use `W`.
+  type Out: Marker<Selector = Self::Selector>;
+}
+
+impl<M: WithWire<W>, W> WithWire<W> for NullMarker<M> {
+  type Out = NullMarker<M::Out>;
+}
+
+impl<M: WithPacked<W>, W> WithPacked<W> for NullMarker<M> {
+  type Out = NullMarker<M::Out>;
+}
+
+impl<M: WithPacked<W>, W> WithPacked<W> for ListMarker<M> {
+  type Out = ListMarker<M::Out>;
+}
+
+impl<M: WithPacked<W>, W> WithPacked<W> for SetMarker<M> {
+  type Out = SetMarker<M::Out>;
+}
+
+impl<M: WithPacked<W>, W> Repacked<W> for ListMarker<M> {
+  type Out = ListMarker<M::Out>;
+}
+
+impl<M: WithPacked<W>, W> Repacked<W> for SetMarker<M> {
+  type Out = SetMarker<M::Out>;
+}
+
+impl<M: Repacked<W>, W> Repacked<W> for NullMarker<M> {
+  type Out = NullMarker<M::Out>;
+}
