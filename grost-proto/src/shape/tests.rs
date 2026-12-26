@@ -237,9 +237,9 @@ fn what_is_charged() {
   #[cfg(target_has_atomic = "ptr")]
   costs(Arc::new(7_u8), 1, size_of::<(Counters, u8)>());
   costs(Box::<str>::from("ab"), 0, 2);
-  costs(Rc::<str>::from("ab"), 0, size_of::<Counters>() + 2);
+  costs(Rc::<str>::from("ab"), 0, size_of::<(Counters, [u8; 2])>());
   #[cfg(target_has_atomic = "ptr")]
-  costs(Arc::<str>::from("ab"), 0, size_of::<Counters>() + 2);
+  costs(Arc::<str>::from("ab"), 0, size_of::<(Counters, [u8; 2])>());
   costs(
     vec![Box::new(7_u64); 1_000],
     1_000 * (size_of::<Box<u64>>() + 8),

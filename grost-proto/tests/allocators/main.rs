@@ -1102,10 +1102,12 @@ fn the_limit_is_asked_first() {
 /// Reads texts and strings of bytes of many lengths as a `T`, from `alloc`. What it takes, which
 /// `given` says, the limit has allowed first. Nothing is taken for up to `inline` bytes, which
 /// stand in the handle.
-fn a_handle_pays<M, T, A>(alloc: &A, given: &dyn Fn() -> usize, inline: usize)
+fn a_handle_pays<M, T, L, A>(alloc: &A, given: &dyn Fn() -> usize, inline: usize)
 where
   M: Wire<Groto>,
   T: for<'de> Decode<'de, Groto, M, A>,
+  L: ?Sized,
+  for<'de> &'de L: Decode<'de, Groto, M, A> + IntoOwnedShape<Groto, T, A>,
   A: Allocator + Clone,
 {
   let mut slot = [MaybeUninit::uninit(); 256];
@@ -1119,9 +1121,21 @@ where
       let refused = T::decode(&mut Reader::new(bytes), cx).err();
       (refused.map(|error| error.kind()), given() - before)
     };
+    let copy = |context: &Context| {
+      let lent = <&L as Decode<'_, Groto, M, A>>::decode(
+        &mut Reader::new(bytes),
+        &mut DecodeCx::new_in(&Context::default(), alloc.clone()),
+      )
+      .expect("borrowed leaf");
+      let before = given();
+      let cx = &mut DecodeCx::new_in(context, alloc.clone());
+      let refused = <&L as IntoOwnedShape<Groto, T, A>>::to_owned_shape(&lent, cx).err();
+      (refused.map(|error| error.kind()), given() - before)
+    };
     let (refused, taken) = read(&Context::default());
     assert_eq!(refused, None, "{what}");
     assert_eq!(taken == 0, len <= inline, "{what}");
+    assert_eq!(copy(&Context::default()), (None, taken), "{what}");
     if taken > 0 {
       let limit = Some(DecodeErrorKind::MemoryLimit);
       assert_eq!(
@@ -1129,11 +1143,21 @@ where
         (limit, 0),
         "{what}: it takes {taken}"
       );
+      assert_eq!(
+        copy(&within(taken - 1)),
+        (limit, 0),
+        "{what}: copy takes {taken}"
+      );
     }
     assert_eq!(
       read(&within(2 * taken)),
       (None, taken),
       "{what}: it takes {taken}"
+    );
+    assert_eq!(
+      copy(&within(2 * taken)),
+      (None, taken),
+      "{what}: copy takes {taken}"
     );
   }
 }
@@ -1143,10 +1167,10 @@ where
 fn what_a_handle_pays() {
   fn handles_pay<S: WritableSize<u8>, A: Allocator + Clone>(alloc: A, given: &dyn Fn() -> usize) {
     let inline = Utf8Vec::<S>::INLINE_CAPACITY;
-    a_handle_pays::<StringMarker, Utf8Vec<S, A>, A>(&alloc, given, inline);
-    a_handle_pays::<StringMarker, Utf8VecMut<S, A>, A>(&alloc, given, inline);
-    a_handle_pays::<BytesMarker, packvec::Vec<u8, S, A>, A>(&alloc, given, inline);
-    a_handle_pays::<BytesMarker, packvec::VecMut<u8, S, A>, A>(&alloc, given, inline);
+    a_handle_pays::<StringMarker, Utf8Vec<S, A>, str, A>(&alloc, given, inline);
+    a_handle_pays::<StringMarker, Utf8VecMut<S, A>, str, A>(&alloc, given, inline);
+    a_handle_pays::<BytesMarker, packvec::Vec<u8, S, A>, [u8], A>(&alloc, given, inline);
+    a_handle_pays::<BytesMarker, packvec::VecMut<u8, S, A>, [u8], A>(&alloc, given, inline);
   }
   fn each_budget<A: Allocator + Clone>(alloc: &A, given: &dyn Fn() -> usize) {
     handles_pay::<U0, A>(alloc.clone(), given);
