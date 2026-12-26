@@ -4,8 +4,8 @@ mod common;
 
 use common::{field, first_field, kept, model};
 use grost_grammar::{
-  FieldModel, ItemKind, ItemModel, Named, Places, Repr, Value, generated_names, inline_capacity,
-  name_clash,
+  AllocatorWord, FieldModel, ItemKind, ItemModel, Named, Places, Repr, Value, generated_names,
+  inline_capacity, name_clash,
 };
 use quote::ToTokens;
 
@@ -790,4 +790,218 @@ fn a_label_is_right_without_a_binary_flavor() {
     let src = format!("#[grost(flavors(json))] struct S {{ #[grost({words})] a: {ty} }}");
     assert_eq!(first_field(&src), expected, "{src}");
   }
+}
+
+#[test]
+fn allocator_and_needs_on_messages_interfaces_and_unions() {
+  // Bare `allocator` (owns no memory).
+  let ItemModel::Message(price) =
+    model("#[grost(allocator)] struct Price { #[grost(tag = 1)] amount: i64 }")
+  else {
+    panic!("message");
+  };
+  assert_eq!(
+    price.options().allocator().map(|word| word.value()),
+    Some(&AllocatorWord::Any)
+  );
+  assert!(price.options().needs().is_empty());
+
+  // Parameter `allocator = A` with default and `needs(..)`.
+  let ItemModel::Message(trade) = model(
+    "#[grost(allocator = A, needs(url::Url, crate::Wrap<T>))] \
+     struct Trade<T, A: Allocator = Global> { \
+       #[grost(tag = 1)] items: Vec<T, A>, \
+       #[grost(tag = 2)] link: url::Url \
+     }",
+  ) else {
+    panic!("message");
+  };
+  match trade.options().allocator().map(|word| word.value()) {
+    Some(AllocatorWord::Parameter(ident)) => assert_eq!(ident, "A"),
+    other => panic!("expected Parameter(A), got {other:?}"),
+  }
+  let needed: Vec<String> = trade
+    .options()
+    .needs()
+    .iter()
+    .map(|path| path.value().to_token_stream().to_string())
+    .collect();
+  assert_eq!(needed, ["url :: Url", "crate :: Wrap < T >"]);
+
+  // Bare `allocator` with `needs(..)` (e.g. a wrapper holding a field whose allocator bound flows).
+  let ItemModel::Message(holder) =
+    model("#[grost(allocator, needs(url::Url))] struct Holder { #[grost(tag = 1)] u: url::Url }")
+  else {
+    panic!("message");
+  };
+  assert_eq!(
+    holder.options().allocator().map(|word| word.value()),
+    Some(&AllocatorWord::Any)
+  );
+  assert_eq!(holder.options().needs().len(), 1);
+
+  // Concrete fixed allocator paths (single-segment non-param, qualified path, leading `::`, generic).
+  for (generics, path, expected) in [
+    ("", "Lane", "Lane"),
+    ("", "crate::Lane", "crate :: Lane"),
+    ("<A>", "::A", ":: A"),
+    ("<A>", "A<u8>", "A < u8 >"),
+  ] {
+    let src =
+      format!("#[grost(allocator = {path})] struct S{generics} {{ #[grost(tag = 1)] id: u32 }}");
+    let ItemModel::Message(message) = model(&src) else {
+      panic!("message: {src}");
+    };
+    match message.options().allocator().map(|word| word.value()) {
+      Some(AllocatorWord::Fixed(found)) => {
+        assert_eq!(found.to_token_stream().to_string(), expected, "{src}");
+      }
+      other => panic!("expected Fixed, got {other:?} for {src}"),
+    }
+  }
+
+  // Borrowing struct and borrowing union accept `allocator` and `needs`.
+  let ItemModel::Message(borrowing) = model(
+    "#[grost(allocator = A, needs(url::Url))] \
+     struct View<'a, A> { #[grost(tag = 1)] names: Vec<&'a str, A>, #[grost(tag = 2)] u: url::Url }",
+  ) else {
+    panic!("message");
+  };
+  assert!(borrowing.borrows().is_some());
+  assert!(matches!(
+    borrowing.options().allocator().map(|word| word.value()),
+    Some(AllocatorWord::Parameter(ident)) if ident == "A"
+  ));
+
+  // Interface accepts `allocator` and `needs`.
+  let ItemModel::Interface(iface) = model(
+    "#[grost(interface, allocator = A, needs(url::Url), implementors(Foo<A>))] \
+     struct Node<A> { #[grost(tag = 1)] tags: Vec<Utf8Bytes<A>, A>, #[grost(tag = 2)] u: url::Url }",
+  ) else {
+    panic!("interface");
+  };
+  assert!(matches!(
+    iface.options().allocator().map(|word| word.value()),
+    Some(AllocatorWord::Parameter(ident)) if ident == "A"
+  ));
+  assert_eq!(iface.options().needs().len(), 1);
+
+  // Unions accept `allocator` (bare, parameter, fixed) and `needs`, including open union unknown.
+  let ItemModel::Union(union) = model(
+    "#[grost(allocator = A, needs(url::Url))] \
+     enum Event<A> { #[grost(number = 1)] Trade(Trade<A>), #[grost(number = 2)] Price(Price) }",
+  ) else {
+    panic!("union");
+  };
+  assert!(matches!(
+    union.options().allocator().map(|word| word.value()),
+    Some(AllocatorWord::Parameter(ident)) if ident == "A"
+  ));
+  assert_eq!(union.options().needs().len(), 1);
+
+  let ItemModel::Union(open_union) = model(
+    "#[grost(allocator = A)] #[non_exhaustive] \
+     enum Open<A> { #[grost(unknown)] Unknown(u32, Bytes<A>) }",
+  ) else {
+    panic!("union");
+  };
+  assert!(matches!(
+    open_union.options().allocator().map(|word| word.value()),
+    Some(AllocatorWord::Parameter(ident)) if ident == "A"
+  ));
+
+  // `allocator` parameter found through arrays, tuples, references, qualified paths, const exprs,
+  // and type macros.
+  for ty in [
+    "[Vec<u32, A>; 2]",
+    "[u8; size_of::<A>()]",
+    "[u8; A::N]",
+    "[u8; <A as Trait>::N]",
+    "(u32, Utf8Bytes<A>)",
+    "<T as Trait<A>>::Out",
+    "Option<Box<Trade<A>, A>>",
+    "buf!(A)",
+    "buf!(Vec<u8, r#A>)",
+  ] {
+    let src = format!("#[grost(allocator = A)] struct S<T, A> {{ #[grost(tag = 1)] a: {ty} }}");
+    model(&src);
+  }
+
+  // Raw and ordinary spellings of the same allocator parameter match, keeping the original ident.
+  for (src, expected_ident) in [
+    (
+      "#[grost(allocator = r#A)] struct M<A> { #[grost(tag = 1)] x: Buf<A> }",
+      "r#A",
+    ),
+    (
+      "#[grost(allocator = A)] struct M<A> { #[grost(tag = 1)] x: Buf<r#A> }",
+      "A",
+    ),
+    (
+      "#[grost(allocator = A)] struct M<r#A> { #[grost(tag = 1)] x: Buf<A> }",
+      "A",
+    ),
+  ] {
+    let ItemModel::Message(message) = model(src) else {
+      panic!("message: {src}");
+    };
+    match message.options().allocator().map(|word| word.value()) {
+      Some(AllocatorWord::Parameter(ident)) => {
+        assert_eq!(ident.to_string(), expected_ident, "{src}");
+      }
+      other => panic!("expected Parameter({expected_ident}), got {other:?} for {src}"),
+    }
+  }
+
+  // `needs(..)` keeps paths containing `->` arrows intact when splitting on commas.
+  let ItemModel::Message(arrow_needs) = model(
+    "#[grost(allocator, needs(Pair<fn() -> u8, u16>, Box<dyn Fn(u8) -> u16>))] \
+     struct ArrowNeeds { #[grost(tag = 1)] x: Pair<fn() -> u8, u16> }",
+  ) else {
+    panic!("message");
+  };
+  let arrow_paths: Vec<&syn::Path> = arrow_needs
+    .options()
+    .needs()
+    .iter()
+    .map(|path| path.value())
+    .collect();
+  assert_eq!(arrow_paths.len(), 2);
+  assert_eq!(
+    *arrow_paths[0],
+    syn::parse_str::<syn::Path>("Pair<fn() -> u8, u16>").expect("path")
+  );
+  assert_eq!(
+    *arrow_paths[1],
+    syn::parse_str::<syn::Path>("Box<dyn Fn(u8) -> u16>").expect("path")
+  );
+
+  // Inside `json(..)`, `allocator` and `needs` are ordinary json words (including keywords).
+  let json_src = "#[grost(flavors(groto, json))] struct S { \
+                  #[grost(tag = 1, json(allocator = x, needs(y)))] a: u32 }";
+  assert_eq!(first_field(json_src), "1 _ json[allocator,needs]");
+  let ItemModel::Message(json_msg) = model(json_src) else {
+    panic!("message");
+  };
+  let FieldModel::Kept(json_field) = json_msg.fields()[0].model() else {
+    panic!("kept");
+  };
+  assert!(matches!(
+    json_field.json()[0].value(),
+    Value::Word(word) if word.value() == "x"
+  ));
+
+  let ItemModel::Message(json_kw_msg) =
+    model("#[grost(flavors(json))] struct M { #[grost(json(allocator = true))] x: u8 }")
+  else {
+    panic!("message");
+  };
+  let FieldModel::Kept(json_kw) = json_kw_msg.fields()[0].model() else {
+    panic!("kept");
+  };
+  assert_eq!(json_kw.json()[0].word().value(), "allocator");
+  assert!(matches!(
+    json_kw.json()[0].value(),
+    Value::Word(word) if word.value() == "true"
+  ));
 }

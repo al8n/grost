@@ -55,7 +55,7 @@ fn take_apart(input: &DeriveInput, refusals: &mut Vec<Refusal<Span>>) -> Item {
   let params: Vec<String> = input
     .generics
     .type_params()
-    .map(|param| param.ident.to_string())
+    .map(|param| plain(&param.ident))
     .collect();
   let lifetimes = input
     .generics
@@ -265,7 +265,7 @@ fn value(
       Some(grouped(word, group, depth, refusals))
     }
     [TokenTree::Punct(punct), after @ ..] if punct.as_char() == '=' => {
-      let value = assigned(word.value(), after);
+      let value = assigned(word.value(), depth, after);
       if value.is_none() {
         let span = after.first().map_or_else(|| punct.span(), TokenTree::span);
         refusals.push(Refusal::new(RefusalKind::ExpectedValue, span));
@@ -289,7 +289,11 @@ fn grouped(
   if depth == 0 && word.value() == "reserved" {
     return Value::Integers(integers(group.stream()).unwrap_or_default());
   }
-  if depth == 0 && word.value() == "implementors" {
+  // `allocator` never takes a parenthesized group; leaving it empty keeps one error at `allocator`.
+  if depth == 0 && word.value() == "allocator" {
+    return Value::Group(Vec::new());
+  }
+  if depth == 0 && matches!(word.value().as_str(), "implementors" | "needs") {
     let before = refusals.len();
     let mut paths = Vec::new();
     for (part, _) in split_types(group.stream()) {
@@ -299,7 +303,7 @@ fn grouped(
         Err(_) => refusals.push(Refusal::new(RefusalKind::ExpectedValue, span)),
       }
     }
-    // A list with no type in it is refused as `implementors()` is, and once.
+    // A list with no type in it is refused as `implementors()` or `needs()` is, and once.
     if paths.is_empty() {
       refusals.truncate(before);
     }
@@ -322,7 +326,7 @@ fn grouped(
 fn integers(tokens: TokenStream) -> Option<Vec<Spanned<i128, Span>>> {
   split(tokens)
     .into_iter()
-    .map(|(part, _)| match assigned("reserved", &flatten(part)) {
+    .map(|(part, _)| match assigned("reserved", 0, &flatten(part)) {
       Some(Value::Integer(number)) => Some(number),
       _ => None,
     })
@@ -334,18 +338,24 @@ fn split_types(tokens: TokenStream) -> Vec<(Vec<TokenTree>, Option<Span>)> {
   let mut parts = Vec::new();
   let mut part = Vec::new();
   let mut angles = 0usize;
+  let mut after_minus = false;
   for token in tokens {
+    let mut minus = false;
     if let TokenTree::Punct(punct) = &token {
       match punct.as_char() {
         ',' if angles == 0 => {
           parts.push((std::mem::take(&mut part), Some(punct.span())));
+          after_minus = false;
           continue;
         }
         '<' => angles += 1,
-        '>' => angles = angles.saturating_sub(1),
+        // The `>` of `->` closes nothing.
+        '>' if !after_minus => angles = angles.saturating_sub(1),
+        '-' => minus = punct.spacing() == proc_macro2::Spacing::Joint,
         _ => {}
       }
     }
+    after_minus = minus;
     part.push(token);
   }
   if !part.is_empty() {
@@ -355,7 +365,7 @@ fn split_types(tokens: TokenStream) -> Vec<(Vec<TokenTree>, Option<Span>)> {
 }
 
 /// Reads what follows `word =`.
-fn assigned(word: &str, tokens: &[TokenTree]) -> Option<Value<Span>> {
+fn assigned(word: &str, depth: usize, tokens: &[TokenTree]) -> Option<Value<Span>> {
   match tokens {
     [TokenTree::Punct(minus), TokenTree::Literal(literal)] if minus.as_char() == '-' => {
       let Value::Integer(number) = literal_value(literal.clone())? else {
@@ -369,7 +379,9 @@ fn assigned(word: &str, tokens: &[TokenTree]) -> Option<Value<Span>> {
     }
     [TokenTree::Literal(literal)] => literal_value(literal.clone()),
     [] => None,
-    [TokenTree::Ident(ident)] if !matches!(word, "as" | "crate" | "default") => {
+    [TokenTree::Ident(ident)]
+      if !matches!(word, "as" | "crate" | "default") && !(depth == 0 && word == "allocator") =>
+    {
       Some(Value::Word(Spanned::new(plain(ident), ident.span())))
     }
     [first, ..] => {
@@ -411,7 +423,7 @@ fn parameter(ty: &Type, params: &[String]) -> Option<String> {
       let projected = path
         .segments
         .last()
-        .is_some_and(|last| last.ident == "NonNull");
+        .is_some_and(|last| plain(&last.ident) == "NonNull");
       if projected {
         parameter(&qself.ty, params)
       } else {
@@ -423,10 +435,10 @@ fn parameter(ty: &Type, params: &[String]) -> Option<String> {
     }) if path.leading_colon.is_none() => {
       let mut segments = path.segments.iter();
       let first = segments.next()?;
-      let named = params.contains(&first.ident.to_string()) && first.arguments.is_none();
+      let named = params.contains(&plain(&first.ident)) && first.arguments.is_none();
       let whole = match segments.next() {
         None => true,
-        Some(next) => next.ident == "NonNull" && segments.next().is_none(),
+        Some(next) => plain(&next.ident) == "NonNull" && segments.next().is_none(),
       };
       (named && whole).then(|| plain(&first.ident))
     }
@@ -824,4 +836,381 @@ pub(crate) fn primitive_name(path: &syn::Path) -> Option<String> {
     _ => return None,
   };
   last.arguments.is_none().then(|| plain(&last.ident))
+}
+
+/// Whether `ty` names the type parameter `param` anywhere inside its tokens.
+pub(crate) fn mentions_param(ty: &Type, param: &Ident) -> bool {
+  match ty {
+    Type::Array(array) => {
+      mentions_param(&array.elem, param) || expr_mentions_param(&array.len, param)
+    }
+    Type::FnPtr(fn_ptr) => {
+      fn_ptr
+        .inputs
+        .iter()
+        .any(|arg| mentions_param(&arg.ty, param))
+        || return_mentions_param(&fn_ptr.output, param)
+    }
+    Type::Group(group) => mentions_param(&group.elem, param),
+    Type::ImplTrait(impl_trait) => impl_trait
+      .bounds
+      .iter()
+      .any(|bound| bound_mentions_param(bound, param)),
+    Type::Macro(mac) => tokens_mention_param(mac.mac.tokens.clone(), param),
+    Type::Paren(paren) => mentions_param(&paren.elem, param),
+    Type::Path(TypePath { qself, path, .. }) => {
+      if qself
+        .as_ref()
+        .is_some_and(|qself| mentions_param(&qself.ty, param))
+      {
+        return true;
+      }
+      if qself.is_none()
+        && path.leading_colon.is_none()
+        && path
+          .segments
+          .first()
+          .is_some_and(|first| plain(&first.ident) == plain(param) && first.arguments.is_none())
+      {
+        return true;
+      }
+      path
+        .segments
+        .iter()
+        .any(|segment| args_mention_param(&segment.arguments, param))
+    }
+    Type::Ptr(ptr) => mentions_param(&ptr.elem, param),
+    Type::Reference(reference) => mentions_param(&reference.elem, param),
+    Type::Slice(slice) => mentions_param(&slice.elem, param),
+    Type::TraitObject(object) => object
+      .bounds
+      .iter()
+      .any(|bound| bound_mentions_param(bound, param)),
+    Type::Tuple(tuple) => tuple.elems.iter().any(|elem| mentions_param(elem, param)),
+    Type::Verbatim(tokens) => tokens_mention_param(tokens.clone(), param),
+    _ => false,
+  }
+}
+
+fn return_mentions_param(output: &syn::ReturnType, param: &Ident) -> bool {
+  match output {
+    syn::ReturnType::Default => false,
+    syn::ReturnType::Type(_, out) => mentions_param(out, param),
+  }
+}
+
+fn angle_args_mention_param(args: &syn::AngleBracketedGenericArguments, param: &Ident) -> bool {
+  args.args.iter().any(|arg| match arg {
+    GenericArgument::Type(ty) => mentions_param(ty, param),
+    GenericArgument::Const(expr) => expr_mentions_param(expr, param),
+    GenericArgument::AssocType(assoc) => {
+      mentions_param(&assoc.ty, param)
+        || assoc
+          .generics
+          .as_ref()
+          .is_some_and(|generics| angle_args_mention_param(generics, param))
+    }
+    GenericArgument::AssocConst(assoc) => {
+      assoc
+        .generics
+        .as_ref()
+        .is_some_and(|generics| angle_args_mention_param(generics, param))
+        || expr_mentions_param(&assoc.value, param)
+    }
+    GenericArgument::Constraint(constraint) => {
+      constraint
+        .bounds
+        .iter()
+        .any(|bound| bound_mentions_param(bound, param))
+        || constraint
+          .generics
+          .as_ref()
+          .is_some_and(|generics| angle_args_mention_param(generics, param))
+    }
+    _ => false,
+  })
+}
+
+fn args_mention_param(arguments: &PathArguments, param: &Ident) -> bool {
+  match arguments {
+    PathArguments::None => false,
+    PathArguments::AngleBracketed(args) => angle_args_mention_param(args, param),
+    PathArguments::Parenthesized(args) => {
+      args.inputs.iter().any(|arg| mentions_param(&arg.ty, param))
+        || return_mentions_param(&args.output, param)
+    }
+  }
+}
+
+fn bound_mentions_param(bound: &syn::TypeParamBound, param: &Ident) -> bool {
+  match bound {
+    syn::TypeParamBound::Trait(trait_bound) => trait_bound
+      .path
+      .segments
+      .iter()
+      .any(|segment| args_mention_param(&segment.arguments, param)),
+    syn::TypeParamBound::Verbatim(tokens) => tokens_mention_param(tokens.clone(), param),
+    _ => false,
+  }
+}
+
+/// Whether an expression path names `param` as a type (via `qself`, `param::...`, or generic args).
+fn expr_path_mentions_param(qself: Option<&syn::QSelf>, path: &syn::Path, param: &Ident) -> bool {
+  if qself.is_some_and(|qself| mentions_param(&qself.ty, param)) {
+    return true;
+  }
+  if qself.is_none()
+    && path.leading_colon.is_none()
+    && path.segments.len() >= 2
+    && path
+      .segments
+      .first()
+      .is_some_and(|first| plain(&first.ident) == plain(param) && first.arguments.is_none())
+  {
+    return true;
+  }
+  path
+    .segments
+    .iter()
+    .any(|segment| args_mention_param(&segment.arguments, param))
+}
+
+fn block_mentions_param(block: &syn::Block, param: &Ident) -> bool {
+  block.stmts.iter().any(|stmt| match stmt {
+    syn::Stmt::Local(local) => {
+      pat_mentions_param(&local.pat, param)
+        || local.init.as_ref().is_some_and(|init| {
+          expr_mentions_param(&init.expr, param)
+            || init
+              .diverge
+              .as_ref()
+              .is_some_and(|(_, diverge)| expr_mentions_param(diverge, param))
+        })
+    }
+    syn::Stmt::Expr(expr, _) => expr_mentions_param(expr, param),
+    syn::Stmt::Macro(mac) => tokens_mention_param(mac.mac.tokens.clone(), param),
+    syn::Stmt::Item(_) => false,
+  })
+}
+
+fn pat_mentions_param(pat: &syn::Pat, param: &Ident) -> bool {
+  match pat {
+    syn::Pat::Const(pat) => block_mentions_param(&pat.block, param),
+    syn::Pat::Guard(pat) => {
+      pat_mentions_param(&pat.pat, param) || expr_mentions_param(&pat.guard, param)
+    }
+    syn::Pat::Ident(pat) => pat
+      .subpat
+      .as_ref()
+      .is_some_and(|(_, sub)| pat_mentions_param(sub, param)),
+    syn::Pat::Macro(mac) => tokens_mention_param(mac.mac.tokens.clone(), param),
+    syn::Pat::Or(pat) => pat.cases.iter().any(|case| pat_mentions_param(case, param)),
+    syn::Pat::Paren(pat) => pat_mentions_param(&pat.pat, param),
+    syn::Pat::Path(pat) => expr_path_mentions_param(pat.qself.as_ref(), &pat.path, param),
+    syn::Pat::Range(pat) => {
+      pat
+        .start
+        .as_deref()
+        .is_some_and(|start| expr_mentions_param(start, param))
+        || pat
+          .end
+          .as_deref()
+          .is_some_and(|end| expr_mentions_param(end, param))
+    }
+    syn::Pat::Reference(pat) => pat_mentions_param(&pat.pat, param),
+    syn::Pat::Slice(pat) => pat.elems.iter().any(|elem| pat_mentions_param(elem, param)),
+    syn::Pat::Struct(pat) => {
+      expr_path_mentions_param(pat.qself.as_ref(), &pat.path, param)
+        || pat
+          .fields
+          .iter()
+          .any(|field| pat_mentions_param(&field.pat, param))
+    }
+    syn::Pat::Tuple(pat) => pat.elems.iter().any(|elem| pat_mentions_param(elem, param)),
+    syn::Pat::TupleStruct(pat) => {
+      expr_path_mentions_param(pat.qself.as_ref(), &pat.path, param)
+        || pat.elems.iter().any(|elem| pat_mentions_param(elem, param))
+    }
+    syn::Pat::Type(pat) => pat_mentions_param(&pat.pat, param) || mentions_param(&pat.ty, param),
+    syn::Pat::Verbatim(tokens) => tokens_mention_param(tokens.clone(), param),
+    _ => false,
+  }
+}
+
+/// Whether a const expression structurally references type parameter `param`, ignoring field and
+/// method names.
+fn expr_mentions_param(expr: &syn::Expr, param: &Ident) -> bool {
+  match expr {
+    syn::Expr::Array(expr) => expr
+      .elems
+      .iter()
+      .any(|elem| expr_mentions_param(elem, param)),
+    syn::Expr::Assign(expr) => {
+      expr_mentions_param(&expr.left, param) || expr_mentions_param(&expr.right, param)
+    }
+    syn::Expr::Async(expr) => block_mentions_param(&expr.block, param),
+    syn::Expr::Await(expr) => expr_mentions_param(&expr.base, param),
+    syn::Expr::Binary(expr) => {
+      expr_mentions_param(&expr.left, param) || expr_mentions_param(&expr.right, param)
+    }
+    syn::Expr::Block(expr) => block_mentions_param(&expr.block, param),
+    syn::Expr::Break(expr) => expr
+      .expr
+      .as_deref()
+      .is_some_and(|inner| expr_mentions_param(inner, param)),
+    syn::Expr::Call(expr) => {
+      expr_mentions_param(&expr.func, param)
+        || expr.args.iter().any(|arg| expr_mentions_param(arg, param))
+    }
+    syn::Expr::Cast(expr) => {
+      expr_mentions_param(&expr.expr, param) || mentions_param(&expr.ty, param)
+    }
+    syn::Expr::Closure(expr) => {
+      expr.inputs.iter().any(|pat| pat_mentions_param(pat, param))
+        || return_mentions_param(&expr.output, param)
+        || expr_mentions_param(&expr.body, param)
+    }
+    syn::Expr::Const(expr) => block_mentions_param(&expr.block, param),
+    syn::Expr::Field(expr) => expr_mentions_param(&expr.base, param),
+    syn::Expr::ForLoop(expr) => {
+      pat_mentions_param(&expr.pat, param)
+        || expr_mentions_param(&expr.expr, param)
+        || block_mentions_param(&expr.body, param)
+    }
+    syn::Expr::Group(expr) => expr_mentions_param(&expr.expr, param),
+    syn::Expr::If(expr) => {
+      expr_mentions_param(&expr.cond, param)
+        || block_mentions_param(&expr.then_branch, param)
+        || expr
+          .else_branch
+          .as_ref()
+          .is_some_and(|(_, branch)| expr_mentions_param(branch, param))
+    }
+    syn::Expr::Index(expr) => {
+      expr_mentions_param(&expr.expr, param) || expr_mentions_param(&expr.index, param)
+    }
+    syn::Expr::Let(expr) => {
+      pat_mentions_param(&expr.pat, param) || expr_mentions_param(&expr.expr, param)
+    }
+    syn::Expr::Loop(expr) => block_mentions_param(&expr.body, param),
+    syn::Expr::Macro(mac) => tokens_mention_param(mac.mac.tokens.clone(), param),
+    syn::Expr::Match(expr) => {
+      expr_mentions_param(&expr.expr, param)
+        || expr
+          .arms
+          .iter()
+          .any(|arm| pat_mentions_param(&arm.pat, param) || expr_mentions_param(&arm.body, param))
+    }
+    syn::Expr::MethodCall(expr) => {
+      expr_mentions_param(&expr.receiver, param)
+        || expr
+          .turbofish
+          .as_ref()
+          .is_some_and(|args| angle_args_mention_param(args, param))
+        || expr.args.iter().any(|arg| expr_mentions_param(arg, param))
+    }
+    syn::Expr::Paren(expr) => expr_mentions_param(&expr.expr, param),
+    syn::Expr::Path(expr) => expr_path_mentions_param(expr.qself.as_ref(), &expr.path, param),
+    syn::Expr::Range(expr) => {
+      expr
+        .start
+        .as_deref()
+        .is_some_and(|start| expr_mentions_param(start, param))
+        || expr
+          .end
+          .as_deref()
+          .is_some_and(|end| expr_mentions_param(end, param))
+    }
+    syn::Expr::RawAddr(expr) => expr_mentions_param(&expr.expr, param),
+    syn::Expr::Reference(expr) => expr_mentions_param(&expr.expr, param),
+    syn::Expr::Repeat(expr) => {
+      expr_mentions_param(&expr.expr, param) || expr_mentions_param(&expr.len, param)
+    }
+    syn::Expr::Return(expr) => expr
+      .expr
+      .as_deref()
+      .is_some_and(|inner| expr_mentions_param(inner, param)),
+    syn::Expr::Struct(expr) => {
+      expr_path_mentions_param(expr.qself.as_ref(), &expr.path, param)
+        || expr
+          .fields
+          .iter()
+          .any(|field| expr_mentions_param(&field.expr, param))
+        || expr
+          .rest
+          .as_deref()
+          .is_some_and(|rest| expr_mentions_param(rest, param))
+    }
+    syn::Expr::Try(expr) => expr_mentions_param(&expr.expr, param),
+    syn::Expr::TryBlock(expr) => block_mentions_param(&expr.block, param),
+    syn::Expr::Tuple(expr) => expr
+      .elems
+      .iter()
+      .any(|elem| expr_mentions_param(elem, param)),
+    syn::Expr::Unary(expr) => expr_mentions_param(&expr.expr, param),
+    syn::Expr::Unsafe(expr) => block_mentions_param(&expr.block, param),
+    syn::Expr::Verbatim(tokens) => tokens_mention_param(tokens.clone(), param),
+    syn::Expr::While(expr) => {
+      expr_mentions_param(&expr.cond, param) || block_mentions_param(&expr.body, param)
+    }
+    syn::Expr::Yield(expr) => expr
+      .expr
+      .as_deref()
+      .is_some_and(|inner| expr_mentions_param(inner, param)),
+    _ => false,
+  }
+}
+
+/// Whether opaque `tokens` names `param` anywhere outside a path tail (`::param`) or member
+/// access (`.param`).
+fn tokens_mention_param(tokens: TokenStream, param: &Ident) -> bool {
+  let name = plain(param);
+  let mut pending = vec![(tokens.into_iter(), false, false, false, false)];
+  while let Some((iter, after_colon, after_double_colon, after_dot_joint, after_member_dot)) =
+    pending.last_mut()
+  {
+    let Some(token) = iter.next() else {
+      pending.pop();
+      continue;
+    };
+    let mut colon = false;
+    let mut double_colon = false;
+    let mut dot_joint = false;
+    let mut member_dot = false;
+    match token {
+      TokenTree::Ident(ident) => {
+        if !*after_double_colon && !*after_member_dot && plain(&ident) == name {
+          return true;
+        }
+      }
+      TokenTree::Punct(punct) if punct.as_char() == ':' => {
+        if *after_colon {
+          double_colon = true;
+        } else if punct.spacing() == proc_macro2::Spacing::Joint {
+          colon = true;
+        }
+      }
+      TokenTree::Punct(punct) if punct.as_char() == '.' => {
+        if punct.spacing() == proc_macro2::Spacing::Joint {
+          dot_joint = true;
+        } else if !*after_dot_joint {
+          member_dot = true;
+        }
+      }
+      TokenTree::Group(group) => {
+        *after_colon = false;
+        *after_double_colon = false;
+        *after_dot_joint = false;
+        *after_member_dot = false;
+        pending.push((group.stream().into_iter(), false, false, false, false));
+        continue;
+      }
+      _ => {}
+    }
+    *after_colon = colon;
+    *after_double_colon = double_colon;
+    *after_dot_joint = dot_joint;
+    *after_member_dot = member_dot;
+  }
+  false
 }

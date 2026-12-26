@@ -466,3 +466,10 @@ fn a_schema_words_are_judged_at_their_level() {
     assert_eq!(found, expected, "{text} on {shape:?}");
   }
 }
+
+#[test]
+fn schema_type_options_have_no_allocator_or_needs() {
+  let options = schema_type(ItemKind::Message, "@grost(reserved: [1])");
+  assert!(options.allocator().is_none());
+  assert!(options.needs().is_empty());
+}
