@@ -67,9 +67,9 @@ mod kept {
       Self {
         first: [0; INLINE],
         rest: Vec::new_in(&Global),
-        // Starts behind `kept` and behind `INLINE`, so `hold` never grows `rest` and `fill` finds
-        // no slot to write.
-        seen: INLINE,
+        // `seen == usize::MAX` with `kept == 0` uniquely marks counting mode: `hold` saturates
+        // without allocating or flagging `too_long`, and `fill` finds no slot to write.
+        seen: usize::MAX,
         kept: 0,
         used: 0,
         too_long: false,
@@ -80,16 +80,27 @@ mod kept {
     #[inline]
     pub(crate) fn hold(&mut self) -> usize {
       let place = self.seen;
-      self.seen += 1;
+      let Some(next) = place.checked_add(1) else {
+        if self.kept != 0 {
+          self.mark_too_long();
+        }
+        return usize::MAX;
+      };
+      self.seen = next;
       if place == self.kept {
         if place < INLINE {
-          self.kept = place + 1;
+          self.kept = next;
         } else if self.rest.len() < self.rest.capacity() || self.grow() {
           self.rest.push(0);
-          self.kept = place + 1;
+          self.kept = next;
         }
       }
       place
+    }
+
+    #[cold]
+    fn mark_too_long(&mut self) {
+      self.too_long = true;
     }
 
     /// Makes room for one more length behind the inline ones, or ends the list.
@@ -142,6 +153,64 @@ mod kept {
     #[inline]
     pub(crate) const fn is_used_up(&self) -> bool {
       self.used == self.seen
+    }
+  }
+
+  #[cfg(test)]
+  mod tests {
+    use super::*;
+
+    #[test]
+    fn counting_saturates_without_allocating_or_marking_too_long() {
+      let mut lengths = Lengths::counting();
+      for _ in 0..32 {
+        let place = lengths.hold();
+        assert_eq!(place, usize::MAX);
+        lengths.fill(place, 12);
+        assert_eq!(lengths.seen, usize::MAX);
+        assert_eq!(lengths.kept, 0);
+        assert_eq!(lengths.rest.capacity(), 0);
+        assert!(!lengths.is_too_long());
+      }
+      lengths.fill(usize::MAX, usize::MAX);
+      assert!(lengths.is_too_long());
+      assert_eq!(lengths.rest.capacity(), 0);
+    }
+
+    #[test]
+    fn recording_overflow_saturates_marks_too_long_and_never_grows() {
+      let mut lengths = Lengths::new();
+      for i in 0..INLINE {
+        let place = lengths.hold();
+        assert_eq!(place, i);
+        lengths.fill(place, i + 1);
+      }
+      assert_eq!(lengths.kept, INLINE);
+      assert_eq!(lengths.rest.capacity(), 0);
+
+      // Simulate a pass whose allocator refused past the inline array and approached `usize::MAX`.
+      lengths.seen = usize::MAX - 1;
+      let last_ok = lengths.hold();
+      assert_eq!(last_ok, usize::MAX - 1);
+      lengths.fill(last_ok, 99);
+      assert_eq!(lengths.seen, usize::MAX);
+      assert_eq!(lengths.kept, INLINE);
+      assert!(!lengths.is_too_long());
+      assert_eq!(lengths.rest.capacity(), 0);
+
+      for _ in 0..4 {
+        let overflowed = lengths.hold();
+        assert_eq!(overflowed, usize::MAX);
+        lengths.fill(overflowed, 42);
+        assert_eq!(lengths.seen, usize::MAX);
+        assert_eq!(lengths.kept, INLINE);
+        assert!(lengths.is_too_long());
+        assert_eq!(lengths.rest.capacity(), 0);
+      }
+
+      for (i, &stored) in lengths.first.iter().enumerate() {
+        assert_eq!(stored, (i + 1) as u32);
+      }
     }
   }
 }

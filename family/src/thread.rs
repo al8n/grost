@@ -26,7 +26,7 @@ use grost_proto::{
 use packvec::Utf8Bytes;
 
 use crate::{
-  comment::{Comment, CommentRef, CommentSelector, PartialComment, PartialCommentRef},
+  comment::{Comment, CommentRef, PartialComment, PartialCommentRef},
   user::{PartialUser, PartialUserRef, User, UserRef},
 };
 
@@ -132,14 +132,14 @@ grost_proto::borrowed_shape! {
 
 grost_proto::message_selector! {
   /// What is wanted of a [`Thread`].
-  tagged pub ThreadSelector [; A] ThreadIndex 1 {
-    id want_id set_id set_id_in: <u32 as Selectable>::Selector = Id 0,
-    owner want_owner set_owner set_owner_in: <User as Selectable>::Selector = Owner 1,
-    users want_users set_users set_users_in: <Vec<User> as Selectable>::Selector = Users 2,
-    comments want_comments set_comments set_comments_in: CommentSelector<A> = Comments 3,
-    by_name want_by_name set_by_name set_by_name_in: <BTreeMap<Utf8Bytes, User> as Selectable>::Selector = ByName 4,
-    maybe want_maybe set_maybe set_maybe_in: <Option<Vec<Option<User>>> as Selectable>::Selector = Maybe 5,
-    by_nick want_by_nick set_by_nick set_by_nick_in: <Option<BTreeMap<Utf8Bytes, User>> as Selectable>::Selector = ByNick 6,
+  tagged pub ThreadSelector [] ThreadIndex 1 {
+    id want_id set_id: <u32 as Selectable>::Selector = Id 0,
+    owner want_owner set_owner: <User as Selectable>::Selector = Owner 1,
+    users want_users set_users: <Vec<User> as Selectable>::Selector = Users 2,
+    comments want_comments set_comments: <Vec<Comment> as Selectable>::Selector = Comments 3,
+    by_name want_by_name set_by_name: <BTreeMap<Utf8Bytes, User> as Selectable>::Selector = ByName 4,
+    maybe want_maybe set_maybe: <Option<Vec<Option<User>>> as Selectable>::Selector = Maybe 5,
+    by_nick want_by_nick set_by_nick: <Option<BTreeMap<Utf8Bytes, User>> as Selectable>::Selector = ByNick 6,
   }
 }
 

@@ -568,3 +568,93 @@ fn what_an_event_borrows() {
   assert_eq!(read.len(), 2);
   assert_eq!(read[0].labels, ["bc", ""]);
 }
+
+/// Nested Global-only selectors decode at arbitrary depth, including wrappers around `ThreadSelector`,
+/// recursive selectors, and generic callers over `PageSelector` and `TreeSelector`.
+#[test]
+fn nested_global_selectors() {
+  use grost_proto::groto::selector::ReadSelector;
+
+  use crate::{
+    comment::CommentIndex,
+    page::PageSelector,
+    tree::{TreeIndex, TreeSelector},
+  };
+
+  #[allow(dead_code)]
+  mod nested {
+    use crate::thread::ThreadSelector;
+
+    grost_proto::message_selector! {
+      /// Wraps `ThreadSelector` directly without repeating its children's bounds.
+      tagged pub OuterSelector [] OuterIndex 1 {
+        thread want_thread set_thread: ThreadSelector = Thread 0,
+      }
+    }
+
+    grost_proto::message_selector! {
+      /// Two levels above `ThreadSelector`.
+      tagged pub Outer2Selector [] Outer2Index 1 {
+        outer want_outer set_outer: OuterSelector = Outer 0,
+      }
+    }
+  }
+
+  fn decode_page<S: ReadSelector>(input: &[u8], context: &Context) -> PageSelector<S> {
+    selector::decode::<PageSelector<S>>(input, context)
+      .expect("page selector")
+      .0
+  }
+
+  fn decode_tree<S: ReadSelector>(input: &[u8], context: &Context) -> TreeSelector<S> {
+    selector::decode::<TreeSelector<S>>(input, context)
+      .expect("tree selector")
+      .0
+  }
+
+  let context = Context::default();
+
+  // `OuterSelector` -> `ThreadSelector` -> `comments` (`CommentSelector` -> `quoted` -> `id`).
+  let mut comment = CommentSelector::NONE;
+  comment
+    .set_quoted(CommentSelector::of(&[CommentIndex::Id]))
+    .unwrap();
+  let mut thread = ThreadSelector::NONE;
+  thread.set_comments(comment.clone()).unwrap();
+  let mut outer = nested::OuterSelector::NONE;
+  outer.set_thread(thread.clone()).unwrap();
+  let mut outer2 = nested::Outer2Selector::NONE;
+  outer2.set_outer(outer.clone()).unwrap();
+
+  let outer_bytes = selector::to_vec(&outer).unwrap();
+  let (decoded_outer, unknown) =
+    selector::decode::<nested::OuterSelector>(&outer_bytes, &context).unwrap();
+  assert!(unknown.is_none());
+  assert_eq!(decoded_outer, outer);
+
+  let outer2_bytes = selector::to_vec(&outer2).unwrap();
+  let (decoded_outer2, unknown) =
+    selector::decode::<nested::Outer2Selector>(&outer2_bytes, &context).unwrap();
+  assert!(unknown.is_none());
+  assert_eq!(decoded_outer2, outer2);
+
+  // Recursive `CommentSelector` and generic `PageSelector<S>` / `TreeSelector<S>` through
+  // generic `S: ReadSelector` callers.
+  let comment_bytes = selector::to_vec(&comment).unwrap();
+  let (decoded_comment, unknown) =
+    selector::decode::<CommentSelector>(&comment_bytes, &context).unwrap();
+  assert!(unknown.is_none());
+  assert_eq!(decoded_comment, comment);
+
+  let mut page = PageSelector::<ThreadSelector>::NONE;
+  page.set_items(thread).unwrap();
+  let page_bytes = selector::to_vec(&page).unwrap();
+  assert_eq!(decode_page::<ThreadSelector>(&page_bytes, &context), page);
+
+  let mut tree = TreeSelector::<ThreadSelector>::NONE;
+  tree
+    .set_kids(TreeSelector::<ThreadSelector>::of(&[TreeIndex::Value]))
+    .unwrap();
+  let tree_bytes = selector::to_vec(&tree).unwrap();
+  assert_eq!(decode_tree::<ThreadSelector>(&tree_bytes, &context), tree);
+}
