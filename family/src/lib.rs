@@ -16,6 +16,7 @@ pub mod bookmark;
 pub mod comment;
 pub mod event;
 pub mod fill;
+pub mod orders_args;
 pub mod page;
 pub mod patch;
 pub mod price;
@@ -55,6 +56,7 @@ never_null!(
   String,
   Vec<Option<String>>,
   Url,
+  orders_args::OrdersArgs,
   price::Price,
   user::User,
   &str,

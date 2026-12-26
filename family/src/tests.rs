@@ -30,6 +30,7 @@ use crate::{
   user::{PartialUser, PartialUserRef, User, UserRef, UserSelector},
 };
 
+mod defaults;
 mod marked;
 mod presence;
 mod properties;
