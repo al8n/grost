@@ -1411,3 +1411,141 @@ pub enum APresenceOfAnOption {}
 /// let _ = len_presence::<M, _, _>(&HEAD, &CLEAR, Presence::<&Option<u32>>::Null, &Whole, &mut SizeCx::new(&ctx));
 /// ```
 pub enum APresenceWithNullMarker {}
+
+/// A foreign type without a newtype has no `Encodable` or `Shape` of its own, so it cannot fill a
+/// generic position; use `as = Proxy` at a concrete field or wrap it with `leaf!`.
+///
+/// ```
+/// use grost_proto::{groto::Groto, shape::Encodable};
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<u64>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{groto::Groto, shape::Encodable};
+/// fn encodable<T: Encodable<Groto>>() {}
+/// encodable::<core::time::Duration>();
+/// ```
+pub enum AForeignTypeAtAGenericPosition {}
+
+/// `WithWire` refuses an encoding that the scalar does not support (`wire = fixed32` on `u64`,
+/// `wire = fixed64` on `String`).
+///
+/// ```
+/// use grost_proto::{
+///   groto::{Groto, encoding::Fixed64},
+///   marker::WithWire,
+///   shape::Encodable,
+/// };
+/// type Ok = <<u64 as Encodable<Groto>>::Single as WithWire<Fixed64>>::Out;
+/// let _ = core::marker::PhantomData::<Ok>;
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{
+///   groto::{Groto, encoding::Fixed32},
+///   marker::WithWire,
+///   shape::Encodable,
+/// };
+/// type Bad = <<u64 as Encodable<Groto>>::Single as WithWire<Fixed32>>::Out;
+/// let _ = core::marker::PhantomData::<Bad>;
+/// ```
+pub enum AnUnsupportedWireOption {}
+
+/// `WithPacked` refuses `packed = varint` on scalars outside 16-, 32-, and 64-bit integers.
+///
+/// ```
+/// use grost_proto::{
+///   groto::{Groto, encoding::Varint},
+///   marker::WithPacked,
+///   shape::Encodable,
+/// };
+/// type Ok = <<u32 as Encodable<Groto>>::Element as WithPacked<Varint>>::Out;
+/// let _ = core::marker::PhantomData::<Ok>;
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{
+///   groto::{Groto, encoding::Varint},
+///   marker::WithPacked,
+///   shape::Encodable,
+/// };
+/// type Bad = <<u8 as Encodable<Groto>>::Element as WithPacked<Varint>>::Out;
+/// let _ = core::marker::PhantomData::<Bad>;
+/// ```
+pub enum AnUnsupportedPackedOption {}
+
+/// `Repacked` refuses a map marker at the field level because a map has two packed elements (keys
+/// and values): write `map(key(packed = varint))` or `map(value(packed = varint))`.
+///
+/// ```
+/// use grost_proto::{
+///   groto::{Groto, encoding::Varint},
+///   marker::Repacked,
+///   shape::Encodable,
+/// };
+/// type Ok = <<Vec<u32> as Encodable<Groto>>::Single as Repacked<Varint>>::Out;
+/// let _ = core::marker::PhantomData::<Ok>;
+/// ```
+///
+/// ```compile_fail,E0277
+/// use std::collections::BTreeMap;
+/// use grost_proto::{
+///   groto::{Groto, encoding::Varint},
+///   marker::Repacked,
+///   shape::Encodable,
+/// };
+/// type Bad = <<BTreeMap<u32, u64> as Encodable<Groto>>::Single as Repacked<Varint>>::Out;
+/// let _ = core::marker::PhantomData::<Bad>;
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum AMapRepackedAtFieldLevel {}
+
+/// A `Proxy` whose `Repr` is read under `Global` alone (such as `String`) cannot decode `Via`
+/// under an arena allocator.
+///
+/// ```
+/// use grost_proto::{
+///   alloc::Global,
+///   codec::Decode,
+///   error::Rejected,
+///   groto::Groto,
+///   marker::StringMarker,
+///   proxy::{Proxy, Via},
+/// };
+/// struct Label(String);
+/// struct AsText;
+/// impl Proxy for AsText {
+///   type For = Label;
+///   type Repr = String;
+///   fn to_repr(value: &Label) -> String { value.0.clone() }
+///   fn from_repr(repr: String) -> Result<Label, Rejected> { Ok(Label(repr)) }
+/// }
+/// fn read<'de, T: Decode<'de, Groto, StringMarker, A>, A>() {}
+/// read::<Via<AsText, Label>, Global>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use grost_proto::{
+///   alloc::Allocator,
+///   codec::Decode,
+///   error::Rejected,
+///   groto::Groto,
+///   marker::StringMarker,
+///   proxy::{Proxy, Via},
+/// };
+/// struct Label(String);
+/// struct AsText;
+/// impl Proxy for AsText {
+///   type For = Label;
+///   type Repr = String;
+///   fn to_repr(value: &Label) -> String { value.0.clone() }
+///   fn from_repr(repr: String) -> Result<Label, Rejected> { Ok(Label(repr)) }
+/// }
+/// fn read<'de, T: Decode<'de, Groto, StringMarker, A>, A>() {}
+/// fn under<A: Allocator + Clone>() {
+///   read::<Via<AsText, Label>, A>();
+/// }
+/// ```
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub enum AGlobalProxyInAnArena {}

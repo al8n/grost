@@ -2640,3 +2640,166 @@ fn presence_under_an_allocator() {
     }
   );
 }
+
+/// Foreign types via `Proxy`/`Via`/`ListOf`/`ViaItem` and local newtypes via `leaf!`:
+/// number proxies ask no allocator, allocator-backed proxies and nested lists take memory from
+/// the caller's allocator alone, and every refused allocation answers `OutOfMemory`.
+#[test]
+fn foreign_proxy_and_leaf_under_an_allocator() {
+  use core::time::Duration;
+
+  use grost_proto::{
+    codec::ItemWriter,
+    error::Rejected,
+    groto::encoding::{Fixed64, Varint},
+    marker::{Repacked, WithPacked, WithWire},
+    proxy::{ListOf, Proxy, Via, ViaItem, sinks},
+  };
+
+  struct Nanos;
+  impl Proxy for Nanos {
+    type For = Duration;
+    type Repr = i64;
+    fn to_repr(value: &Duration) -> i64 {
+      i64::try_from(value.as_nanos()).expect("fits i64")
+    }
+    fn from_repr(repr: i64) -> Result<Duration, Rejected> {
+      u64::try_from(repr)
+        .map(Duration::from_nanos)
+        .map_err(|_| Rejected::new("negative duration"))
+    }
+  }
+
+  /// A foreign wrapper around a heap-allocated `Utf8Bytes<A>` text in the caller's allocator.
+  #[derive(Debug, PartialEq, Eq)]
+  struct Tag<A: Allocator>(Utf8Bytes<A>);
+
+  struct AsTag<A>(core::marker::PhantomData<fn() -> A>);
+  impl<A: Allocator + Clone> Proxy for AsTag<A> {
+    type For = Tag<A>;
+    type Repr = Utf8Bytes<A>;
+    fn to_repr(value: &Tag<A>) -> Utf8Bytes<A> {
+      value.0.clone()
+    }
+    fn from_repr(repr: Utf8Bytes<A>) -> Result<Tag<A>, Rejected> {
+      if repr.is_empty() {
+        Err(Rejected::new("empty tag"))
+      } else {
+        Ok(Tag(repr))
+      }
+    }
+  }
+
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+  struct StampId(u64);
+  impl Proxy for StampId {
+    type For = Self;
+    type Repr = u64;
+    const EVERY_PATTERN: bool = true;
+    fn to_repr(value: &Self) -> u64 {
+      value.0
+    }
+    fn from_repr(repr: u64) -> Result<Self, Rejected> {
+      Ok(Self(repr))
+    }
+  }
+  grost_proto::leaf!(StampId: Groto);
+
+  let context = Context::default();
+  type I64Single = SingleOf<i64>;
+  type I64Fixed = <I64Single as WithWire<Fixed64>>::Out;
+  type I64VarintElem = <<i64 as Encodable<Groto>>::Element as WithPacked<Varint>>::Out;
+  type StampListVarint = <<Vec<StampId> as Encodable<Groto>>::Single as Repacked<Varint>>::Out;
+
+  // 1. Number-backed `Via<Nanos, Duration>` and `leaf!(StampId: Groto)` ask zero memory under an
+  //    empty arena and never touch the global heap.
+  let empty = Arena::granting(0);
+  without_heap(|| {
+    let cx = &mut DecodeCx::<Groto, _>::new_in(&context, &empty);
+    let d: Via<Nanos, Duration> =
+      Decode::<Groto, I64Fixed, _>::decode(&mut Reader::new(&7_i64.to_le_bytes()), cx).unwrap();
+    assert_eq!(d.into_inner(), Duration::from_nanos(7));
+
+    let id: StampId = Decode::<Groto, <SingleOf<StampId> as WithWire<Fixed64>>::Out, _>::decode(
+      &mut Reader::new(&300_u64.to_le_bytes()),
+      cx,
+    )
+    .unwrap();
+    assert_eq!(id, StampId(300));
+  });
+  assert_eq!(empty.asked(), 0);
+
+  // 2. `Vec<StampId, A>` under `Repacked<Varint>` takes its memory from `A` and refuses every n-th
+  //    allocation cleanly with `OutOfMemory`.
+  let stamp_wire = [0x04, 0x02, 0x01, 0xac, 0x02];
+  refusals!(
+    "Vec<StampId, A> repacked varint",
+    |alloc| {
+      <Vec<StampId, _> as Decode<'_, Groto, StampListVarint, _>>::decode(
+        &mut Reader::new(&stamp_wire),
+        &mut DecodeCx::<Groto, _>::new_in(&context, alloc),
+      )?
+    },
+    |made| made.as_slice() == [StampId(1), StampId(300)]
+  );
+
+  // 3. Nested `Vec<Vec<Duration, A>, A>` via `ListOf<_, ListOf<_, ViaItem<Nanos>>>` and
+  //    `sinks::decode_vec`: every n-th allocation refusal returns `OutOfMemory` without touching
+  //    the global heap.
+  let nested_wire = {
+    let nested = vec![
+      vec![Duration::from_nanos(1), Duration::from_nanos(2)],
+      vec![Duration::from_nanos(3)],
+    ];
+    let writer = ListOf::<ListMarker<I64VarintElem>, _>::new(ListOf::<I64VarintElem, _>::new(
+      ViaItem::<Nanos>::new(),
+    ));
+    let mut sizes = SizeCx::new(&context);
+    let len = writer.len(&nested, &mut sizes);
+    let mut buf = vec![0_u8; len];
+    let mut wcx = WriteCx::after(sizes).unwrap();
+    let mut out = Out::new(&mut buf);
+    writer.write(&nested, &mut out, &mut wcx).unwrap();
+    wcx.finish().unwrap();
+    buf
+  };
+  refusals!(
+    "nested list(list(as = Nanos))",
+    |alloc| {
+      sinks::decode_vec::<Groto, ListMarker<I64VarintElem>, _, _>(
+        &mut Reader::new(&nested_wire),
+        &mut DecodeCx::<Groto, _>::new_in(&context, alloc),
+        sinks::no_null,
+        |r, cx| {
+          sinks::decode_vec::<Groto, I64VarintElem, _, _>(
+            r,
+            cx,
+            sinks::no_null,
+            sinks::decode_via::<Groto, I64VarintElem, Nanos, _>,
+          )
+        },
+      )?
+    },
+    |made| {
+      made.len() == 2
+        && made[0].as_slice() == [Duration::from_nanos(1), Duration::from_nanos(2)]
+        && made[1].as_slice() == [Duration::from_nanos(3)]
+    }
+  );
+
+  // 4. Allocator-backed proxy `Via<AsTag<A>, Tag<A>>` over a long (>30 byte) `Utf8Bytes<A>`:
+  //    takes memory from `A` alone and answers `OutOfMemory` on refusal.
+  let mut tag_slot = [MaybeUninit::uninit(); 128];
+  let tag_wire = written::<StringMarker>(LONG, &mut tag_slot).to_vec();
+  refusals!(
+    "Via<AsTag<A>, Tag<A>>",
+    |alloc| {
+      let via: Via<AsTag<_>, Tag<_>> = Decode::<Groto, StringMarker, _>::decode(
+        &mut Reader::new(&tag_wire),
+        &mut DecodeCx::<Groto, _>::new_in(&context, alloc),
+      )?;
+      via.into_inner()
+    },
+    |made| made.0.as_str() == LONG
+  );
+}
