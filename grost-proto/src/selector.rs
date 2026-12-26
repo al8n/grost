@@ -89,6 +89,28 @@ pub trait Held<S>: sealed::Sealed + Clone + Eq + Hash + Debug {
   fn into_part(self) -> Option<S>;
 }
 
+/// Maps a held field's storage allocator and the reader's allocator `A` to the allocator under
+/// which the child selector is read: `A` for `()` and [`InPlace`], and `B` for [`Part`].
+// Kept separate from `Hold` so a `Hold<S, A>` bound never shadows normalization of
+// `<Part<S, Global> as ReadAlloc>::Target<A>` to `Global`.
+#[doc(hidden)]
+pub trait ReadAlloc: sealed::Sealed {
+  /// The allocator under which the child selector is read.
+  type Target<A: Allocator + Clone>: Allocator + Clone;
+}
+
+impl ReadAlloc for () {
+  type Target<A: Allocator + Clone> = A;
+}
+
+impl<S, B: Allocator + Clone> ReadAlloc for Part<S, B> {
+  type Target<A: Allocator + Clone> = B;
+}
+
+impl<S> ReadAlloc for InPlace<S> {
+  type Target<A: Allocator + Clone> = A;
+}
+
 /// How a part of a field gets its place, from `A` where it takes memory. Sealed through [`Held`].
 pub trait Hold<S, A = Global>: Held<S> {
   /// Holds a part, which is not everything, taking memory from `alloc` where it needs any.

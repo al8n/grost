@@ -117,6 +117,48 @@ pub trait ReadSelector<A: Allocator + Clone = Global>: WireSelector {
   }
 }
 
+mod sealed {
+  pub trait Sealed {}
+
+  impl<A: crate::alloc::Allocator + Clone> Sealed for A {}
+}
+
+/// Type-equality witness (`Self == T`) used by [`message_selector!`](crate::message_selector)
+/// when reading a field whose held storage fixes its allocator.
+#[doc(hidden)]
+pub trait SameAlloc<T: Allocator + Clone>: sealed::Sealed + Allocator + Clone {
+  /// Reads a field's selector into `held` using `T`'s [`ReadSelector`] implementation.
+  ///
+  /// # Errors
+  ///
+  /// As for [`ReadSelector::read_own`].
+  fn read_held<S, H>(
+    held: &mut H,
+    r: &mut Reader<'_>,
+    unknown: &mut UnknownPart<Self>,
+    cx: &mut DecodeCx<'_, Groto, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    S: ReadSelector<T>,
+    H: Hold<S, Self>;
+}
+
+impl<A: Allocator + Clone> SameAlloc<A> for A {
+  #[inline]
+  fn read_held<S, H>(
+    held: &mut H,
+    r: &mut Reader<'_>,
+    unknown: &mut UnknownPart<Self>,
+    cx: &mut DecodeCx<'_, Groto, Self>,
+  ) -> Result<(), DecodeError>
+  where
+    S: ReadSelector<Self>,
+    H: Hold<S, Self>,
+  {
+    S::read_own(held, r, unknown, cx)
+  }
+}
+
 /// Whether a leaf is wanted is a bit in the selector around it. By itself it is always everything.
 impl WireSelector for () {
   #[inline]
